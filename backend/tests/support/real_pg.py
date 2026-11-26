@@ -15,6 +15,7 @@ Quirks handled here (the migrations themselves are never edited):
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import shutil
@@ -101,6 +102,9 @@ def throwaway_database(
     import pgserver
     import psycopg
 
+    # OUTLY_REAL_PG_SUPABASE_LIKE=1 runs every real-PG test file on the mimic.
+    if os.environ.get("OUTLY_REAL_PG_SUPABASE_LIKE") == "1":
+        supabase_like = True
     data_dir = pathlib.Path(tempfile.mkdtemp(prefix="outly_pg_"))
     server = pgserver.get_server(data_dir, cleanup_mode="stop")
     try:

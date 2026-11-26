@@ -1,10 +1,10 @@
-"""Migration 0049 (I-62) on a Supabase-like PostgreSQL.
+"""Migration 0050 (I-62) on a Supabase-like PostgreSQL.
 
-Migrations 0001-0049 are applied by a NOSUPERUSER CREATEROLE BYPASSRLS login that
+Migrations 0001-0050 are applied by a NOSUPERUSER CREATEROLE BYPASSRLS login that
 owns the tables (tests/support/real_pg.py, supabase_like=True), and the app acts
 as that login with SET LOCAL ROLE app_api, as production does. Proves that the
 invitation commands now succeed through the SECURITY DEFINER functions (not the
-TeamService fallback), that tenant and role checks hold, and that 0049 keeps
+TeamService fallback), that tenant and role checks hold, and that 0050 keeps
 owner / security mode / search_path / grants and can be re-applied."""
 
 # ruff: noqa: E402, E501
@@ -319,7 +319,7 @@ def _meta(su, sig):
     ).fetchone()
 
 
-def test_0049_keeps_owner_security_mode_search_path_and_grants(su):
+def test_0050_keeps_owner_security_mode_search_path_and_grants(su):
     for sig in (CREATE, ACCEPT):
         owner, secdef, config, acl = _meta(su, sig)
         assert owner == MIGRATOR  # production-like owner (see real_pg.py)
@@ -330,13 +330,13 @@ def test_0049_keeps_owner_security_mode_search_path_and_grants(su):
         assert "pg_catalog.trim(" not in src
 
 
-def test_0049_can_be_reapplied(uri, su):
+def test_0050_can_be_reapplied(uri, su):
     before = [_meta(su, s) for s in (CREATE, ACCEPT)]
-    apply_range(as_user(uri, MIGRATOR), 49, 49)
+    apply_range(as_user(uri, MIGRATOR), 50, 50)
     assert [_meta(su, s) for s in (CREATE, ACCEPT)] == before
 
 
-def test_0049_replaces_functions_owned_by_the_intended_owner(uri, su):
+def test_0050_replaces_functions_owned_by_the_intended_owner(uri, su):
     """Where 0018's ALTER OWNER did take effect (app_foundation_reader), the
     migration user borrows that role for the transaction only, and the owner
     stays app_foundation_reader."""
@@ -347,7 +347,7 @@ def test_0049_replaces_functions_owned_by_the_intended_owner(uri, su):
         "SELECT pg_has_role(%s, 'app_foundation_reader', 'USAGE')", [MIGRATOR]
     ).fetchone()[0] is False
     try:
-        apply_range(as_user(uri, MIGRATOR), 49, 49)
+        apply_range(as_user(uri, MIGRATOR), 50, 50)
         for sig in (CREATE, ACCEPT):
             assert _meta(su, sig)[0] == "app_foundation_reader"
         member = su.execute(

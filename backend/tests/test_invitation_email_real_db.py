@@ -3,7 +3,7 @@
 Proves under real RLS and grants: the per-workspace cap count, the explicit
 commit before the provider call, the re-entered scope (ADR-0016) and the
 delivery audit insert, and that app_create_workspace_invitation works after
-migration 0049 (the last test). Nothing touches the
+migration 0050 (the last test). Nothing touches the
 production-linked Supabase project and nothing is sent (fake provider)."""
 
 # ruff: noqa: E402, E501
@@ -33,7 +33,7 @@ pytestmark = pytest.mark.filterwarnings("ignore")
 
 @pytest.fixture(scope="module")
 def uri():
-    # Supabase-like: migrations (incl. 0049) applied by a non-superuser login that
+    # Supabase-like: migrations (incl. 0049-0050) applied by a non-superuser login that
     # owns the tables; the app connects as that login (production-like).
     with throwaway_database(supabase_like=True) as value:
         yield value
@@ -212,10 +212,10 @@ def test_non_owner_is_refused_by_the_function(session_factory, su):
     assert exc.value.status_code == 403
 
 
-def test_db_function_works_after_0049(session_factory, su):
+def test_db_function_works_after_0050(session_factory, su):
     """Was the pinned I-62 defect (pg_catalog.trim, ambiguous columns): the
     function failed on every Postgres and TeamService fell back to direct SQL.
-    After 0049 it succeeds as app_api; the code fallback is removed separately."""
+    After 0050 it succeeds as app_api; the code fallback is removed separately."""
     ws, owner, _ = tenant(su)
     session = api_session(session_factory, ws, owner)
     try:

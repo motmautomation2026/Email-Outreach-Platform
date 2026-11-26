@@ -1,6 +1,8 @@
 -- Fix the two invitation commands from 0018 that can never succeed (I-62).
 -- Forward migration per CLAUDE.md/AGENTS.md. Never edit 0018: it is applied.
--- Requires 0018. No ordering dependency on 0048 or the ADR-0022 code.
+-- Requires 0018. Apply AFTER 0049 (EXECUTE lock-down): its postcondition that no Supabase
+-- client role can execute these functions only holds once 0049 has revoked those grants.
+-- No ordering dependency on 0048 or the ADR-0022 code.
 --
 -- Migration review
 --   Purpose:        app_create_workspace_invitation and app_accept_workspace_invitation
@@ -51,13 +53,13 @@ DO $preflight$
 BEGIN
     IF pg_catalog.to_regprocedure('public.app_create_workspace_invitation(text, text, text, timestamptz)') IS NULL
        OR pg_catalog.to_regprocedure('public.app_accept_workspace_invitation(text)') IS NULL THEN
-        RAISE EXCEPTION '0049 requires 0018_team_notifications_admin.sql to already be applied';
+        RAISE EXCEPTION '0050 requires 0018_team_notifications_admin.sql to already be applied';
     END IF;
 END;
 $preflight$;
 
 -- Remember owners and ACLs so the postconditions can prove nothing else changed.
-CREATE TEMPORARY TABLE m0049_before ON COMMIT DROP AS
+CREATE TEMPORARY TABLE m0050_before ON COMMIT DROP AS
 SELECT p.oid, p.proowner, p.proacl::text AS acl
 FROM pg_catalog.pg_proc AS p
 WHERE p.oid IN (
@@ -71,11 +73,11 @@ DECLARE
     owner_name text;
 BEGIN
     FOR owner_name IN
-        SELECT DISTINCT pg_catalog.pg_get_userbyid(b.proowner) FROM m0049_before AS b
+        SELECT DISTINCT pg_catalog.pg_get_userbyid(b.proowner) FROM m0050_before AS b
     LOOP
         IF NOT pg_catalog.pg_has_role(CURRENT_USER, owner_name, 'USAGE') THEN
             EXECUTE pg_catalog.format('GRANT %I TO CURRENT_USER WITH INHERIT TRUE, SET TRUE', owner_name);
-            PERFORM pg_catalog.set_config('m0049.elevated', owner_name, true);
+            PERFORM pg_catalog.set_config('m0050.elevated', owner_name, true);
         END IF;
     END LOOP;
 END;
@@ -343,7 +345,7 @@ $function$;
 
 DO $revoke_elevation$
 DECLARE
-    owner_name text := pg_catalog.current_setting('m0049.elevated', true);
+    owner_name text := pg_catalog.current_setting('m0050.elevated', true);
 BEGIN
     IF owner_name IS NOT NULL AND owner_name <> '' THEN
         EXECUTE pg_catalog.format('REVOKE %I FROM CURRENT_USER', owner_name);
@@ -359,40 +361,40 @@ BEGIN
         SELECT p.oid::pg_catalog.regprocedure AS sig, p.prosecdef, p.proconfig, p.prosrc,
                p.proowner, p.proacl::text AS acl, b.proowner AS owner_before, b.acl AS acl_before
         FROM pg_catalog.pg_proc AS p
-        JOIN m0049_before AS b ON b.oid = p.oid
+        JOIN m0050_before AS b ON b.oid = p.oid
     LOOP
         IF f.proowner <> f.owner_before THEN
-            RAISE EXCEPTION '0049 postcondition failed: owner of % changed', f.sig;
+            RAISE EXCEPTION '0050 postcondition failed: owner of % changed', f.sig;
         END IF;
         IF NOT f.prosecdef THEN
-            RAISE EXCEPTION '0049 postcondition failed: % is not SECURITY DEFINER', f.sig;
+            RAISE EXCEPTION '0050 postcondition failed: % is not SECURITY DEFINER', f.sig;
         END IF;
         IF f.proconfig IS DISTINCT FROM ARRAY['search_path=""']::text[] THEN
-            RAISE EXCEPTION '0049 postcondition failed: % search_path is %', f.sig, f.proconfig;
+            RAISE EXCEPTION '0050 postcondition failed: % search_path is %', f.sig, f.proconfig;
         END IF;
         IF f.acl IS DISTINCT FROM f.acl_before THEN
-            RAISE EXCEPTION '0049 postcondition failed: privileges on % changed', f.sig;
+            RAISE EXCEPTION '0050 postcondition failed: privileges on % changed', f.sig;
         END IF;
         IF NOT pg_catalog.has_function_privilege('app_api', f.sig, 'EXECUTE') THEN
-            RAISE EXCEPTION '0049 postcondition failed: app_api cannot execute %', f.sig;
+            RAISE EXCEPTION '0050 postcondition failed: app_api cannot execute %', f.sig;
         END IF;
         IF pg_catalog.has_function_privilege('anon', f.sig, 'EXECUTE')
            OR pg_catalog.has_function_privilege('authenticated', f.sig, 'EXECUTE')
            OR pg_catalog.has_function_privilege('service_role', f.sig, 'EXECUTE') THEN
-            RAISE EXCEPTION '0049 postcondition failed: % is executable by a Supabase client role', f.sig;
+            RAISE EXCEPTION '0050 postcondition failed: % is executable by a Supabase client role', f.sig;
         END IF;
         IF f.prosrc LIKE '%pg_catalog.trim(%' THEN
-            RAISE EXCEPTION '0049 postcondition failed: % still calls pg_catalog.trim', f.sig;
+            RAISE EXCEPTION '0050 postcondition failed: % still calls pg_catalog.trim', f.sig;
         END IF;
         -- Not fatal: a pre-existing owner problem this migration does not change.
         IF NOT pg_catalog.has_function_privilege(f.proowner, 'public.app_has_permission(text)', 'EXECUTE')
            OR NOT pg_catalog.has_schema_privilege(f.proowner, 'auth', 'USAGE') THEN
-            RAISE WARNING '0049: owner % of % lacks EXECUTE on app_has_permission or USAGE on schema auth; the function will still fail',
+            RAISE WARNING '0050: owner % of % lacks EXECUTE on app_has_permission or USAGE on schema auth; the function will still fail',
                 pg_catalog.pg_get_userbyid(f.proowner), f.sig;
         END IF;
     END LOOP;
-    IF (SELECT pg_catalog.count(*) FROM m0049_before) <> 2 THEN
-        RAISE EXCEPTION '0049 postcondition failed: expected two functions';
+    IF (SELECT pg_catalog.count(*) FROM m0050_before) <> 2 THEN
+        RAISE EXCEPTION '0050 postcondition failed: expected two functions';
     END IF;
 END;
 $postcondition$;
