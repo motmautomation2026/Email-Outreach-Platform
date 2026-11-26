@@ -2,8 +2,8 @@
 
 Proves under real RLS and grants: the per-workspace cap count, the explicit
 commit before the provider call, the re-entered scope (ADR-0016) and the
-delivery audit insert. It also pins a reported defect in
-app_create_workspace_invitation (see the last test). Nothing touches the
+delivery audit insert, and that app_create_workspace_invitation works after
+migration 0049 (the last test). Nothing touches the
 production-linked Supabase project and nothing is sent (fake provider)."""
 
 # ruff: noqa: E402, E501
@@ -18,7 +18,6 @@ pytest.importorskip("pgserver")
 psycopg = pytest.importorskip("psycopg")
 
 from sqlalchemy import create_engine, text
-from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
 from app.core.errors import AppError
@@ -26,7 +25,7 @@ from app.db.context import set_transaction_context
 from app.modules.notifications.transports import DeliveryResult
 from app.modules.team.schemas import InvitationCreateIn
 from app.modules.team.service import TeamService
-from tests.support.real_pg import throwaway_database
+from tests.support.real_pg import MIGRATOR, as_user, throwaway_database
 from tests.support.real_seed import _insert
 
 pytestmark = pytest.mark.filterwarnings("ignore")
@@ -34,18 +33,16 @@ pytestmark = pytest.mark.filterwarnings("ignore")
 
 @pytest.fixture(scope="module")
 def uri():
-    with throwaway_database() as value:
-        conn = psycopg.connect(value, autocommit=True)
-        # The harness stubs auth.users as (id); Supabase's has email, which the
-        # invitation function reads.
-        conn.execute("ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS email text")
-        conn.close()
+    # Supabase-like: migrations (incl. 0049) applied by a non-superuser login that
+    # owns the tables; the app connects as that login (production-like).
+    with throwaway_database(supabase_like=True) as value:
         yield value
 
 
 @pytest.fixture(scope="module")
 def session_factory(uri):
-    engine = create_engine("postgresql+psycopg://" + uri.split("://", 1)[1], future=True)
+    login = as_user(uri, MIGRATOR)
+    engine = create_engine("postgresql+psycopg://" + login.split("://", 1)[1], future=True)
     yield sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, future=True)
     engine.dispose()
 
@@ -215,23 +212,23 @@ def test_non_owner_is_refused_by_the_function(session_factory, su):
     assert exc.value.status_code == 403
 
 
-def test_db_function_is_broken_so_the_direct_path_creates_invitations(session_factory, su):
-    """Pins a reported defect: migration 0018's app_create_workspace_invitation
-    calls pg_catalog.trim(), which does not exist, so it fails on every Postgres
-    and TeamService falls back to direct SQL (as the connection's login role).
-    When a fix migration lands, this test must flip and the fallback can go."""
+def test_db_function_works_after_0049(session_factory, su):
+    """Was the pinned I-62 defect (pg_catalog.trim, ambiguous columns): the
+    function failed on every Postgres and TeamService fell back to direct SQL.
+    After 0049 it succeeds as app_api; the code fallback is removed separately."""
     ws, owner, _ = tenant(su)
     session = api_session(session_factory, ws, owner)
     try:
-        with pytest.raises(DBAPIError) as exc:
-            session.execute(
-                text(
-                    "SELECT * FROM public.app_create_workspace_invitation("
-                    "'probe@example.com', 'MEMBER', :d, now() + interval '7 days')"
-                ),
-                {"d": uuid.uuid4().hex + uuid.uuid4().hex},
-            )
-        session.rollback()
+        row = session.execute(
+            text(
+                "SELECT invitation_id, workspace_id, inviter_id, invited_email "
+                "FROM public.app_create_workspace_invitation("
+                "' Probe@Example.com ', 'MEMBER', :d, now() + interval '7 days')"
+            ),
+            {"d": uuid.uuid4().hex + uuid.uuid4().hex},
+        ).one()
+        session.commit()
     finally:
         session.close()
-    assert "pg_catalog.trim" in str(exc.value) or "app_has_permission" in str(exc.value)
+    assert row.workspace_id == ws and row.inviter_id == owner
+    assert row.invited_email == "probe@example.com"
