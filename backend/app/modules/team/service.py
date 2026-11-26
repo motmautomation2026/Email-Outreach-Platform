@@ -10,13 +10,19 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.errors import AppError
+from app.db.context import enter_api_scope
 from app.modules.notifications.transports import (
-    PlatformTransactionalEmailTransport,
+    DeliveryResult,
     TransactionalEmailMessage,
+    TransactionalEmailProvider,
+    build_transactional_email_provider,
 )
+from app.modules.team.invitation_email import build_invitation_email
 from app.modules.team.schemas import (
     InvitationAcceptIn,
     InvitationAcceptOut,
@@ -53,8 +59,12 @@ def _parse_dt(val: Any) -> datetime:
 
 
 class TeamService:
-    def __init__(self, db: Session) -> None:
+    def __init__(
+        self, db: Session, email_provider: TransactionalEmailProvider | None = None
+    ) -> None:
         self.db = db
+        # None = built from settings at send time (ADR-0022 D1); tests inject a fake.
+        self._email_provider = email_provider
 
     @property
     def _is_sqlite(self) -> bool:
@@ -102,16 +112,30 @@ class TeamService:
         inviter_id: UUID,
         payload: InvitationCreateIn,
         base_url: str = "http://localhost:3000",
+        inviter_email: str | None = None,
     ) -> InvitationOut:
-        """Creates a workspace invitation and dispatches transactional notification."""
+        """Creates a workspace invitation, then emails it (ADR-0022).
+
+        Order: cap check -> insert -> COMMIT (frees the pooled connection) ->
+        provider call -> re-entered scope -> delivery audit row. A failed or
+        unconfigured send never fails the invitation; the one-time invite_url is
+        returned only when the email was not sent.
+        """
+        self._enforce_daily_limit(workspace_id)
+
         raw_token = secrets.token_urlsafe(32)
         digest = hash_token(raw_token)
         expires_at = datetime.now(UTC) + timedelta(days=7)
 
-        # Try calling the SECURITY DEFINER function first if in PostgreSQL
-        invite_id = None
-        created_at = None
+        row = None
         if not self._is_sqlite:
+            # KNOWN DEFECT (reported, migration not created): the function as
+            # migrated calls pg_catalog.trim(), which does not exist, so it fails
+            # on every Postgres and the direct path below runs instead. The
+            # rollback drops SET LOCAL ROLE app_api, so that path runs as the
+            # connection's login role (pre-existing behaviour, kept so invitations
+            # keep working). Narrowed from `except Exception` so that non-database
+            # errors are no longer swallowed.
             try:
                 row = (
                     self.db.execute(
@@ -132,106 +156,34 @@ class TeamService:
                     .mappings()
                     .first()
                 )
-                if row:
-                    invite_id = row["invitation_id"]
-                    created_at = row["created_at"]
-            except Exception:
+            except DBAPIError:
                 self.db.rollback()
-
-        if not invite_id:
-            self._ensure_inviter_authorized(workspace_id, inviter_id)
-
-            existing_user = self.db.execute(
-                text(
-                    """
-                    SELECT m.id
-                    FROM workspace_memberships m
-                    JOIN auth.users u ON u.id = m.user_id
-                    WHERE m.workspace_id = :ws_id
-                      AND lower(u.email) = :email
-                      AND m.status = 'ACTIVE'
-                    """
-                ),
-                {"ws_id": str(workspace_id), "email": payload.email},
-            ).first()
-            if existing_user:
-                raise AppError(
-                    "conflict",
-                    "User is already an active member of this workspace",
-                    status_code=409,
-                ) from None
-
-            self.db.execute(
-                text(
-                    """
-                    UPDATE workspace_invitations
-                    SET status = 'REVOKED', revoked_at = statement_timestamp()
-                    WHERE workspace_id = :ws_id
-                      AND invited_email = :email
-                      AND status = 'PENDING'
-                    """
-                ),
-                {"ws_id": str(workspace_id), "email": payload.email},
+        if row:
+            invite_id, created_at = row["invitation_id"], row["created_at"]
+        else:
+            invite_id, created_at = self._create_invitation_direct(
+                workspace_id, inviter_id, payload, digest, expires_at
             )
 
-            invite_id = uuid.uuid4()
-            self.db.execute(
-                text(
-                    """
-                    INSERT INTO workspace_invitations
-                        (id, workspace_id, inviter_id, invited_email, role_code,
-                         token_digest, status, expires_at)
-                    VALUES
-                        (:id, :ws_id, :inviter_id, :email, :role_code, :digest,
-                         'PENDING', :expires_at)
-                    """
-                ),
-                {
-                    "id": str(invite_id),
-                    "ws_id": str(workspace_id),
-                    "inviter_id": str(inviter_id),
-                    "email": payload.email,
-                    "role_code": payload.role_code,
-                    "digest": digest,
-                    "expires_at": expires_at,
-                },
-            )
-
-            self.db.execute(
-                text(
-                    """
-                    INSERT INTO audit_events
-                        (workspace_id, actor_kind, actor_id, action, target_type,
-                         target_id, after_state)
-                    VALUES
-                        (:ws_id, 'USER', :actor_id, 'invitation.created',
-                         'workspace_invitation', :target_id, CAST(:state AS jsonb))
-                    """
-                ),
-                {
-                    "ws_id": str(workspace_id),
-                    "actor_id": str(inviter_id),
-                    "target_id": str(invite_id),
-                    "state": json.dumps(
-                        {"invited_email": payload.email, "role_code": payload.role_code}
-                    ),
-                },
-            )
-            created_at = datetime.now(UTC)
-
+        workspace_name, inviter_label = self._email_context(
+            workspace_id, inviter_id, inviter_email
+        )
         invite_url = f"{base_url.rstrip('/')}/auth/accept-invite?token={raw_token}"
 
-        PlatformTransactionalEmailTransport.send(
-            TransactionalEmailMessage(
+        # Release the pooled connection before the network call (ADR-0016).
+        self.db.commit()
+        result = self._send_invitation_email(
+            invite_id,
+            build_invitation_email(
                 to_email=payload.email,
-                subject="You've been invited to join a workspace",
-                body_text=(
-                    f"You have been invited to join the workspace with role "
-                    f"{payload.role_code}. Click here to accept: {invite_url}"
-                ),
-                category="invitation",
-            )
+                inviter_label=inviter_label,
+                workspace_name=workspace_name,
+                role_code=payload.role_code,
+                invite_url=invite_url,
+            ),
         )
+        enter_api_scope(self.db, user_id=inviter_id, workspace_id=workspace_id)
+        self._audit_delivery(workspace_id, inviter_id, invite_id, result)
 
         return InvitationOut(
             id=invite_id,
@@ -242,8 +194,211 @@ class TeamService:
             status="PENDING",
             expires_at=expires_at,
             created_at=created_at,
-            invite_url=invite_url,
+            invite_url=None if result.status == "sent" else invite_url,
+            email_delivery=result.status,
         )
+
+    def _enforce_daily_limit(self, workspace_id: UUID) -> None:
+        """ADR-0022 D10: create + resend both add a row, so both count."""
+        limit = max(1, get_settings().invitations_daily_limit_per_workspace)
+        cutoff = datetime.now(UTC) - timedelta(hours=24)
+        # shortcut: a soft cap (two simultaneous requests at limit-1 can both
+        # pass); take a per-workspace advisory lock if an exact cap is needed.
+        count = self.db.execute(
+            text(
+                """
+                SELECT count(*) FROM workspace_invitations
+                WHERE workspace_id = :ws_id AND created_at > :cutoff
+                """
+            ),
+            {
+                "ws_id": str(workspace_id),
+                # SQLite stores datetime('now') text; compare like with like.
+                "cutoff": cutoff.strftime("%Y-%m-%d %H:%M:%S")
+                if self._is_sqlite
+                else cutoff,
+            },
+        ).scalar_one()
+        if count >= limit:
+            raise AppError(
+                "invitation_daily_limit",
+                f"Daily invite limit reached ({limit}). Try again tomorrow.",
+                status_code=429,
+            )
+
+    def _email_context(
+        self, workspace_id: UUID, inviter_id: UUID, inviter_email: str | None
+    ) -> tuple[str, str]:
+        """Workspace name and the inviter's display name (own profile, RLS-visible)
+        in one query; falls back to the verified email, then a neutral label."""
+        row = (
+            self.db.execute(
+                text(
+                    """
+                    SELECT w.name AS workspace_name,
+                           (SELECT p.display_name FROM profiles p
+                            WHERE p.id = :user_id) AS display_name
+                    FROM workspaces w
+                    WHERE w.id = :ws_id
+                    """
+                ),
+                {"ws_id": str(workspace_id), "user_id": str(inviter_id)},
+            )
+            .mappings()
+            .first()
+        )
+        workspace_name = (row and row["workspace_name"]) or "your team's workspace"
+        display_name = ((row and row["display_name"]) or "").strip()
+        inviter = display_name or (inviter_email or "").strip() or "A teammate"
+        return workspace_name, inviter
+
+    def _send_invitation_email(
+        self, invite_id: UUID, message: TransactionalEmailMessage
+    ) -> DeliveryResult:
+        provider = self._email_provider or build_transactional_email_provider(
+            get_settings()
+        )
+        try:
+            return provider.send(message, idempotency_key=f"invitation:{invite_id}")
+        except Exception as exc:  # D3: delivery problems never fail the invitation
+            logger.warning(
+                "Invitation email provider raised",
+                extra={
+                    "invitation_id": str(invite_id),
+                    "error_type": type(exc).__name__,
+                },
+            )
+            return DeliveryResult(status="failed", error_category="network")
+
+    def _audit_delivery(
+        self,
+        workspace_id: UUID,
+        actor_id: UUID,
+        invite_id: UUID,
+        result: DeliveryResult,
+    ) -> None:
+        """invitation.email_sent / invitation.email_failed: category and HTTP status
+        only, never the token, URL, recipient or body (ADR-0022 D6)."""
+        if result.status == "sent":
+            action, state = "invitation.email_sent", {"http_status": result.http_status}
+        else:
+            action = "invitation.email_failed"
+            state = {
+                "error_category": result.error_category or "not_configured",
+                "http_status": result.http_status,
+            }
+        # SQLite (unit tests) would turn CAST(... AS jsonb) into the number 0.
+        state_sql = ":state" if self._is_sqlite else "CAST(:state AS jsonb)"
+        self.db.execute(
+            text(
+                f"""
+                INSERT INTO audit_events
+                    (workspace_id, actor_kind, actor_id, action, target_type,
+                     target_id, after_state)
+                VALUES
+                    (:ws_id, 'USER', :actor_id, :action, 'workspace_invitation',
+                     :target_id, {state_sql})
+                """
+            ),
+            {
+                "ws_id": str(workspace_id),
+                "actor_id": str(actor_id),
+                "action": action,
+                "target_id": str(invite_id),
+                "state": json.dumps(state),
+            },
+        )
+
+    def _create_invitation_direct(
+        self,
+        workspace_id: UUID,
+        inviter_id: UUID,
+        payload: InvitationCreateIn,
+        digest: str,
+        expires_at: datetime,
+    ) -> tuple[UUID, datetime]:
+        """Direct-SQL equivalent of app_create_workspace_invitation (SQLite tests,
+        and Postgres while that function is broken; see create_invitation)."""
+        self._ensure_inviter_authorized(workspace_id, inviter_id)
+
+        existing_user = self.db.execute(
+            text(
+                """
+                SELECT m.id
+                FROM workspace_memberships m
+                JOIN auth.users u ON u.id = m.user_id
+                WHERE m.workspace_id = :ws_id
+                  AND lower(u.email) = :email
+                  AND m.status = 'ACTIVE'
+                """
+            ),
+            {"ws_id": str(workspace_id), "email": payload.email},
+        ).first()
+        if existing_user:
+            raise AppError(
+                "conflict",
+                "User is already an active member of this workspace",
+                status_code=409,
+            ) from None
+
+        self.db.execute(
+            text(
+                """
+                UPDATE workspace_invitations
+                SET status = 'REVOKED', revoked_at = statement_timestamp()
+                WHERE workspace_id = :ws_id
+                  AND invited_email = :email
+                  AND status = 'PENDING'
+                """
+            ),
+            {"ws_id": str(workspace_id), "email": payload.email},
+        )
+
+        invite_id = uuid.uuid4()
+        self.db.execute(
+            text(
+                """
+                INSERT INTO workspace_invitations
+                    (id, workspace_id, inviter_id, invited_email, role_code,
+                     token_digest, status, expires_at)
+                VALUES
+                    (:id, :ws_id, :inviter_id, :email, :role_code, :digest,
+                     'PENDING', :expires_at)
+                """
+            ),
+            {
+                "id": str(invite_id),
+                "ws_id": str(workspace_id),
+                "inviter_id": str(inviter_id),
+                "email": payload.email,
+                "role_code": payload.role_code,
+                "digest": digest,
+                "expires_at": expires_at,
+            },
+        )
+
+        self.db.execute(
+            text(
+                """
+                INSERT INTO audit_events
+                    (workspace_id, actor_kind, actor_id, action, target_type,
+                     target_id, after_state)
+                VALUES
+                    (:ws_id, 'USER', :actor_id, 'invitation.created',
+                     'workspace_invitation', :target_id, CAST(:state AS jsonb))
+                """
+            ),
+            {
+                "ws_id": str(workspace_id),
+                "actor_id": str(inviter_id),
+                "target_id": str(invite_id),
+                "state": json.dumps(
+                    {"invited_email": payload.email, "role_code": payload.role_code}
+                ),
+            },
+        )
+        created_at = datetime.now(UTC)
+        return invite_id, created_at
 
     def revoke_invitation(
         self, workspace_id: UUID, actor_id: UUID, invitation_id: UUID
@@ -314,8 +469,10 @@ class TeamService:
         actor_id: UUID,
         invitation_id: UUID,
         base_url: str = "http://localhost:3000",
+        inviter_email: str | None = None,
     ) -> InvitationOut:
-        """Resends an invitation with a fresh token and extended expiration."""
+        """Replaces an invitation (new id, token and expiry) and emails it again
+        under the new invitation's idempotency key (ADR-0022 D3)."""
         self._ensure_inviter_authorized(workspace_id, actor_id)
 
         existing = (
@@ -342,6 +499,7 @@ class TeamService:
                 email=existing["invited_email"], role_code=existing["role_code"]
             ),
             base_url=base_url,
+            inviter_email=inviter_email,
         )
 
     def verify_invitation_token(self, token: str) -> InvitationVerifyOut:

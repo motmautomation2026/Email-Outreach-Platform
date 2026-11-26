@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -45,7 +46,10 @@ class InvitationOut(BaseModel):
     status: str
     expires_at: datetime
     created_at: datetime
+    # Only on create/resend, and only when the email was NOT sent (ADR-0022 D3).
     invite_url: str | None = None
+    # Only on create/resend: sent | failed | not_configured.
+    email_delivery: Literal["sent", "failed", "not_configured"] | None = None
 
 
 class InvitationVerifyOut(BaseModel):

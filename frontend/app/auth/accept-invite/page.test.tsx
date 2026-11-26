@@ -43,8 +43,9 @@ describe("AcceptInvitePage", () => {
   beforeEach(() => {
     mockToken = "valid-token-abc";
     mockTeamApi.verifyInvitation.mockResolvedValue({
-      valid: true,
-      email: "invitee@example.com",
+      id: "inv-1",
+      workspace_id: "ws-stark",
+      invited_email: "invitee@example.com",
       workspace_name: "Stark Industries",
       role_code: "MEMBER",
       expires_at: "2026-10-01T00:00:00Z",
@@ -83,5 +84,34 @@ describe("AcceptInvitePage", () => {
     });
 
     expect(await screen.findByText(/invitation accepted/i)).toBeInTheDocument();
+  });
+
+  it("links a logged-out invitee to sign in / sign up with next back to this invite", async () => {
+    renderPage();
+    await screen.findByText("Stark Industries");
+
+    const next = encodeURIComponent("/auth/accept-invite?token=valid-token-abc");
+    expect(screen.getByRole("link", { name: /^sign in$/i })).toHaveAttribute(
+      "href",
+      `/auth/login?next=${next}`,
+    );
+    expect(screen.getByRole("link", { name: /^sign up$/i })).toHaveAttribute(
+      "href",
+      `/auth/signup?next=${next}`,
+    );
+  });
+
+  it("URL-encodes tokens with reserved characters inside next", async () => {
+    mockToken = "a+b&c=d";
+    renderPage();
+    await screen.findByText("Stark Industries");
+
+    const next = encodeURIComponent(
+      `/auth/accept-invite?token=${encodeURIComponent("a+b&c=d")}`,
+    );
+    expect(screen.getByRole("link", { name: /^sign in$/i })).toHaveAttribute(
+      "href",
+      `/auth/login?next=${next}`,
+    );
   });
 });

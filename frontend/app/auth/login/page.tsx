@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { ArrowRight, Loader2, LockKeyhole } from "lucide-react";
@@ -13,6 +13,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { safeNextPath } from "@/lib/safe-next";
 import { clearLocalAuthSession, createClient } from "@/lib/supabase/client";
 
 const schema = z.object({
@@ -23,7 +24,18 @@ const schema = z.object({
 type FormValues = z.infer<typeof schema>;
 
 export default function LoginPage() {
+  // useSearchParams needs a Suspense boundary for static prerendering.
+  return (
+    <Suspense>
+      <LoginForm />
+    </Suspense>
+  );
+}
+
+function LoginForm() {
   const router = useRouter();
+  const rawNext = useSearchParams().get("next");
+  const next = safeNextPath(rawNext);
   const [formError, setFormError] = useState<string | null>(null);
 
   const {
@@ -55,7 +67,7 @@ export default function LoginPage() {
       setFormError("Sign in did not persist a browser session. Please try again.");
       return;
     }
-    router.replace("/app");
+    router.replace(next);
     router.refresh();
   }
 
@@ -104,7 +116,10 @@ export default function LoginPage() {
       </form>
       <p className="mt-6 text-center text-sm text-slate-500">
         Don&apos;t have an account?{" "}
-        <Link href="/auth/signup" className="font-medium text-brand-700 hover:underline">
+        <Link
+          href={rawNext ? `/auth/signup?next=${encodeURIComponent(next)}` : "/auth/signup"}
+          className="font-medium text-brand-700 hover:underline"
+        >
           Sign up
         </Link>
       </p>

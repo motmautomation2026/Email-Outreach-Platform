@@ -307,6 +307,6 @@ def test_transactional_email_transport():
         body_text="Your workspace limit is reaching threshold.",
         category="security",
     )
-    # Verifies separate platform transport sends without error (ADR 0008)
-    res = PlatformTransactionalEmailTransport.send(msg)
-    assert res is True
+    # The "none" provider (ADR-0008/0022) delivers nothing and says so.
+    res = PlatformTransactionalEmailTransport().send(msg, idempotency_key="k")
+    assert res.status == "not_configured"

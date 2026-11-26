@@ -13,6 +13,7 @@ from app.core.errors import install_error_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import request_id_middleware, unhandled_exception_middleware
 from app.db.session import dispose_engine
+from app.modules.notifications.transports import transactional_email_config_warning
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             settings.supabase_url,
             bool(settings.supabase_jwt_secret),
         )
+        # ADR-0022 D4: an incomplete email setup degrades to "not configured"
+        # (the invite link is shown); say so once instead of refusing to start.
+        email_warning = transactional_email_config_warning(settings)
+        if email_warning:
+            logger.warning(email_warning)
         try:
             yield
         finally:

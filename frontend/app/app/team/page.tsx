@@ -61,7 +61,13 @@ export default function TeamPage() {
   // Invite Form
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<RoleCode>("MEMBER");
-  const [lastInviteLink, setLastInviteLink] = useState<string | null>(null);
+  // One-time accept link, returned only when the email was not sent (ADR-0022 D3).
+  const [lastInvite, setLastInvite] = useState<{
+    url: string;
+    email: string;
+    resent: boolean;
+    delivery: WorkspaceInvitation["email_delivery"];
+  } | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
 
   // Transfer Ownership Form
@@ -153,14 +159,18 @@ export default function TeamPage() {
         role_code: inviteRole,
       }),
     onSuccess: (data) => {
-      setSuccessMessage(`Invitation dispatched to ${inviteEmail}.`);
       setErrorMessage(null);
-      if (data.invite_token) {
-        const origin = window.location.origin;
-        setLastInviteLink(`${origin}/auth/accept-invite?token=${data.invite_token}`);
+      setInviteEmail("");
+      if (data.email_delivery !== "sent" && data.invite_url) {
+        setLastInvite({
+          url: data.invite_url,
+          email: data.invited_email,
+          resent: false,
+          delivery: data.email_delivery,
+        });
       } else {
         setInviteModalOpen(false);
-        setInviteEmail("");
+        setSuccessMessage(`Invitation emailed to ${data.invited_email}.`);
       }
       queryClient.invalidateQueries({
         queryKey: ["workspace", activeWorkspaceId, "invitations"],
@@ -176,9 +186,19 @@ export default function TeamPage() {
   const resendInviteMutation = useMutation({
     mutationFn: (invitationId: string) =>
       resendInvitation(activeWorkspaceId!, invitationId),
-    onSuccess: () => {
-      setSuccessMessage("Invitation resent successfully.");
+    onSuccess: (data) => {
       setErrorMessage(null);
+      if (data.email_delivery !== "sent" && data.invite_url) {
+        setLastInvite({
+          url: data.invite_url,
+          email: data.invited_email,
+          resent: true,
+          delivery: data.email_delivery,
+        });
+        setInviteModalOpen(true);
+      } else {
+        setSuccessMessage(`Invitation emailed to ${data.invited_email}.`);
+      }
       queryClient.invalidateQueries({
         queryKey: ["workspace", activeWorkspaceId, "invitations"],
       });
@@ -245,8 +265,8 @@ export default function TeamPage() {
   });
 
   function handleCopyInviteLink() {
-    if (!lastInviteLink) return;
-    navigator.clipboard.writeText(lastInviteLink);
+    if (!lastInvite) return;
+    navigator.clipboard.writeText(lastInvite.url);
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 2000);
   }
@@ -291,7 +311,7 @@ export default function TeamPage() {
               variant="primary"
               size="sm"
               onClick={() => {
-                setLastInviteLink(null);
+                setLastInvite(null);
                 setInviteEmail("");
                 setInviteModalOpen(true);
               }}
@@ -510,7 +530,7 @@ export default function TeamPage() {
                       className="hover:bg-slate-50/60 transition-colors"
                     >
                       <td className="px-4 py-3.5 font-medium text-slate-900">
-                        {inv.email}
+                        {inv.invited_email}
                       </td>
                       <td className="px-4 py-3.5">
                         <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
@@ -584,26 +604,45 @@ export default function TeamPage() {
       {inviteModalOpen && (
         <Dialog
           open
-          onRequestClose={() => setInviteModalOpen(false)}
+          onRequestClose={() => {
+            setInviteModalOpen(false);
+            setLastInvite(null);
+          }}
           title="Invite Teammate"
           align="center"
           className="max-w-md rounded-xl"
         >
           <div className="space-y-4 p-4">
 
-            {lastInviteLink ? (
+            {lastInvite ? (
               <div className="space-y-4 py-2">
                 <div className="rounded-md bg-brand-50 border border-brand-200 p-3 text-sm text-brand-800">
-                  <p className="font-medium">Invitation link generated!</p>
+                  <p className="font-medium">
+                    {lastInvite.resent
+                      ? "A new link was created and the old one no longer works."
+                      : "Invitation created."}
+                  </p>
                   <p className="text-xs mt-1 text-brand-700">
-                    A transactional email has been queued. You can also share the direct link below:
+                    {lastInvite.delivery === "failed" ? (
+                      <>
+                        We couldn&apos;t confirm the email was sent. Share this link as a
+                        backup. It&apos;s shown only once and expires in 7 days.
+                      </>
+                    ) : (
+                      <>
+                        Email delivery isn&apos;t available yet. Copy this link and share
+                        it with {lastInvite.email}. It&apos;s shown only once and expires
+                        in 7 days.
+                      </>
+                    )}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
                   <input
                     type="text"
                     readOnly
-                    value={lastInviteLink}
+                    value={lastInvite.url}
+                    aria-label="Invitation link"
                     className="flex-1 rounded-md border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-800"
                   />
                   <Button
@@ -630,7 +669,7 @@ export default function TeamPage() {
                   className="w-full"
                   onClick={() => {
                     setInviteModalOpen(false);
-                    setLastInviteLink(null);
+                    setLastInvite(null);
                   }}
                 >
                   Done
@@ -644,6 +683,9 @@ export default function TeamPage() {
                 }}
                 className="space-y-4"
               >
+                {inviteMutation.isError && errorMessage ? (
+                  <Alert>{errorMessage}</Alert>
+                ) : null}
                 <div>
                   <Label htmlFor="invite-email">Teammate Email</Label>
                   <Input
@@ -688,10 +730,10 @@ export default function TeamPage() {
                     {inviteMutation.isPending ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin mr-1" />
-                        Sending&hellip;
+                        Creating&hellip;
                       </>
                     ) : (
-                      "Send Invitation"
+                      "Create Invitation"
                     )}
                   </Button>
                 </div>

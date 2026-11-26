@@ -163,6 +163,16 @@ class Settings(BaseSettings):
     # Upper bound of the exponential backoff applied after consecutive failures.
     reply_sync_max_backoff_seconds: int = Field(default=3600, ge=60, le=86_400)
 
+    # Platform transactional email (ADR-0022). Every value is optional so a deploy
+    # without them keeps working: anything other than a complete "resend" setup
+    # behaves as "not configured" (one startup warning, never a refusal to start).
+    transactional_email_provider: str = "none"  # none | resend
+    resend_api_key: SecretStr = SecretStr("")
+    transactional_email_from: str = ""  # e.g. "Outly <invites@notify.example.com>"
+    transactional_email_reply_to: str = ""
+    # ADR-0022 D10: invitations (create + resend) per workspace per rolling 24 h.
+    invitations_daily_limit_per_workspace: int = 20
+
     # Open tracking. The pixel is only injected when all three are set, so an
     # unconfigured environment can never send a broken or unsigned tracking URL.
     open_tracking_enabled: bool = False

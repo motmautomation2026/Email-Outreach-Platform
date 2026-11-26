@@ -1,7 +1,9 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { ApiError } from "@/lib/api-client";
 
 const { useWorkspace } = vi.hoisted(() => ({
   useWorkspace: vi.fn(),
@@ -79,11 +81,13 @@ describe("TeamPage", () => {
       {
         id: "inv-1",
         workspace_id: "ws-1",
-        email: "charlie@acme.com",
+        inviter_id: "u-1",
+        invited_email: "charlie@acme.com",
         role_code: "MEMBER",
         status: "PENDING",
         expires_at: "2026-02-01T00:00:00Z",
         created_at: "2026-01-10T00:00:00Z",
+        invite_url: null,
       },
     ]);
   });
@@ -102,10 +106,18 @@ describe("TeamPage", () => {
     expect(screen.getByRole("button", { name: /transfer ownership/i })).toBeInTheDocument();
   });
 
-  it("allows inviting a teammate", async () => {
+  it("shows a one-time copyable link after creating an invitation", async () => {
     mockTeamApi.createInvitation.mockResolvedValue({
-      invitation: { id: "inv-2" },
-      invite_token: "mock-token-123",
+      id: "inv-2",
+      workspace_id: "ws-1",
+      inviter_id: "u-1",
+      invited_email: "newuser@acme.com",
+      role_code: "MEMBER",
+      status: "PENDING",
+      expires_at: "2026-02-08T00:00:00Z",
+      created_at: "2026-02-01T00:00:00Z",
+      invite_url: "https://app.example.com/auth/accept-invite?token=tok-create",
+      email_delivery: "not_configured",
     });
 
     renderPage();
@@ -116,7 +128,7 @@ describe("TeamPage", () => {
     const emailInput = screen.getByLabelText(/teammate email/i);
     await user.type(emailInput, "newuser@acme.com");
 
-    const submitBtn = screen.getByRole("button", { name: /send invitation/i });
+    const submitBtn = screen.getByRole("button", { name: /create invitation/i });
     await user.click(submitBtn);
 
     await waitFor(() => {
@@ -126,7 +138,155 @@ describe("TeamPage", () => {
       });
     });
 
-    expect(await screen.findByText(/invitation link generated/i)).toBeInTheDocument();
+    expect(
+      await screen.findByDisplayValue(
+        "https://app.example.com/auth/accept-invite?token=tok-create",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/email delivery isn.t available yet/i)).toBeInTheDocument();
+    expect(screen.getByText(/share it with newuser@acme\.com/i)).toBeInTheDocument();
+    expect(screen.getByText(/shown only once and expires in 7 days/i)).toBeInTheDocument();
+    expect(screen.queryByText(/queued|dispatched/i)).not.toBeInTheDocument();
+  });
+
+  it("shows a fresh one-time link after resending an invitation", async () => {
+    mockTeamApi.resendInvitation.mockResolvedValue({
+      id: "inv-3",
+      workspace_id: "ws-1",
+      inviter_id: "u-1",
+      invited_email: "charlie@acme.com",
+      role_code: "MEMBER",
+      status: "PENDING",
+      expires_at: "2026-02-08T00:00:00Z",
+      created_at: "2026-02-01T00:00:00Z",
+      invite_url: "https://app.example.com/auth/accept-invite?token=tok-resend",
+      email_delivery: "not_configured",
+    });
+
+    renderPage();
+
+    await user.click(await screen.findByRole("button", { name: /resend/i }));
+
+    await waitFor(() => {
+      expect(mockTeamApi.resendInvitation).toHaveBeenCalledWith("ws-1", "inv-1");
+    });
+    expect(
+      await screen.findByDisplayValue(
+        "https://app.example.com/auth/accept-invite?token=tok-resend",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/old one no longer works/i)).toBeInTheDocument();
+    expect(screen.getByText(/share it with charlie@acme\.com/i)).toBeInTheDocument();
+    expect(screen.queryByText(/resent successfully|queued|dispatched/i)).not.toBeInTheDocument();
+  });
+
+  function invitation(overrides: Record<string, unknown>) {
+    return {
+      id: "inv-9",
+      workspace_id: "ws-1",
+      inviter_id: "u-1",
+      invited_email: "newuser@acme.com",
+      role_code: "MEMBER",
+      status: "PENDING",
+      expires_at: "2026-02-08T00:00:00Z",
+      created_at: "2026-02-01T00:00:00Z",
+      invite_url: null,
+      email_delivery: "sent",
+      ...overrides,
+    };
+  }
+
+  async function submitInvite() {
+    await user.click(await screen.findByRole("button", { name: /invite teammate/i }));
+    await user.type(screen.getByLabelText(/teammate email/i), "newuser@acme.com");
+    await user.click(screen.getByRole("button", { name: /create invitation/i }));
+  }
+
+  it("says the invitation was emailed and shows no link when the email was sent", async () => {
+    mockTeamApi.createInvitation.mockResolvedValue(invitation({}));
+    renderPage();
+    await submitInvite();
+
+    expect(await screen.findByText("Invitation emailed to newuser@acme.com.")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Invitation link")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("shows the backup link with honest wording when delivery failed", async () => {
+    mockTeamApi.createInvitation.mockResolvedValue(
+      invitation({
+        email_delivery: "failed",
+        invite_url: "https://app.example.com/auth/accept-invite?token=tok-failed",
+      }),
+    );
+    renderPage();
+    await submitInvite();
+
+    expect(
+      await screen.findByDisplayValue("https://app.example.com/auth/accept-invite?token=tok-failed"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/We couldn.t confirm the email was sent\. Share this link as a backup\./),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/email delivery isn.t available yet/i)).not.toBeInTheDocument();
+  });
+
+  it("resend: says emailed when sent, backup link when failed", async () => {
+    mockTeamApi.resendInvitation.mockResolvedValueOnce(
+      invitation({ invited_email: "charlie@acme.com" }),
+    );
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: /resend/i }));
+    expect(await screen.findByText("Invitation emailed to charlie@acme.com.")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Invitation link")).not.toBeInTheDocument();
+
+    mockTeamApi.resendInvitation.mockResolvedValueOnce(
+      invitation({
+        invited_email: "charlie@acme.com",
+        email_delivery: "failed",
+        invite_url: "https://app.example.com/auth/accept-invite?token=tok-resend-failed",
+      }),
+    );
+    await user.click(screen.getByRole("button", { name: /resend/i }));
+    expect(
+      await screen.findByDisplayValue("https://app.example.com/auth/accept-invite?token=tok-resend-failed"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/old one no longer works/i)).toBeInTheDocument();
+    expect(screen.getByText(/We couldn.t confirm the email was sent/)).toBeInTheDocument();
+  });
+
+  it("shows the daily-limit message inside the invite dialog on 429", async () => {
+    mockTeamApi.createInvitation.mockRejectedValue(
+      new ApiError(
+        "Daily invite limit reached (20). Try again tomorrow.",
+        429,
+        "invitation_daily_limit",
+        null,
+      ),
+    );
+    renderPage();
+    await submitInvite();
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      await within(dialog).findByText("Daily invite limit reached (20). Try again tomorrow."),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the daily-limit message when a resend hits 429", async () => {
+    mockTeamApi.resendInvitation.mockRejectedValue(
+      new ApiError(
+        "Daily invite limit reached (20). Try again tomorrow.",
+        429,
+        "invitation_daily_limit",
+        null,
+      ),
+    );
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: /resend/i }));
+    expect(
+      await screen.findByText("Daily invite limit reached (20). Try again tomorrow."),
+    ).toBeInTheDocument();
   });
 
   it("allows owner to update a member role", async () => {

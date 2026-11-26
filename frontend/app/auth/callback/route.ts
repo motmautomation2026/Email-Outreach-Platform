@@ -1,19 +1,14 @@
 import { NextResponse, type NextRequest } from "next/server";
 
+import { safeNextPath } from "@/lib/safe-next";
 import { createClient } from "@/lib/supabase/server";
 
 /**
  * Exchanges a Supabase auth code (signup confirmation, magic link, or
  * password recovery) for a session, then redirects to an approved local
- * destination only. `next` is never used verbatim as a redirect target: it
- * must be an internal path, never an absolute/protocol-relative URL, to
- * avoid turning this into an open redirect.
+ * destination only: `next` must pass the shared safeNextPath check, so this
+ * never becomes an open redirect.
  */
-function safeNextPath(next: string | null): string {
-  if (!next) return "/app";
-  if (!next.startsWith("/") || next.startsWith("//")) return "/app";
-  return next;
-}
 
 export async function GET(request: NextRequest) {
   const { searchParams, origin } = new URL(request.url);

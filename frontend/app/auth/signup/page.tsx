@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { ArrowRight, Loader2, UserPlus } from "lucide-react";
@@ -12,6 +13,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { safeNextPath } from "@/lib/safe-next";
 import { createClient } from "@/lib/supabase/client";
 
 const schema = z.object({
@@ -22,6 +24,21 @@ const schema = z.object({
 type FormValues = z.infer<typeof schema>;
 
 export default function SignupPage() {
+  // useSearchParams needs a Suspense boundary for static prerendering.
+  return (
+    <Suspense>
+      <SignupForm />
+    </Suspense>
+  );
+}
+
+function SignupForm() {
+  const router = useRouter();
+  const rawNext = useSearchParams().get("next");
+  const next = safeNextPath(rawNext);
+  const loginHref = rawNext
+    ? `/auth/login?next=${encodeURIComponent(next)}`
+    : "/auth/login";
   const [formError, setFormError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
 
@@ -34,18 +51,24 @@ export default function SignupPage() {
   async function onSubmit(values: FormValues) {
     setFormError(null);
     const supabase = createClient();
-    const { error } = await supabase.auth.signUp({
+    const { data, error } = await supabase.auth.signUp({
       email: values.email,
       password: values.password,
       options: {
         emailRedirectTo:
           typeof window !== "undefined"
-            ? `${window.location.origin}/auth/callback`
+            ? `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}`
             : undefined,
       },
     });
     if (error) {
       setFormError("We couldn't create your account. Please try again.");
+      return;
+    }
+    // Projects without email confirmation sign the user in immediately.
+    if (data?.session) {
+      router.replace(next);
+      router.refresh();
       return;
     }
     // Deliberately generic regardless of whether this email already has an
@@ -61,7 +84,7 @@ export default function SignupPage() {
           confirmation link to finish creating your account.
         </Alert>
         <p className="mt-6 text-center text-sm text-slate-500">
-          <Link href="/auth/login" className="font-medium text-brand-700 hover:underline">
+          <Link href={loginHref} className="font-medium text-brand-700 hover:underline">
             Back to sign in
           </Link>
         </p>
@@ -106,7 +129,7 @@ export default function SignupPage() {
       </form>
       <p className="mt-6 text-center text-sm text-slate-500">
         Already have an account?{" "}
-        <Link href="/auth/login" className="font-medium text-brand-700 hover:underline">
+        <Link href={loginHref} className="font-medium text-brand-700 hover:underline">
           Sign in
         </Link>
       </p>

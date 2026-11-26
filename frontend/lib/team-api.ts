@@ -80,7 +80,7 @@ export async function createInvitation(
   payload: { email: string; role_code: RoleCode },
 ) {
   return (
-    await apiRequest<{ invitation: WorkspaceInvitation; invite_token?: string }>(
+    await apiRequest<WorkspaceInvitation>(
       workspacePath(workspaceId, "/invitations"),
       {
         method: "POST",

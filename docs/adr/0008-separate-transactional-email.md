@@ -22,3 +22,5 @@ Using customer campaign mailboxes for account notifications couples account oper
 
 Notification failures do not alter campaign truth. Provider selection/terms remain review items; this ADR does not approve a specific vendor or send any message.
 
+Vendor chosen by [ADR-0022](0022-platform-transactional-email-resend.md) (Resend, invitations first).
+

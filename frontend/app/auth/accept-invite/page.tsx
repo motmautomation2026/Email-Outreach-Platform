@@ -16,6 +16,10 @@ function AcceptInviteContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const token = searchParams.get("token") ?? "";
+  // Brings a logged-out invitee back here after sign in / sign up (I-59).
+  const nextParam = encodeURIComponent(
+    `/auth/accept-invite?token=${encodeURIComponent(token)}`,
+  );
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
@@ -34,7 +38,7 @@ function AcceptInviteContent() {
 
   const acceptMutation = useMutation({
     mutationFn: () => acceptInvitation(token),
-    onSuccess: (data) => {
+    onSuccess: () => {
       setSuccess(true);
       setErrorMessage(null);
       // Wait a moment then redirect to dashboard
@@ -139,7 +143,7 @@ function AcceptInviteContent() {
               </div>
               <div className="flex justify-between items-center">
                 <span className="text-slate-500">Invited Email:</span>
-                <span className="font-medium text-slate-800">{invite.email}</span>
+                <span className="font-medium text-slate-800">{invite.invited_email}</span>
               </div>
               <div className="flex justify-between items-center">
                 <span className="text-slate-500">Assigned Role:</span>
@@ -177,10 +181,21 @@ function AcceptInviteContent() {
             </Button>
 
             <p className="text-center text-xs text-slate-500">
-              Need to sign in with a different account?{" "}
-              <Link href="/auth/login" className="text-brand-600 hover:underline">
+              Not signed in as {invite.invited_email}?{" "}
+              <Link
+                href={`/auth/login?next=${nextParam}`}
+                className="text-brand-600 hover:underline"
+              >
                 Sign in
+              </Link>{" "}
+              or{" "}
+              <Link
+                href={`/auth/signup?next=${nextParam}`}
+                className="text-brand-600 hover:underline"
+              >
+                Sign up
               </Link>
+              , then you&apos;ll come back here to accept.
             </p>
           </>
         )}

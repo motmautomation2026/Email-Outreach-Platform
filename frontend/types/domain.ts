@@ -1029,21 +1029,27 @@ export type WorkspaceMember = {
   revoked_at: string | null;
 };
 
+/** Mirrors backend InvitationOut. invite_url and email_delivery are set only in
+ * the create/resend response; invite_url only when the email was not sent
+ * (ADR-0022). List responses carry neither. */
 export type WorkspaceInvitation = {
   id: string;
   workspace_id: string;
-  email: string;
+  inviter_id: string;
+  invited_email: string;
   role_code: RoleCode;
   status: "PENDING" | "ACCEPTED" | "REVOKED" | "EXPIRED";
-  invited_by_user_id: string | null;
   expires_at: string;
   created_at: string;
-  updated_at: string;
+  invite_url?: string | null;
+  email_delivery?: "sent" | "failed" | "not_configured" | null;
 };
 
+/** Mirrors backend InvitationVerifyOut (GET /invitations/verify). */
 export type VerifiedInvitation = {
-  valid: boolean;
-  email: string;
+  id: string;
+  workspace_id: string;
+  invited_email: string;
   workspace_name: string;
   role_code: RoleCode;
   expires_at: string;

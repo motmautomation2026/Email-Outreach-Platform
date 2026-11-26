@@ -305,6 +305,27 @@ Under **API permissions** the delegated permissions are now `Mail.Send` and **`M
 (plus `User.Read`, `offline_access`, `openid`, `profile`, `email`). Outlook mailboxes connected before this
 version must be disconnected and reconnected to grant `Mail.ReadWrite`.
 
+### 5.7 Resend — invitation emails (optional, [ADR-0022](../adr/0022-platform-transactional-email-resend.md))
+
+Without this, invitations still work: the owner is shown a one-time link to share.
+This mail is the platform's own, never customer outreach, so keep it on its own
+(sub)domain, separate from every outreach mailbox.
+
+1. Create a Resend account (the free plan allows 100 emails a day, 3,000 a month).
+2. **Domains → Add domain**: use a subdomain you control, for example
+   `notify.YOURDOMAIN`. Add the DNS records Resend shows (SPF `TXT`/`MX` and the
+   DKIM records) at your DNS provider, then wait until Resend shows **Verified**.
+3. Add a DMARC record for that domain if you don't have one, for example
+   `_dmarc.notify.YOURDOMAIN  TXT  "v=DMARC1; p=none; rua=mailto:YOU@YOURDOMAIN"`
+   (tighten `p=` later).
+4. On the domain's settings in Resend, make sure **open tracking and click tracking
+   are OFF** (they are off by default). Click tracking rewrites links, which would
+   send the invitation token through a tracking redirect.
+5. **API Keys → Create**: permission **Sending access**, limited to this domain.
+   Copy it once; it goes into `.env` as `RESEND_API_KEY` (Part 6) and nowhere else.
+6. Before go-live, the owner reviews Resend's terms and DPA (Settings → Documents)
+   and adds Resend to the product's subprocessor list.
+
 ---
 
 ## Part 6 — Create the `.env` file
@@ -449,6 +470,18 @@ SCHEDULER_MAX_OUTSTANDING_CLAIMS=200
 EVENT_WEBHOOK_SECRET=""
 GMAIL_WEBHOOK_SECRET=""
 MICROSOFT_WEBHOOK_CLIENT_STATE=""
+
+# Invitation emails (docs/adr/0022, Part 5.7). Optional: leave the provider at "none"
+# and invitations show a one-time link instead. If "resend" is set but the key or the
+# from address is missing, the backend logs one warning at startup and also falls
+# back to the link. BACKEND_CORS_ORIGINS must list https://YOUR_DOMAIN FIRST: it is
+# the host used in invitation links.
+TRANSACTIONAL_EMAIL_PROVIDER=none
+RESEND_API_KEY=""
+TRANSACTIONAL_EMAIL_FROM="Outly <invites@notify.YOURDOMAIN>"
+TRANSACTIONAL_EMAIL_REPLY_TO=""
+# Invitations (create + resend) per workspace per rolling 24 hours.
+INVITATIONS_DAILY_LIMIT_PER_WORKSPACE=20
 ```
 
 Save with `Ctrl+O`, `Enter`, `Ctrl+X`, then:

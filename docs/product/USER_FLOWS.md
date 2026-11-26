@@ -2056,6 +2056,8 @@ Membership established
 Role permissions apply
 ```
 
+Current state ([ADR-0022](../adr/0022-platform-transactional-email-resend.md)): when platform email is configured (Resend), creating or resending an invitation emails the invitee an accept link (`/auth/accept-invite?token=…`, valid 7 days), and the OWNER sees "Invitation emailed to …" with no link. If the email could not be confirmed (`failed`) or email is not configured (`not_configured`), the OWNER is shown the one-time link to share instead; it cannot be shown again because only the token's hash is stored. Resend replaces the link and the old one stops working. A workspace can create at most 20 invitations (create + resend) per rolling 24 hours (`INVITATIONS_DAILY_LIMIT_PER_WORKSPACE`).
+
 ## Role Change
 
 ```text

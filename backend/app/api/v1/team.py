@@ -8,8 +8,11 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import (
     WorkspaceContext,
+    get_current_user,
     get_db,
 )
+from app.core.auth import AuthenticatedPrincipal
+from app.core.config import get_settings
 from app.core.permissions import require_permission
 from app.modules.team.schemas import (
     InvitationCreateIn,
@@ -22,6 +25,16 @@ from app.modules.team.schemas import (
 from app.modules.team.service import TeamService
 
 router = APIRouter()
+
+
+def _invite_base_url(request: Request) -> str:
+    """Host for invite links: the request Origin only if it exactly matches a
+    configured CORS origin, else the first configured one (I-56)."""
+    allowed = [o for o in get_settings().cors_origins if o != "*"]
+    origin = request.headers.get("origin")
+    if origin in allowed:
+        return origin
+    return allowed[0] if allowed else "http://localhost:3000"
 
 
 @router.get("/members")
@@ -102,16 +115,18 @@ def create_workspace_invitation(
     payload: InvitationCreateIn,
     request: Request,
     context: WorkspaceContext = Depends(require_permission("team.manage")),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> InvitationOut:
-    """Creates a workspace invitation and dispatches transactional notification."""
+    """Creates a workspace invitation and emails it (ADR-0022). invite_url is
+    returned only when the email was not sent (email_delivery != "sent")."""
     service = TeamService(db)
-    origin = request.headers.get("origin") or "http://localhost:3000"
     return service.create_invitation(
         workspace_id=context.workspace_id,
         inviter_id=context.user_id,
         payload=payload,
-        base_url=origin,
+        base_url=_invite_base_url(request),
+        inviter_email=principal.email,
     )
 
 
@@ -138,14 +153,16 @@ def resend_workspace_invitation(
     invitation_id: UUID,
     request: Request,
     context: WorkspaceContext = Depends(require_permission("team.manage")),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> InvitationOut:
-    """Resends an invitation with a fresh token and reset expiration."""
+    """Replaces an invitation (new token and expiry) and emails it again; the new
+    invite_url is returned only when the email was not sent (ADR-0022)."""
     service = TeamService(db)
-    origin = request.headers.get("origin") or "http://localhost:3000"
     return service.resend_invitation(
         workspace_id=context.workspace_id,
         actor_id=context.user_id,
         invitation_id=invitation_id,
-        base_url=origin,
+        base_url=_invite_base_url(request),
+        inviter_email=principal.email,
     )

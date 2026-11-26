@@ -18,8 +18,13 @@ const {
   signInWithPassword: vi.fn(),
 }));
 
+let mockNext: string | null = null;
+
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push, replace, refresh }),
+  useSearchParams: () => ({
+    get: (key: string) => (key === "next" ? mockNext : null),
+  }),
 }));
 
 vi.mock("@/lib/supabase/client", () => ({
@@ -32,6 +37,48 @@ import LoginPage from "@/app/auth/login/page";
 describe("LoginPage", () => {
   afterEach(() => {
     vi.clearAllMocks();
+    mockNext = null;
+  });
+
+  async function signInSuccessfully() {
+    signInWithPassword.mockResolvedValue({
+      data: { session: { access_token: "token" } },
+      error: null,
+    });
+    getSession.mockResolvedValue({
+      data: { session: { access_token: "token" } },
+    });
+    const user = userEvent.setup();
+    render(<LoginPage />);
+    await user.type(screen.getByLabelText(/email/i), "user@example.com");
+    await user.type(screen.getByLabelText(/password/i), "correct-password");
+    await user.click(screen.getByRole("button", { name: /sign in/i }));
+  }
+
+  it("returns to a safe next path after sign in (invitee back to the invite)", async () => {
+    mockNext = "/auth/accept-invite?token=abc";
+    await signInSuccessfully();
+    await waitFor(() =>
+      expect(replace).toHaveBeenCalledWith("/auth/accept-invite?token=abc"),
+    );
+  });
+
+  it.each(["https://evil.example", "//evil.example", "/\\evil.example"])(
+    "ignores unsafe next %s and goes to /app",
+    async (next) => {
+      mockNext = next;
+      await signInSuccessfully();
+      await waitFor(() => expect(replace).toHaveBeenCalledWith("/app"));
+    },
+  );
+
+  it("keeps next on the Sign up link", async () => {
+    mockNext = "/auth/accept-invite?token=abc";
+    render(<LoginPage />);
+    expect(await screen.findByRole("link", { name: /sign up/i })).toHaveAttribute(
+      "href",
+      `/auth/signup?next=${encodeURIComponent("/auth/accept-invite?token=abc")}`,
+    );
   });
 
   it("shows validation errors instead of submitting an empty form", async () => {

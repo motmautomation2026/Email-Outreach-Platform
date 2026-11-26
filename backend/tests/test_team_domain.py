@@ -129,6 +129,10 @@ def team_db():
         )
     )
 
+    session.execute(
+        text("CREATE TABLE profiles (id TEXT PRIMARY KEY, display_name TEXT)")
+    )
+
     session.commit()
     yield session
     session.close()
