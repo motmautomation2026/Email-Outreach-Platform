@@ -103,7 +103,7 @@ Rules:
 
 - The link host comes only from `_invite_base_url` (I-56).
 - The raw token exists only in memory during the request, in the email body, and in the D3 response when delivery did not succeed.
-- The token is never logged.
+- The token is never logged. That includes the uvicorn access log, which records the query string of `GET /invitations/verify?token=…`: `backend/app/core/logging.py` redacts `token` and `code` query parameters there (I-65).
 - The recipient address appears only in the provider call. Logs carry the invitation id, the provider name, the outcome and the error category.
 - Provider error bodies are not logged verbatim; they may echo the request.
 - (The existing `invitation.created` audit row already stores `invited_email` as part of the invitation record. That is unchanged and outside D7, which covers logs and the new delivery rows.)

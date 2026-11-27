@@ -268,7 +268,6 @@ def test_verify_and_accept_invitation_success(team_db):
 
     # 1. Verify endpoint
     v_out = service.verify_invitation_token(raw_token)
-    assert v_out.id is not None
     assert v_out.workspace_name == "Acme Corp"
     assert v_out.role_code == "MEMBER"
     assert v_out.invited_email == email

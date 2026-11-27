@@ -53,10 +53,10 @@ class InvitationOut(BaseModel):
 
 
 class InvitationVerifyOut(BaseModel):
+    """What the public accept screen shows. No ids: the caller may be signed out."""
+
     model_config = ConfigDict(extra="ignore")
 
-    id: UUID
-    workspace_id: UUID
     workspace_name: str
     invited_email: str
     role_code: str

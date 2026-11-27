@@ -377,6 +377,15 @@ MIGRATIONS: tuple[Migration, ...] = (
         "FAIL",
         "saving a step, planning follow-ups and every send read these columns",
     ),
+    Migration(
+        51,
+        "invitation verify function",
+        # Existence only: function_privilege() raises on a missing function, and
+        # 0051 creates the function and its grant in one transaction.
+        (function("app_verify_workspace_invitation(text)"),),
+        "FAIL",
+        "the accept-invitation screen (GET /invitations/verify)",
+    ),
 )
 
 # Functions whose owner matters (SECURITY DEFINER bodies run with their owner's rights).

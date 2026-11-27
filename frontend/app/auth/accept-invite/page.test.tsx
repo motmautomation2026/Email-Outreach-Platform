@@ -43,8 +43,6 @@ describe("AcceptInvitePage", () => {
   beforeEach(() => {
     mockToken = "valid-token-abc";
     mockTeamApi.verifyInvitation.mockResolvedValue({
-      id: "inv-1",
-      workspace_id: "ws-stark",
       invited_email: "invitee@example.com",
       workspace_name: "Stark Industries",
       role_code: "MEMBER",

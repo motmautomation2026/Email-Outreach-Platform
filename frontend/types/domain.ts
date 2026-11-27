@@ -1047,8 +1047,6 @@ export type WorkspaceInvitation = {
 
 /** Mirrors backend InvitationVerifyOut (GET /invitations/verify). */
 export type VerifiedInvitation = {
-  id: string;
-  workspace_id: string;
   invited_email: string;
   workspace_name: string;
   role_code: RoleCode;

@@ -503,24 +503,24 @@ class TeamService:
         )
 
     def verify_invitation_token(self, token: str) -> InvitationVerifyOut:
-        """Verifies an invitation token validity without consuming it."""
+        """Verifies an invitation token validity without consuming it.
+
+        Public route: runs as app_api with no user or workspace context, and
+        app_api may not read token_digest, so Postgres goes through the narrow
+        SECURITY DEFINER lookup from migration 0051 (I-64).
+        """
         digest = hash_token(token)
-        row = (
-            self.db.execute(
-                text(
-                    """
-                    SELECT i.id, i.workspace_id, w.name AS workspace_name,
-                           i.invited_email, i.role_code, i.status, i.expires_at
-                    FROM workspace_invitations i
-                    JOIN workspaces w ON w.id = i.workspace_id
-                    WHERE i.token_digest = :digest
-                    """
-                ),
-                {"digest": digest},
-            )
-            .mappings()
-            .first()
-        )
+        if self._is_sqlite:  # unit tests: no roles, grants or functions
+            sql = """
+                SELECT w.name AS workspace_name, i.invited_email, i.role_code,
+                       i.status, i.expires_at
+                FROM workspace_invitations i
+                JOIN workspaces w ON w.id = i.workspace_id
+                WHERE i.token_digest = :digest
+                """
+        else:
+            sql = "SELECT * FROM public.app_verify_workspace_invitation(:digest)"
+        row = self.db.execute(text(sql), {"digest": digest}).mappings().first()
         if not row:
             raise AppError("not_found", "Invitation not found", status_code=404)
 
@@ -537,8 +537,6 @@ class TeamService:
             )
 
         return InvitationVerifyOut(
-            id=row["id"],
-            workspace_id=row["workspace_id"],
             workspace_name=row["workspace_name"],
             invited_email=row["invited_email"],
             role_code=row["role_code"],
