@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Loader2, Sparkles } from "lucide-react";
 import Link from "next/link";
 
@@ -10,6 +10,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { useToast } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api-client";
 import { createCampaign } from "@/lib/campaigns-api";
 import { getPersonalizationCapabilities } from "@/lib/personalization-api";
@@ -19,6 +20,8 @@ import type { CampaignType } from "@/types/domain";
 
 export default function NewCampaignPage() {
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
   const { activeWorkspaceId, activeWorkspace } = useWorkspace();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -45,10 +48,15 @@ export default function NewCampaignPage() {
       });
     },
     onSuccess: (campaign) => {
+      // The list and its tab counts are cached for 30 s; without this the new
+      // draft is missing when the user goes back to Campaigns.
+      void queryClient.invalidateQueries({
+        queryKey: ["workspace", activeWorkspaceId, "campaigns"],
+      });
+      toast("Draft saved");
       // Only Basics are collected here -- the rest of configuration happens
-      // across the campaign's own tabs, saved incrementally, never in one
-      // giant up-front transaction.
-      router.push(`/app/campaigns/${campaign.id}/audience`);
+      // across the campaign's own tabs, saved incrementally.
+      router.push(`/app/campaigns/${campaign.id}/overview`);
     },
     onError: (err) => {
       setFormError(

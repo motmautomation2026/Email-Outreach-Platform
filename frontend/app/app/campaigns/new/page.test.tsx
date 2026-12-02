@@ -15,6 +15,9 @@ vi.mock("@/lib/personalization-api", () => personalizationApi);
 const { useWorkspace } = vi.hoisted(() => ({ useWorkspace: vi.fn() }));
 vi.mock("@/lib/workspace-context", () => ({ useWorkspace }));
 
+const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
+vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ toast }) }));
+
 import NewCampaignPage from "./page";
 
 function setup(
@@ -30,31 +33,44 @@ function setup(
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  // A campaigns list cached before the create, as when arriving from /app/campaigns.
+  client.setQueryData(["workspace", "ws-1", "campaigns", { status: "ALL" }], { items: [] });
+  client.setQueryData(["workspace", "ws-1", "campaigns", "counts", {}], { not_archived: 0 });
   render(
     <QueryClientProvider client={client}>
       <NewCampaignPage />
     </QueryClientProvider>,
   );
-  return userEvent.setup();
+  return { user: userEvent.setup(), client };
 }
 
 describe("New campaign type selector", () => {
   afterEach(() => vi.clearAllMocks());
 
   it("creates a standard campaign by default", async () => {
-    const user = setup();
+    const { user, client } = setup();
     await user.type(screen.getByLabelText(/campaign name/i), "Q1 Outbound");
+    await user.type(screen.getByLabelText(/description/i), "For the team");
     await user.click(screen.getByRole("button", { name: "Create Campaign" }));
     await waitFor(() => expect(campaignsApi.createCampaign).toHaveBeenCalled());
-    expect(campaignsApi.createCampaign.mock.calls[0][1]).toMatchObject({
+    expect(campaignsApi.createCampaign.mock.calls[0][1]).toEqual({
       name: "Q1 Outbound",
+      description: "For the team",
       campaign_type: "STANDARD",
     });
-    await waitFor(() => expect(push).toHaveBeenCalledWith("/app/campaigns/camp-9/audience"));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/app/campaigns/camp-9/overview"));
+    expect(toast).toHaveBeenCalledWith("Draft saved");
+    // The cached list and counts are marked stale so the new draft shows on return.
+    for (const key of [
+      ["workspace", "ws-1", "campaigns", { status: "ALL" }],
+      ["workspace", "ws-1", "campaigns", "counts", {}],
+    ]) {
+      expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+    }
   });
 
   it("creates a hyper-personalized campaign when enabled and chosen", async () => {
-    const user = setup();
+    const { user } = setup();
     const hyper = await screen.findByRole("radio", { name: /hyper-personalized/i });
     await waitFor(() => expect(hyper).toBeEnabled());
     await user.click(hyper);

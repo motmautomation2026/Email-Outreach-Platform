@@ -260,3 +260,26 @@ def test_http_endpoints_validate_and_serve(session_factory, world) -> None:
     finally:
         app.dependency_overrides.clear()
         session.close()
+
+
+def test_member_created_standard_draft_is_saved_and_listed(session_factory, world) -> None:
+    """QA: a MEMBER's new STANDARD campaign is stored as a DRAFT with every
+    entered field, and shows on the default (not-archived) list and counts."""
+    from app.modules.campaigns.schemas import CampaignCreateIn
+
+    session, ctx = api(session_factory, world, "MEMBER")
+    created = CampaignService(session).create_campaign(
+        ctx,
+        CampaignCreateIn(name="  QA draft ", description="for the team", campaign_type="STANDARD"),
+    )
+    session.commit()
+    session.close()
+    assert (created.status, created.campaign_type, created.name) == ("DRAFT", "STANDARD", "QA draft")
+
+    by_id = {i.id: i for i in list_all(session_factory, world, limit=50)}
+    assert by_id[created.id].status == "DRAFT"
+    session, ctx = api(session_factory, world, "MEMBER")
+    service = CampaignService(session)
+    assert service.get_campaign(ctx, created.id).description == "for the team"
+    assert service.count_campaigns(ctx, query=None).by_status["DRAFT"] == 3
+    session.close()

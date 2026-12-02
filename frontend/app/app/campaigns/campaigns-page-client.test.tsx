@@ -63,6 +63,44 @@ describe("CampaignsPageClient", () => {
     ).toBeGreaterThan(0);
   });
 
+  it("defaults to all non-archived campaigns and shows a new draft once the list is invalidated", async () => {
+    mockWorkspace("MEMBER");
+    listCampaigns.mockResolvedValueOnce({ items: [], next_cursor: null });
+    // Same 30 s staleTime as the app's QueryProvider: a remount alone would not refetch.
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <CampaignsPageClient />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("No campaigns yet")).toBeInTheDocument();
+    expect(listCampaigns.mock.calls[0][1]).toMatchObject({ status: null });
+
+    listCampaigns.mockResolvedValueOnce({
+      items: [
+        {
+          id: "camp-2",
+          workspace_id: "ws-1",
+          name: "New draft",
+          description: null,
+          status: "DRAFT",
+          draft_sequence_id: null,
+          draft_audience_id: null,
+          current_settings_id: null,
+          version: 1,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ],
+      next_cursor: null,
+    });
+    // What the create page does on success.
+    await client.invalidateQueries({ queryKey: ["workspace", "ws-1", "campaigns"] });
+    expect(await screen.findByText("New draft")).toBeInTheDocument();
+  });
+
   it("lists campaigns with their status", async () => {
     mockWorkspace("MEMBER");
     listCampaigns.mockResolvedValue({
