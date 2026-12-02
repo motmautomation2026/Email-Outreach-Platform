@@ -15,6 +15,7 @@ from app.schemas.imports import (
     ImportCreateIn,
     ImportJobOut,
     ImportJobPage,
+    ImportPreviewOut,
     ImportRowResultPage,
     ImportUploadOut,
 )
@@ -35,6 +36,15 @@ async def upload_import_file(
         filename=file.filename,
         data=data,
     )
+
+
+@router.post("/imports/preview", response_model=ImportPreviewOut)
+def preview_import(
+    payload: ImportCreateIn,
+    context: WorkspaceContext = Depends(require_permission("contacts.manage")),
+    db: Session = Depends(get_db),
+) -> ImportPreviewOut:
+    return ImportService(db).preview_import(context, payload)
 
 
 @router.post("/imports", response_model=ImportJobOut, status_code=status.HTTP_201_CREATED)

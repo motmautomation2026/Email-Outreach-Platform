@@ -3,6 +3,7 @@ import type {
   ImportCreateIn,
   ImportJob,
   ImportJobPage,
+  ImportPreviewOut,
   ImportRowResultPage,
   ImportUploadOut,
 } from "@/types/domain";
@@ -35,6 +36,19 @@ export async function uploadImportFile(workspaceId: string, file: File) {
 export async function createImport(workspaceId: string, payload: ImportCreateIn) {
   return (
     await apiRequest<ImportJob>(workspacePath(workspaceId, "/imports"), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    })
+  ).data;
+}
+
+// Dry run with the chosen mapping: every row's outcome as far as the file decides it.
+export async function previewImport(workspaceId: string, payload: ImportCreateIn) {
+  return (
+    await apiRequest<ImportPreviewOut>(workspacePath(workspaceId, "/imports/preview"), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

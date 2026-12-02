@@ -9,12 +9,13 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push, replace: vi.fn() }),
 }));
 
-const { createImport, uploadImportFile } = vi.hoisted(() => ({
+const { createImport, previewImport, uploadImportFile } = vi.hoisted(() => ({
   createImport: vi.fn(),
+  previewImport: vi.fn(),
   uploadImportFile: vi.fn(),
 }));
 
-vi.mock("@/lib/imports-api", () => ({ createImport, uploadImportFile }));
+vi.mock("@/lib/imports-api", () => ({ createImport, previewImport, uploadImportFile }));
 
 const { listLeadLists } = vi.hoisted(() => ({ listLeadLists: vi.fn() }));
 
@@ -64,6 +65,22 @@ describe("NewImportPageClient", () => {
       sample_rows: [],
       detected_total_rows: 3,
       warnings: [],
+      blank_lines_skipped: 1,
+    });
+    // QA's file: an imported row, a repeat of it, and a bad address, plus a blank line.
+    previewImport.mockResolvedValue({
+      total_rows: 3,
+      blank_lines_skipped: 1,
+      summary: [
+        { status: "REJECTED", reason: "invalid_email", count: 1 },
+        { status: "READY", reason: null, count: 1 },
+        { status: "DUPLICATE", reason: "duplicate_in_file", count: 1 },
+      ],
+      rows: [
+        { row_number: 1, email: "ada@example.com", status: "READY", reason: null },
+        { row_number: 2, email: "ADA@example.com", status: "DUPLICATE", reason: "duplicate_in_file" },
+        { row_number: 3, email: "not-an-email", status: "REJECTED", reason: "invalid_email" },
+      ],
     });
     createImport.mockResolvedValue({ id: "import-1" });
   }
@@ -148,6 +165,44 @@ describe("NewImportPageClient", () => {
     );
   });
 
+  it("previews every row with a status, a reason and counts that add up", async () => {
+    arrange();
+    const user = userEvent.setup();
+    renderPage();
+    await uploadCsv(user);
+    await user.click(screen.getByRole("button", { name: /continue to confirm/i }));
+    await screen.findByText("Confirm Import");
+
+    expect(previewImport).toHaveBeenCalledWith(
+      "ws-1",
+      expect.objectContaining({ import_kind: "LEADS", list_id: null }),
+    );
+    expect(screen.getByTestId("import-preview-summary")).toHaveTextContent(
+      "3 rows: 1 ready, 1 duplicate in file, 1 invalid email · 1 blank line skipped",
+    );
+    const rows = within(screen.getAllByRole("table")[0]).getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toHaveTextContent("ada@example.com");
+    expect(rows[0]).toHaveTextContent("Ready");
+    expect(rows[1]).toHaveTextContent("Duplicate in file");
+    expect(rows[1]).toHaveTextContent(/same email as an earlier row/i);
+    expect(rows[2]).toHaveTextContent("Invalid email");
+    expect(rows[2]).toHaveTextContent(/not a valid email address/i);
+    expect(createImport).not.toHaveBeenCalled();
+  });
+
+  it("stays on mapping and shows the error when the preview fails", async () => {
+    arrange();
+    previewImport.mockRejectedValueOnce(new Error("nope"));
+    const user = userEvent.setup();
+    renderPage();
+    await uploadCsv(user);
+    await user.click(screen.getByRole("button", { name: /continue to confirm/i }));
+
+    expect(await screen.findByText("Failed to preview import")).toBeInTheDocument();
+    expect(screen.queryByText("Confirm Import")).not.toBeInTheDocument();
+  });
+
   it("refuses to map two columns onto the same field", async () => {
     arrange();
     const user = userEvent.setup();
@@ -162,6 +217,7 @@ describe("NewImportPageClient", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText("Confirm Import")).not.toBeInTheDocument();
     expect(createImport).not.toHaveBeenCalled();
+    expect(previewImport).not.toHaveBeenCalled();
   });
 
   it("still requires an email column", async () => {

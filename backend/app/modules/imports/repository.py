@@ -341,6 +341,55 @@ class ImportRepository:
             .all(),
         )
 
+    def list_result_record_ids(
+        self, *, workspace_id: UUID, import_id: UUID
+    ) -> set[UUID]:
+        """Lead/suppression ids this import has already recorded a row for.
+
+        One primary-key range scan per batch; lets a later row with the same
+        email be reported as a duplicate within the file rather than an
+        already-existing record.
+        """
+        rows = self.session.execute(
+            text(
+                """
+                SELECT DISTINCT COALESCE(lead_id, suppression_id)
+                FROM import_row_results
+                WHERE workspace_id = :workspace_id AND import_id = :import_id
+                  AND status <> 'REJECTED'
+                """
+            ),
+            {"workspace_id": str(workspace_id), "import_id": str(import_id)},
+        ).all()
+        return {UUID(str(row[0])) for row in rows}
+
+    def count_row_results(
+        self, *, workspace_id: UUID, import_id: UUID
+    ) -> Sequence[Mapping[str, Any]]:
+        # Reason codes keep per-row detail after a ':' (ignored_invalid:phone,
+        # invalid_field:<message>); group by the code alone.
+        return cast(
+            Sequence[Mapping[str, Any]],
+            self.session.execute(
+                text(
+                    """
+                    SELECT status,
+                           NULLIF(
+                               split_part(COALESCE(validation_reason, ''), ':', 1), ''
+                           ) AS reason,
+                           count(*) AS count
+                    FROM import_row_results
+                    WHERE workspace_id = :workspace_id AND import_id = :import_id
+                    GROUP BY 1, 2
+                    ORDER BY 1, 2
+                    """
+                ),
+                {"workspace_id": str(workspace_id), "import_id": str(import_id)},
+            )
+            .mappings()
+            .all(),
+        )
+
     # -- leads / suppression writes used while processing rows --------------
 
     def get_address_id(

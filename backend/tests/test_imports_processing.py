@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+import hashlib
 import uuid
 from collections.abc import Mapping
 from typing import Any
 
 import pytest
 
+from app.api.deps import WorkspaceContext
+from app.core.config import Settings
 from app.core.errors import AppError
-from app.modules.imports.csv_parsing import decode_csv_bytes, iter_csv_rows
+from app.modules.imports.csv_parsing import decode_csv_bytes, iter_csv_rows, parse_csv_preview
 from app.modules.imports.mapping import validate_mapping
 from app.modules.imports.service import ImportService
 from app.modules.leads.fields import PROFILE_FIELD_NAMES
-from app.schemas.imports import LEADS_MAPPABLE_FIELDS, ImportMappingIn
+from app.schemas.imports import LEADS_MAPPABLE_FIELDS, ImportCreateIn, ImportMappingIn
 
 
 class _FakeLeads:
@@ -45,6 +48,7 @@ def _process(
     mapping: dict[str, str],
     *,
     existing: bool = False,
+    seen_ids: set[uuid.UUID] | None = None,
 ) -> tuple[str, _FakeImportRepo]:
     service = ImportService.__new__(ImportService)
     repo = _FakeImportRepo(existing=existing)
@@ -58,6 +62,7 @@ def _process(
         initiator_id=uuid.uuid4(),
         row_number=1,
         row=dict(row),
+        seen_ids=set() if seen_ids is None else seen_ids,
     )
     return outcome, repo
 
@@ -191,7 +196,7 @@ def test_unmapped_profile_columns_write_nothing() -> None:
     assert repo.upserted["profile"] == {}
 
 
-def test_duplicate_row_reports_duplicate_without_warning() -> None:
+def test_existing_lead_row_reports_already_exists_without_warning() -> None:
     outcome, repo = _process(
         {"Email": "ada@example.com", "Phone": "nope"},
         {"email": "Email", "phone": "Phone"},
@@ -200,7 +205,7 @@ def test_duplicate_row_reports_duplicate_without_warning() -> None:
 
     assert outcome == "DUPLICATE"
     assert repo.results[0]["status"] == "DUPLICATE"
-    assert repo.results[0]["validation_reason"] is None
+    assert repo.results[0]["validation_reason"] == "already_exists"
 
 
 @pytest.mark.parametrize(
@@ -216,3 +221,181 @@ def test_bad_email_still_rejects_the_row(row: dict[str, str], reason: str) -> No
     assert outcome == "REJECTED"
     assert repo.upserted is None
     assert repo.results[0]["validation_reason"] == reason
+
+
+def test_too_long_name_rejects_only_that_row() -> None:
+    outcome, repo = _process(
+        {"Email": "ada@example.com", "First": "n" * 201},
+        {"email": "Email", "first_name": "First"},
+    )
+
+    assert outcome == "REJECTED"
+    assert repo.upserted is None
+    assert repo.results[0]["validation_reason"].startswith("invalid_field:First name")
+
+
+# --- every data row has one visible outcome: cases (a)-(h) ------------------
+
+
+class _DedupingRepo(_FakeImportRepo):
+    """Emulates the leads table's unique email, so later rows can be duplicates."""
+
+    def __init__(self, existing_emails: tuple[str, ...] = ()) -> None:
+        super().__init__()
+        self.ids = {email: uuid.uuid4() for email in existing_emails}
+        self.job_update: dict[str, Any] = {}
+
+    def upsert_lead(self, **kwargs: Any) -> tuple[uuid.UUID, bool]:
+        email = kwargs["canonical_address"]
+        if email in self.ids:
+            return self.ids[email], False
+        self.ids[email] = uuid.uuid4()
+        return self.ids[email], True
+
+    def list_result_record_ids(self, **_: Any) -> set[uuid.UUID]:
+        return {r["lead_id"] for r in self.results if r.get("lead_id")}
+
+    def update_progress(self, **kwargs: Any) -> None:
+        self.job_update = kwargs
+
+    def finalize_job(self, **kwargs: Any) -> None:
+        self.job_update = kwargs
+
+
+class _FakeStorage:
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+
+    def download_object(self, _key: str) -> bytes:
+        return self.data
+
+
+_WS = uuid.UUID("00000000-0000-0000-0000-000000000001")
+_COUNTERS = ("processed_rows", "accepted_rows", "duplicate_rows", "rejected_rows")
+
+# case -> (csv, expected [(row, status, reason code)], blank lines skipped)
+_CASES: dict[str, tuple[str, list[tuple[int, str, str | None]], int]] = {
+    "a_same_email_twice": (
+        "email,first_name\na@x.com,A\nb@x.com,B\nA@X.com,A2\n",
+        [(1, "ACCEPTED", None), (2, "ACCEPTED", None), (3, "DUPLICATE", "duplicate_in_file")],
+        0,
+    ),
+    "b_invalid_email": (
+        "email,first_name\na@x.com,A\nnot-an-email,B\nc@x.com,C\n",
+        [(1, "ACCEPTED", None), (2, "REJECTED", "invalid_email"), (3, "ACCEPTED", None)],
+        0,
+    ),
+    "c_missing_email": (
+        "email,first_name\na@x.com,A\n,B\nc@x.com,C\n",
+        [(1, "ACCEPTED", None), (2, "REJECTED", "missing_email"), (3, "ACCEPTED", None)],
+        0,
+    ),
+    "d_existing_lead": (
+        "email,first_name\na@x.com,A\nold@x.com,B\nc@x.com,C\n",
+        [(1, "ACCEPTED", None), (2, "DUPLICATE", "already_exists"), (3, "ACCEPTED", None)],
+        0,
+    ),
+    # Imported as a lead; the suppression is enforced at send time, not import time.
+    "e_suppressed_address": (
+        "email,first_name\nsuppressed@x.com,S\n",
+        [(1, "ACCEPTED", None)],
+        0,
+    ),
+    "f_no_trailing_newline": (
+        "email,first_name\na@x.com,A\nb@x.com,B\nc@x.com,C",
+        [(1, "ACCEPTED", None), (2, "ACCEPTED", None), (3, "ACCEPTED", None)],
+        0,
+    ),
+    "g_blank_and_whitespace_lines": (
+        "email,first_name\na@x.com,A\n\n   \nb@x.com,B\n\n",
+        [(1, "ACCEPTED", None), (2, "ACCEPTED", None)],
+        3,
+    ),
+    "h_bom_and_quoted_commas": (
+        '﻿email,first_name\n"a@x.com","Doe, A"\nb@x.com,"two\nlines"\nc@x.com,C\n',
+        [(1, "ACCEPTED", None), (2, "ACCEPTED", None), (3, "ACCEPTED", None)],
+        0,
+    ),
+}
+
+
+def _code(reason: str | None) -> str | None:
+    return reason.split(":", 1)[0] if reason else None
+
+
+def _bare_service() -> ImportService:
+    service = ImportService.__new__(ImportService)
+    service.settings = Settings.current()
+    return service
+
+
+@pytest.mark.parametrize("case", sorted(_CASES))
+def test_worker_records_exactly_one_result_per_data_row(case: str) -> None:
+    csv_text, expected, _ = _CASES[case]
+    text = decode_csv_bytes(csv_text.encode("utf-8"))
+    total = parse_csv_preview(text, settings=Settings.current()).total_rows
+    service = _bare_service()
+    repo = _DedupingRepo(("old@x.com",))
+    service.repo = repo  # type: ignore[assignment]
+    job: dict[str, Any] = {
+        "mapping": {"columns": {"email": "email", "first_name": "first_name"}},
+        "row_cursor": 0,
+        "import_kind": "LEADS",
+        "list_id": None,
+        "initiator_id": uuid.uuid4(),
+        "total_rows": total,
+        **{name: 0 for name in _COUNTERS},
+    }
+    # One row per batch: a repeat is only detectable from what earlier batches recorded.
+    for row in iter_csv_rows(text):
+        service.process_batch(
+            workspace_id=_WS, import_id=uuid.uuid4(), job=job, batch=[row], lease_owner="t"
+        )
+        job["row_cursor"] = repo.job_update["row_cursor"]
+        job.update({name: repo.job_update[name] for name in _COUNTERS})
+
+    got = [(r["row_number"], r["status"], _code(r["validation_reason"])) for r in repo.results]
+    assert got == expected
+    assert len(repo.results) == total
+    assert job["accepted_rows"] + job["duplicate_rows"] + job["rejected_rows"] == total
+    assert repo.job_update["status"] in ("COMPLETED", "COMPLETED_WITH_ERRORS")
+
+
+def _preview(data: bytes, *, workspace_in_key: uuid.UUID = _WS) -> Any:
+    service = _bare_service()
+    service.storage = _FakeStorage(data)  # type: ignore[assignment]
+    return service.preview_import(
+        WorkspaceContext(workspace_id=_WS, user_id=uuid.uuid4(), role_code="OWNER"),
+        ImportCreateIn(
+            storage_object_key=f"workspace/{workspace_in_key}/imports/x.csv",
+            storage_object_version="1",
+            storage_object_digest=hashlib.sha256(data).hexdigest(),
+            import_kind="LEADS",
+            mapping=ImportMappingIn(columns={"email": "email", "first_name": "first_name"}),
+        ),
+    )
+
+
+@pytest.mark.parametrize("case", sorted(_CASES))
+def test_preview_lists_every_row_with_the_worker_outcome(case: str) -> None:
+    csv_text, expected, blank_lines = _CASES[case]
+    preview = _preview(csv_text.encode("utf-8"))
+
+    # The preview never looks up existing leads, so those rows show as READY there.
+    def as_preview(status: str, reason: str | None) -> tuple[str, str | None]:
+        if status == "ACCEPTED" or reason == "already_exists":
+            return "READY", None
+        return status, reason
+
+    assert [(r.row_number, r.status, _code(r.reason)) for r in preview.rows] == [
+        (n, *as_preview(s, r)) for n, s, r in expected
+    ]
+    assert preview.total_rows == len(expected)
+    assert preview.blank_lines_skipped == blank_lines
+    assert sum(item.count for item in preview.summary) == preview.total_rows
+
+
+def test_preview_rejects_a_file_from_another_workspace() -> None:
+    with pytest.raises(AppError) as info:
+        _preview(b"email\na@x.com\n", workspace_in_key=uuid.uuid4())
+    assert info.value.status_code == 404

@@ -12,6 +12,7 @@ import { ImportStatusBadge, StatusBadge } from "@/components/ui/status-badge";
 import { TypeToConfirmDialog } from "@/components/ui/type-to-confirm-dialog";
 import { ApiError } from "@/lib/api-client";
 import { IMPORT_CONFIRMATION, purgeImport } from "@/lib/erasure-api";
+import { describeOutcome, summarizeOutcomes } from "@/lib/import-outcomes";
 import { getImport, listImportRowResults } from "@/lib/imports-api";
 import { canEraseData } from "@/lib/permissions";
 import { useWorkspace } from "@/lib/workspace-context";
@@ -138,6 +139,16 @@ export function ImportDetailPageClient({ importId }: { importId: string }) {
             </div>
           </dl>
 
+          {resultsQuery.data && resultsQuery.data.summary.length > 0 ? (
+            <p className="mt-4 text-sm font-medium text-slate-900" data-testid="import-results-summary">
+              {summarizeOutcomes(
+                resultsQuery.data.summary,
+                job.import_kind,
+                job.mapping.blank_lines_skipped ?? 0,
+              )}
+            </p>
+          ) : null}
+
           {job.failure_summary && (
             <div className="mt-4 rounded-md bg-red-50 p-4">
               <h3 className="text-sm font-medium text-red-800">Job Failed</h3>
@@ -185,7 +196,12 @@ export function ImportDetailPageClient({ importId }: { importId: string }) {
 
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-card">
         <div className="border-b border-slate-200 bg-slate-50 px-4 py-3 flex justify-between items-center">
-          <h2 className="text-sm font-medium text-slate-900">Row Results</h2>
+          <div>
+            <h2 className="text-sm font-medium text-slate-900">Row Results</h2>
+            <p className="text-xs text-slate-500">
+              Rows are numbered without the header and blank lines.
+            </p>
+          </div>
           <Button variant="ghost" size="icon" onClick={() => resultsQuery.refetch()}>
             <RefreshCw className={`h-4 w-4 text-slate-500 ${resultsQuery.isFetching ? 'animate-spin' : ''}`} />
           </Button>
@@ -211,27 +227,28 @@ export function ImportDetailPageClient({ importId }: { importId: string }) {
                   <tr>
                     <th className="px-4 py-3">Row</th>
                     <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3">Details</th>
+                    <th className="px-4 py-3">Reason</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {resultsQuery.data?.items.map((row) => (
-                    <tr key={row.row_number} className="hover:bg-slate-50">
-                      <td className="px-4 py-3 font-medium text-slate-900">
-                        {row.row_number}
-                      </td>
-                      <td className="px-4 py-3 text-slate-700">
-                        <StatusBadge
-                          tone={row.status === "ACCEPTED" ? "success" : row.status === "REJECTED" ? "danger" : "neutral"}
-                        >
-                          {row.status}
-                        </StatusBadge>
-                      </td>
-                      <td className="px-4 py-3 text-slate-700">
-                        {row.validation_reason || "-"}
-                      </td>
-                    </tr>
-                  ))}
+                  {resultsQuery.data?.items.map((row) => {
+                    const outcome = describeOutcome(
+                      row.status,
+                      row.validation_reason,
+                      job?.import_kind ?? "LEADS",
+                    );
+                    return (
+                      <tr key={row.row_number} className="hover:bg-slate-50">
+                        <td className="px-4 py-3 font-medium text-slate-900">
+                          {row.row_number}
+                        </td>
+                        <td className="px-4 py-3 text-slate-700">
+                          <StatusBadge tone={outcome.tone}>{outcome.label}</StatusBadge>
+                        </td>
+                        <td className="px-4 py-3 text-slate-700">{outcome.detail}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

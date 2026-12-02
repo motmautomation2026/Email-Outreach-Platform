@@ -858,6 +858,23 @@ Relevant duplicates
 Other processing failures
 ```
 
+Every data row gets exactly one outcome with a reason, on both the pre-import
+preview and the results page, and the counts add up to the row count:
+
+```text
+Imported            new lead (or suppression) created
+Already exists      matched an existing lead; it is not changed
+Duplicate in file   same email as an earlier row in the file
+Missing email       email cell empty
+Invalid email       not a valid address
+Invalid value       e.g. a name over 200 characters (rejects that row only)
+```
+
+Blank or whitespace-only lines are not rows: they are not numbered and are only
+reported as "blank lines skipped". The preview checks the file only, so a row it
+shows as ready can still end as "already exists". Import never updates an existing
+lead, and a suppressed address is still imported (suppression is enforced at send time).
+
 ## Retry Behavior
 
 Retrying an interrupted import must not create uncontrolled duplicate leads.

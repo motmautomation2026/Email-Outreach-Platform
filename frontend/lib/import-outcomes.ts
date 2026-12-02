@@ -1,0 +1,110 @@
+import type { Tone } from "@/components/ui/status-badge";
+import type { ImportKind, ImportOutcomeCount } from "@/types/domain";
+
+type Outcome = { label: string; tone: Tone; detail: string; phrase: string };
+
+const ORDER = ["READY", "ACCEPTED", "DUPLICATE", "REJECTED"];
+
+// One wording for an import row's status + reason code, shared by the preview
+// and the results page. Reason codes come from the import worker; a code may
+// carry detail after ":" (ignored_invalid:phone,website / invalid_field:<message>).
+export function describeOutcome(
+  status: string,
+  reason: string | null,
+  kind: ImportKind,
+): Outcome {
+  const leads = kind === "LEADS";
+  const [code, detail = ""] = reason ? splitOnce(reason) : [null, ""];
+  if (status === "READY") {
+    return {
+      label: "Ready",
+      tone: "brand",
+      detail: leads
+        ? "Will be imported. If a lead with this email already exists, it is kept unchanged."
+        : "Will be added to suppressions.",
+      phrase: "ready",
+    };
+  }
+  if (status === "ACCEPTED") {
+    const ignored =
+      code === "ignored_invalid" ? `; invalid values ignored: ${detail.split(",").join(", ")}` : "";
+    return {
+      label: leads ? "Imported" : "Suppressed",
+      tone: "success",
+      detail: (leads ? "New lead created" : "Suppression added") + ignored,
+      phrase: leads ? "imported" : "suppressed",
+    };
+  }
+  if (status === "DUPLICATE") {
+    if (code === "duplicate_in_file") {
+      return {
+        label: "Duplicate in file",
+        tone: "neutral",
+        detail: "Same email as an earlier row in this file, so it was counted once.",
+        phrase: "duplicate in file",
+      };
+    }
+    if (code === "already_exists") {
+      return {
+        label: leads ? "Already exists" : "Already suppressed",
+        tone: "neutral",
+        detail: leads
+          ? "A lead with this email already exists. It was not changed."
+          : "This address is already suppressed.",
+        phrase: leads ? "already existed" : "already suppressed",
+      };
+    }
+    // Rows recorded before duplicate reasons existed.
+    return {
+      label: "Duplicate",
+      tone: "neutral",
+      detail: "This email already exists or appears earlier in the file.",
+      phrase: "duplicate",
+    };
+  }
+  if (code === "missing_email") {
+    return { label: "Missing email", tone: "danger", detail: "The email cell is empty.", phrase: "missing email" };
+  }
+  if (code === "invalid_email") {
+    return {
+      label: "Invalid email",
+      tone: "danger",
+      detail: "This is not a valid email address.",
+      phrase: "invalid email",
+    };
+  }
+  if (code === "invalid_field") {
+    return { label: "Invalid value", tone: "danger", detail: detail || "A value is not allowed.", phrase: "invalid value" };
+  }
+  return { label: "Rejected", tone: "danger", detail: reason ?? "Rejected.", phrase: "rejected" };
+}
+
+function splitOnce(reason: string): [string, string] {
+  const at = reason.indexOf(":");
+  return at === -1 ? [reason, ""] : [reason.slice(0, at), reason.slice(at + 1)];
+}
+
+function plural(count: number, word: string) {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
+// "3 rows: 1 imported, 1 duplicate in file, 1 invalid email · 2 blank lines skipped"
+export function summarizeOutcomes(
+  summary: ImportOutcomeCount[],
+  kind: ImportKind,
+  blankLinesSkipped = 0,
+) {
+  const sorted = [...summary].sort(
+    (a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status),
+  );
+  const byPhrase = new Map<string, number>();
+  for (const item of sorted) {
+    const { phrase } = describeOutcome(item.status, item.reason, kind);
+    byPhrase.set(phrase, (byPhrase.get(phrase) ?? 0) + item.count);
+  }
+  const total = summary.reduce((sum, item) => sum + item.count, 0);
+  const parts = [...byPhrase].map(([phrase, count]) => `${count} ${phrase}`);
+  let text = `${plural(total, "row")}${parts.length ? `: ${parts.join(", ")}` : ""}`;
+  if (blankLinesSkipped > 0) text += ` · ${plural(blankLinesSkipped, "blank line")} skipped`;
+  return text;
+}

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from sqlalchemy.orm import Session
@@ -10,7 +10,12 @@ from sqlalchemy.orm import Session
 from app.api.deps import WorkspaceContext
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.modules.imports.csv_parsing import decode_csv_bytes, iter_csv_rows, parse_csv_preview
+from app.modules.imports.csv_parsing import (
+    ParsedCsvPreview,
+    decode_csv_bytes,
+    iter_csv_rows,
+    parse_csv_preview,
+)
 from app.modules.imports.mapping import sanitize_source_filename, validate_mapping
 from app.modules.imports.repository import ImportRepository
 from app.modules.imports.storage import (
@@ -20,17 +25,26 @@ from app.modules.imports.storage import (
     map_storage_error,
 )
 from app.modules.leads.fields import PROFILE_FIELD_NAMES, clean_profile_fields_lenient
-from app.modules.leads.normalization import clean_optional_text, normalize_email
+from app.modules.leads.normalization import (
+    NormalizedEmail,
+    clean_optional_text,
+    normalize_email,
+)
 from app.modules.leads.pagination import decode_cursor, encode_cursor, normalize_limit
 from app.schemas.imports import (
     ImportCreateIn,
     ImportJobOut,
     ImportJobPage,
     ImportMappingIn,
+    ImportOutcomeCount,
+    ImportPreviewOut,
+    ImportPreviewRow,
     ImportRowResultOut,
     ImportRowResultPage,
     ImportUploadOut,
 )
+
+PreviewStatus = Literal["READY", "DUPLICATE", "REJECTED"]
 
 _ALLOWED_CONTENT_TYPES = {"text/csv", "application/vnd.ms-excel", "application/csv", "text/plain"}
 
@@ -58,6 +72,35 @@ def _job_out(row: Mapping[str, Any]) -> ImportJobOut:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
     )
+
+
+def _check_email(raw: str | None) -> tuple[NormalizedEmail | None, str | None]:
+    """(normalized, None) or (None, rejection reason); shared by preview and worker."""
+    if not raw or not raw.strip():
+        return None, "missing_email"
+    try:
+        return normalize_email(raw), None
+    except AppError:
+        return None, "invalid_email"
+
+
+def _clean_lead_names(
+    row: Mapping[str, str], mapping: Mapping[str, str]
+) -> dict[str, str | None]:
+    """Raises AppError for a value the leads table cannot hold (e.g. too long)."""
+    return {
+        name: clean_optional_text(row.get(mapping.get(name, ""), None), label)
+        for name, label in (
+            ("first_name", "First name"),
+            ("last_name", "Last name"),
+            ("company", "Company"),
+            ("title", "Title"),
+        )
+    }
+
+
+def _reason_code(reason: str | None) -> str | None:
+    return reason.split(":", 1)[0] if reason else None
 
 
 def _row_result_out(row: Mapping[str, Any]) -> ImportRowResultOut:
@@ -123,6 +166,7 @@ class ImportService:
             sample_rows=preview.sample_rows,
             detected_total_rows=preview.total_rows,
             warnings=preview.warnings,
+            blank_lines_skipped=preview.blank_lines_skipped,
         )
 
     def confirm_import(self, context: WorkspaceContext, payload: ImportCreateIn) -> ImportJobOut:
@@ -143,24 +187,13 @@ class ImportService:
             if target_list is None or target_list["archived_at"] is not None:
                 raise AppError("not_found", "Lead list not found", status_code=404)
 
-        try:
-            data = self.storage.download_object(payload.storage_object_key)
-        except StorageError as exc:
-            raise map_storage_error(exc) from exc
-
-        digest = hashlib.sha256(data).hexdigest()
-        if digest != payload.storage_object_digest:
-            raise map_storage_error(StorageObjectCorruptError())
-
-        # Re-derive headers/total_rows from the actual stored bytes -- never
-        # trust the client-echoed preview (CLAUDE.md Phase 3 task, "Import
-        # Preview"/"Upload Security": backend re-validates before creating
-        # any durable state).
-        text = decode_csv_bytes(data)
-        preview = parse_csv_preview(text, settings=self.settings)
-        mapping_columns = validate_mapping(payload.import_kind, payload.mapping, preview.headers)
+        _, preview, mapping_columns = self._load_verified_file(context, payload)
         source_filename = sanitize_source_filename(payload.mapping.source_filename)
-        mapping_json: dict[str, Any] = {"columns": mapping_columns}
+        mapping_json: dict[str, Any] = {
+            "columns": mapping_columns,
+            # Kept with the job so the results page can account for every line.
+            "blank_lines_skipped": preview.blank_lines_skipped,
+        }
         if source_filename is not None:
             mapping_json["source_filename"] = source_filename
 
@@ -186,6 +219,80 @@ class ImportService:
         if created:
             self._dispatch_process_task(workspace_id=context.workspace_id, import_id=row["id"])
         return _job_out(row)
+
+    def _load_verified_file(
+        self, context: WorkspaceContext, payload: ImportCreateIn
+    ) -> tuple[str, ParsedCsvPreview, dict[str, str]]:
+        expected_prefix = _storage_prefix(context.workspace_id)
+        if not payload.storage_object_key.startswith(expected_prefix):
+            raise AppError("not_found", "Uploaded file not found", status_code=404)
+        try:
+            data = self.storage.download_object(payload.storage_object_key)
+        except StorageError as exc:
+            raise map_storage_error(exc) from exc
+
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != payload.storage_object_digest:
+            raise map_storage_error(StorageObjectCorruptError())
+
+        # Re-derive headers/total_rows from the actual stored bytes -- never
+        # trust the client-echoed preview (CLAUDE.md Phase 3 task, "Import
+        # Preview"/"Upload Security": backend re-validates before creating
+        # any durable state).
+        text = decode_csv_bytes(data)
+        preview = parse_csv_preview(text, settings=self.settings)
+        mapping_columns = validate_mapping(
+            payload.import_kind, payload.mapping, preview.headers
+        )
+        return text, preview, mapping_columns
+
+    def preview_import(
+        self, context: WorkspaceContext, payload: ImportCreateIn
+    ) -> ImportPreviewOut:
+        """Each row's outcome as far as the file decides it, using the worker's checks.
+
+        Writes nothing and does not look up existing leads/suppressions.
+        """
+        text, preview, mapping = self._load_verified_file(context, payload)
+        counts: dict[tuple[PreviewStatus, str | None], int] = {}
+        rows: list[ImportPreviewRow] = []
+        seen: set[str] = set()
+        for row_number, row in iter_csv_rows(text):
+            raw_email = row.get(mapping["email"], "")
+            normalized, reason = _check_email(raw_email)
+            if normalized is not None and payload.import_kind == "LEADS":
+                try:
+                    _clean_lead_names(row, mapping)
+                except AppError as exc:
+                    reason = f"invalid_field:{exc.message}"
+            status: PreviewStatus
+            if reason is not None or normalized is None:
+                status = "REJECTED"
+            elif normalized.canonical in seen:
+                status, reason = "DUPLICATE", "duplicate_in_file"
+            else:
+                status = "READY"
+                seen.add(normalized.canonical)
+            key = (status, _reason_code(reason))
+            counts[key] = counts.get(key, 0) + 1
+            if len(rows) < self.settings.import_preview_row_limit:
+                rows.append(
+                    ImportPreviewRow(
+                        row_number=row_number,
+                        email=raw_email.strip()[:320],
+                        status=status,
+                        reason=reason,
+                    )
+                )
+        return ImportPreviewOut(
+            total_rows=preview.total_rows,
+            blank_lines_skipped=preview.blank_lines_skipped,
+            summary=[
+                ImportOutcomeCount(status=status, reason=reason, count=count)
+                for (status, reason), count in counts.items()
+            ],
+            rows=rows,
+        )
 
     def get_job(self, context: WorkspaceContext, import_id: UUID) -> ImportJobOut:
         row = self.repo.get_job(workspace_id=context.workspace_id, import_id=import_id)
@@ -232,8 +339,18 @@ class ImportService:
             if len(rows) > effective_limit
             else None
         )
+        summary = [
+            ImportOutcomeCount(
+                status=row["status"], reason=row["reason"], count=row["count"]
+            )
+            for row in self.repo.count_row_results(
+                workspace_id=context.workspace_id, import_id=import_id
+            )
+        ]
         return ImportRowResultPage(
-            items=[_row_result_out(row) for row in page_rows], next_cursor=next_cursor
+            items=[_row_result_out(row) for row in page_rows],
+            next_cursor=next_cursor,
+            summary=summary,
         )
 
     def _dispatch_process_task(self, *, workspace_id: UUID, import_id: UUID) -> None:
@@ -287,6 +404,11 @@ class ImportService:
         mapping_columns: dict[str, str] = dict(job["mapping"].get("columns", {}))
         accepted = duplicate = rejected = 0
         last_row_number = job["row_cursor"]
+        seen_ids: set[UUID] = set()
+        if batch:
+            seen_ids = self.repo.list_result_record_ids(
+                workspace_id=workspace_id, import_id=import_id
+            )
         for row_number, row in batch:
             last_row_number = row_number
             outcome = self._process_row(
@@ -298,6 +420,7 @@ class ImportService:
                 initiator_id=job["initiator_id"],
                 row_number=row_number,
                 row=row,
+                seen_ids=seen_ids,
             )
             if outcome == "ACCEPTED":
                 accepted += 1
@@ -350,27 +473,31 @@ class ImportService:
         initiator_id: UUID,
         row_number: int,
         row: dict[str, str],
+        seen_ids: set[UUID],
     ) -> str:
+        """Write exactly one import_row_results row for this CSV row.
+
+        `seen_ids` holds the lead/suppression ids this import already recorded
+        a row for (updated in place), so a repeated email is reported as a
+        duplicate within the file rather than as an already-existing record.
+        """
         email_header = mapping.get("email")
         raw_email = row.get(email_header, "") if email_header else ""
-        if not raw_email or not raw_email.strip():
+        normalized, rejection = _check_email(raw_email)
+        names: dict[str, str | None] = {}
+        if normalized is not None and import_kind == "LEADS":
+            try:
+                names = _clean_lead_names(row, mapping)
+            except AppError as exc:
+                # Rejects this row only; raising would fail the whole import.
+                rejection = f"invalid_field:{exc.message}"
+        if rejection is not None or normalized is None:
             self.repo.insert_row_result(
                 workspace_id=workspace_id,
                 import_id=import_id,
                 row_number=row_number,
                 status="REJECTED",
-                validation_reason="missing_email",
-            )
-            return "REJECTED"
-        try:
-            normalized = normalize_email(raw_email)
-        except AppError:
-            self.repo.insert_row_result(
-                workspace_id=workspace_id,
-                import_id=import_id,
-                row_number=row_number,
-                status="REJECTED",
-                validation_reason="invalid_email",
+                validation_reason=rejection,
             )
             return "REJECTED"
 
@@ -381,14 +508,6 @@ class ImportService:
         )
 
         if import_kind == "LEADS":
-            first_name = clean_optional_text(
-                row.get(mapping.get("first_name", ""), None), "First name"
-            )
-            last_name = clean_optional_text(
-                row.get(mapping.get("last_name", ""), None), "Last name"
-            )
-            company = clean_optional_text(row.get(mapping.get("company", ""), None), "Company")
-            title = clean_optional_text(row.get(mapping.get("title", ""), None), "Title")
             # A malformed optional cell (bad URL, phone, year...) drops that value
             # instead of rejecting an otherwise valid lead; the drop is recorded
             # on the row result below.
@@ -403,10 +522,10 @@ class ImportService:
                 workspace_id=workspace_id,
                 original_address=normalized.original,
                 canonical_address=normalized.canonical,
-                first_name=first_name,
-                last_name=last_name,
-                company=company,
-                title=title,
+                first_name=names["first_name"],
+                last_name=names["last_name"],
+                company=names["company"],
+                title=names["title"],
                 profile=profile,
             )
             if list_id is not None:
@@ -416,11 +535,11 @@ class ImportService:
                     lead_id=lead_id,
                     actor_id=initiator_id,
                 )
-            status = "ACCEPTED" if was_new else "DUPLICATE"
+            status, reason = _record_outcome(lead_id, was_new, seen_ids)
             # An existing lead is never updated by import, so dropped values only
             # matter (and are only reported) when this row created the lead.
             warning = (
-                f"ignored_invalid:{','.join(ignored)}" if ignored and was_new else None
+                f"ignored_invalid:{','.join(ignored)}" if ignored and was_new else reason
             )
             self.repo.insert_row_result(
                 workspace_id=workspace_id,
@@ -443,15 +562,29 @@ class ImportService:
             row_number=row_number,
             actor_id=initiator_id,
         )
-        status = "ACCEPTED" if was_new else "DUPLICATE"
+        status, reason = _record_outcome(suppression_id, was_new, seen_ids)
         self.repo.insert_row_result(
             workspace_id=workspace_id,
             import_id=import_id,
             row_number=row_number,
             status=status,
             suppression_id=suppression_id,
+            validation_reason=reason,
         )
         return status
+
+
+def _record_outcome(
+    record_id: UUID, was_new: bool, seen_ids: set[UUID]
+) -> tuple[str, str | None]:
+    if was_new:
+        outcome: tuple[str, str | None] = ("ACCEPTED", None)
+    elif record_id in seen_ids:
+        outcome = ("DUPLICATE", "duplicate_in_file")
+    else:
+        outcome = ("DUPLICATE", "already_exists")
+    seen_ids.add(record_id)
+    return outcome
 
 
 def _encode_row_cursor(row_number: int) -> str:

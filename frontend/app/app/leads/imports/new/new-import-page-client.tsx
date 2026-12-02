@@ -7,8 +7,10 @@ import { Loader2, UploadCloud } from "lucide-react";
 
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { StatusBadge } from "@/components/ui/status-badge";
 import { ApiError } from "@/lib/api-client";
-import { createImport, uploadImportFile } from "@/lib/imports-api";
+import { describeOutcome, summarizeOutcomes } from "@/lib/import-outcomes";
+import { createImport, previewImport, uploadImportFile } from "@/lib/imports-api";
 import {
   LEAD_IMPORT_FIELDS,
   SUPPRESSION_IMPORT_FIELDS,
@@ -20,7 +22,13 @@ import {
 } from "@/lib/lead-fields";
 import { listLeadLists } from "@/lib/leads-api";
 import { useWorkspace } from "@/lib/workspace-context";
-import type { ImportJob, ImportKind, ImportUploadOut } from "@/types/domain";
+import type {
+  ImportCreateIn,
+  ImportJob,
+  ImportKind,
+  ImportPreviewOut,
+  ImportUploadOut,
+} from "@/types/domain";
 
 type Step = "UPLOAD" | "MAP" | "CONFIRM";
 
@@ -67,6 +75,7 @@ export function NewImportPageClient({
   const [listId, setListId] = useState<string>(defaultListId);
   const [uploadResult, setUploadResult] = useState<ImportUploadOut | null>(null);
   const [mapping, setMapping] = useState<Record<string, string>>({});
+  const [preview, setPreview] = useState<ImportPreviewOut | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Kept so retrying a failed start reuses the list instead of creating another.
   const createdTargetListId = useRef<string | null>(null);
@@ -92,6 +101,33 @@ export function NewImportPageClient({
     },
   });
 
+  function importPayload(targetListId: string | null): ImportCreateIn {
+    return {
+      storage_object_key: uploadResult!.storage_object_key,
+      storage_object_version: uploadResult!.storage_object_version,
+      storage_object_digest: uploadResult!.storage_object_digest,
+      import_kind: importKind,
+      mapping: {
+        // The UI maps header -> field; the API expects field -> header.
+        columns: toApiColumns(mapping),
+        source_filename: file!.name,
+      },
+      list_id: targetListId,
+    };
+  }
+
+  const previewMutation = useMutation({
+    mutationFn: () => previewImport(activeWorkspaceId!, importPayload(null)),
+    onSuccess: (data) => {
+      setPreview(data);
+      setStep("CONFIRM");
+      setError(null);
+    },
+    onError: (err) => {
+      setError(err instanceof ApiError ? err.message : "Failed to preview import");
+    },
+  });
+
   const createMutation = useMutation({
     mutationFn: async () => {
       let targetListId: string | null = listId || null;
@@ -99,18 +135,7 @@ export function NewImportPageClient({
         createdTargetListId.current ??= await createTargetList();
         targetListId = createdTargetListId.current;
       }
-      return createImport(activeWorkspaceId!, {
-        storage_object_key: uploadResult!.storage_object_key,
-        storage_object_version: uploadResult!.storage_object_version,
-        storage_object_digest: uploadResult!.storage_object_digest,
-        import_kind: importKind,
-        mapping: {
-          // The UI maps header -> field; the API expects field -> header.
-          columns: toApiColumns(mapping),
-          source_filename: file!.name,
-        },
-        list_id: targetListId,
-      });
+      return createImport(activeWorkspaceId!, importPayload(targetListId));
     },
     onSuccess: (job) => {
       if (onImported) onImported(job);
@@ -147,8 +172,7 @@ export function NewImportPageClient({
       setError(`Each field can be mapped to one column only: ${labels.join(", ")}.`);
       return;
     }
-    setStep("CONFIRM");
-    setError(null);
+    previewMutation.mutate();
   };
 
   const handleConfirm = () => {
@@ -321,7 +345,8 @@ export function NewImportPageClient({
               <Button type="button" variant="ghost" onClick={() => setStep("UPLOAD")}>
                 Back
               </Button>
-              <Button type="submit">
+              <Button type="submit" disabled={previewMutation.isPending}>
+                {previewMutation.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Continue to Confirm
               </Button>
             </div>
@@ -329,7 +354,7 @@ export function NewImportPageClient({
         </section>
       )}
 
-      {step === "CONFIRM" && uploadResult && (
+      {step === "CONFIRM" && uploadResult && preview && (
         <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-card space-y-6">
           <div>
             <h2 className="text-lg font-medium text-slate-900">Confirm Import</h2>
@@ -345,7 +370,7 @@ export function NewImportPageClient({
             </div>
             <div className="border-t border-slate-100 pt-4">
               <dt className="text-sm font-medium text-slate-500">Total Rows</dt>
-              <dd className="mt-1 text-sm text-slate-900">{uploadResult.detected_total_rows}</dd>
+              <dd className="mt-1 text-sm text-slate-900">{preview.total_rows}</dd>
             </div>
             <div className="border-t border-slate-100 pt-4">
               <dt className="text-sm font-medium text-slate-500">Import Kind</dt>
@@ -358,6 +383,48 @@ export function NewImportPageClient({
               </dd>
             </div>
           </dl>
+
+          <div className="space-y-3">
+            <p className="text-sm font-medium text-slate-900" data-testid="import-preview-summary">
+              {summarizeOutcomes(preview.summary, importKind, preview.blank_lines_skipped)}
+            </p>
+            <div className="overflow-x-auto rounded-lg border border-slate-200">
+              <table className="min-w-full divide-y divide-slate-200 text-sm">
+                <thead className="bg-slate-50/80 text-left text-[11px] font-semibold uppercase tracking-[0.06em] text-slate-500">
+                  <tr>
+                    <th className="px-3 py-2">Row</th>
+                    <th className="px-3 py-2">Email</th>
+                    <th className="px-3 py-2">Status</th>
+                    <th className="px-3 py-2">Reason</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {preview.rows.map((row) => {
+                    const outcome = describeOutcome(row.status, row.reason, importKind);
+                    return (
+                      <tr key={row.row_number}>
+                        <td className="px-3 py-2 font-medium text-slate-900">{row.row_number}</td>
+                        <td className="max-w-[16rem] truncate px-3 py-2 text-slate-700">
+                          {row.email || <span className="text-slate-400">(empty)</span>}
+                        </td>
+                        <td className="px-3 py-2">
+                          <StatusBadge tone={outcome.tone}>{outcome.label}</StatusBadge>
+                        </td>
+                        <td className="px-3 py-2 text-slate-600">{outcome.detail}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <p className="text-xs text-slate-500">
+              {preview.rows.length < preview.total_rows
+                ? `Showing the first ${preview.rows.length} of ${preview.total_rows} rows; the counts above cover the whole file. `
+                : ""}
+              Rows are numbered without the header and blank lines. Existing leads are
+              matched when the import runs.
+            </p>
+          </div>
 
           <div className="flex justify-between pt-4">
             <Button type="button" variant="ghost" onClick={() => setStep("MAP")}>

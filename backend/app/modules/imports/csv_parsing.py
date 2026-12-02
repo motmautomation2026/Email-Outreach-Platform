@@ -15,6 +15,8 @@ class ParsedCsvPreview:
     sample_rows: list[dict[str, str]]
     total_rows: int
     warnings: list[str]
+    # Truly empty / whitespace-only lines: never numbered or imported, only counted.
+    blank_lines_skipped: int = 0
 
 
 def decode_csv_bytes(data: bytes) -> str:
@@ -76,8 +78,10 @@ def parse_csv_preview(text: str, *, settings: Settings) -> ParsedCsvPreview:
     sample_rows: list[dict[str, str]] = []
     warnings: list[str] = []
     total_rows = 0
+    blank_lines_skipped = 0
     for row in reader:
         if not _clean_row(row):
+            blank_lines_skipped += 1
             continue
         total_rows += 1
         if total_rows > settings.import_max_rows:
@@ -106,6 +110,7 @@ def parse_csv_preview(text: str, *, settings: Settings) -> ParsedCsvPreview:
         sample_rows=sample_rows,
         total_rows=total_rows,
         warnings=warnings,
+        blank_lines_skipped=blank_lines_skipped,
     )
 
 

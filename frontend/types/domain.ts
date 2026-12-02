@@ -158,7 +158,7 @@ export type ImportJob = {
   workspace_id: string;
   initiator_id: string;
   import_kind: ImportKind;
-  mapping: Record<string, string>;
+  mapping: { blank_lines_skipped?: number; source_filename?: string; [key: string]: unknown };
   list_id: string | null;
   status: ImportStatus;
   total_rows: number | null;
@@ -185,9 +185,31 @@ export type ImportRowResult = {
   validation_reason: string | null;
 };
 
+// Rows per outcome; `reason` is the code without per-row detail.
+export type ImportOutcomeCount = {
+  status: ImportRowStatus | "READY";
+  reason: string | null;
+  count: number;
+};
+
 export type ImportRowResultPage = {
   items: ImportRowResult[];
   next_cursor: string | null;
+  summary: ImportOutcomeCount[];
+};
+
+export type ImportPreviewRow = {
+  row_number: number;
+  email: string;
+  status: "READY" | "DUPLICATE" | "REJECTED";
+  reason: string | null;
+};
+
+export type ImportPreviewOut = {
+  total_rows: number;
+  blank_lines_skipped: number;
+  summary: ImportOutcomeCount[];
+  rows: ImportPreviewRow[];
 };
 
 export type ImportUploadOut = {
@@ -198,6 +220,7 @@ export type ImportUploadOut = {
   sample_rows: Record<string, string>[];
   detected_total_rows: number;
   warnings: string[];
+  blank_lines_skipped: number;
 };
 
 export type ImportCreateIn = {

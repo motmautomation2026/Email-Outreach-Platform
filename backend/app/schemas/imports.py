@@ -44,6 +44,7 @@ class ImportUploadOut(BaseModel):
     sample_rows: list[dict[str, str]]
     detected_total_rows: int
     warnings: list[str]
+    blank_lines_skipped: int = 0
 
 
 class ImportCreateIn(BaseModel):
@@ -87,6 +88,40 @@ class ImportRowResultOut(BaseModel):
     validation_reason: str | None
 
 
+class ImportOutcomeCount(BaseModel):
+    """How many rows ended (or, in a preview, would end) with this status/reason.
+
+    `reason` is the reason code without per-row detail (e.g. "invalid_field",
+    not "invalid_field:<message>"); None for a plain success.
+    """
+
+    status: Literal["READY", "ACCEPTED", "DUPLICATE", "REJECTED"]
+    reason: str | None
+    count: int
+
+
 class ImportRowResultPage(BaseModel):
     items: list[ImportRowResultOut]
     next_cursor: str | None
+    # Whole-import counts by outcome, not just this page; they sum to processed_rows.
+    summary: list[ImportOutcomeCount] = Field(default_factory=list)
+
+
+class ImportPreviewRow(BaseModel):
+    row_number: int
+    email: str
+    status: Literal["READY", "DUPLICATE", "REJECTED"]
+    reason: str | None
+
+
+class ImportPreviewOut(BaseModel):
+    """File-only dry run of an import with the chosen mapping.
+
+    Does not look up existing leads/suppressions, so a READY row may still end
+    as "already exists" once imported.
+    """
+
+    total_rows: int
+    blank_lines_skipped: int
+    summary: list[ImportOutcomeCount]
+    rows: list[ImportPreviewRow]
