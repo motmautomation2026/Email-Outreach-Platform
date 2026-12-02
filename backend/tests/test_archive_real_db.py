@@ -29,7 +29,7 @@ from app.main import app
 from app.modules.campaigns.service import CampaignService
 from app.modules.leads.service import LeadService
 from app.modules.templates.service import TemplateService
-from app.schemas.leads import ExpectedVersionIn
+from app.schemas.leads import ExpectedVersionIn, LeadUpdateIn
 from app.schemas.templates import TemplateArchiveIn, TemplateCreateIn
 from tests.support.real_pg import throwaway_database
 from tests.support.real_seed import World, _insert, seed_world
@@ -266,6 +266,45 @@ def test_lead_archive_and_restore(session_factory, su) -> None:
     session.commit()
     session.close()
     assert restored.status == "ACTIVE" and restored.archived_at is None
+
+
+def test_erased_lead_cannot_be_edited_archived_or_restored(session_factory, su) -> None:
+    """I-71: an erased lead stays an empty archived record, even with a fresh version."""
+    w = seed_world(su, running=False, enroll_first=False, members=1)
+    lead = w.lead_ids[0]
+    su.execute(
+        "UPDATE public.leads SET status='ARCHIVED', archived_at=now(), erased_at=now(),"
+        " first_name=NULL WHERE id=%s",
+        [lead],
+    )
+
+    calls = {
+        "update": lambda s, c, v: LeadService(s).update_lead(
+            c, lead, LeadUpdateIn(first_name="Back", expected_version=v)
+        ),
+        "archive": lambda s, c, v: LeadService(s).archive_lead(
+            c, lead, ExpectedVersionIn(expected_version=v)
+        ),
+        "unarchive": lambda s, c, v: LeadService(s).unarchive_lead(
+            c, lead, ExpectedVersionIn(expected_version=v)
+        ),
+    }
+    before = version(su, "leads", lead)
+    for name, call in calls.items():
+        # A current and a stale version both report the erasure, not a conflict.
+        for expected in (before, before - 1):
+            session, ctx = api(session_factory, w, "MEMBER")
+            with pytest.raises(AppError) as caught:
+                call(session, ctx, expected)
+            session.rollback()
+            session.close()
+            assert caught.value.code == "lead_erased", name
+            assert caught.value.status_code == 409
+
+    row = su.execute(
+        "SELECT status, first_name, version FROM public.leads WHERE id=%s", [lead]
+    ).fetchone()
+    assert row == ("ARCHIVED", None, before)
 
 
 def test_lead_list_archive_restore_and_filters(session_factory, su) -> None:

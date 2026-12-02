@@ -57,3 +57,60 @@ def test_cursor_roundtrip_and_bounds() -> None:
 
     with pytest.raises(AppError, match="Cursor"):
         decode_cursor("not-a-cursor")
+
+
+# --- I-71: an erased lead refuses every write --------------------------------
+
+
+class _ErasedLeadRepo:
+    """Only what the guard reads; any write reaching the repo fails the test."""
+
+    def __init__(self, erased_at: object) -> None:
+        self.row = {"id": uuid.uuid4(), "erased_at": erased_at}
+
+    def get_lead(self, *, workspace_id: object, lead_id: object) -> dict[str, object]:
+        return self.row
+
+    def update_lead(self, **_: object) -> None:
+        raise AssertionError("an erased lead must never reach UPDATE")
+
+    def ensure_recipient_address(self, **_: object) -> None:
+        raise AssertionError("an erased lead must never create a recipient address")
+
+
+@pytest.mark.parametrize("action", ["update", "archive", "unarchive"])
+def test_erased_lead_writes_are_refused_with_lead_erased(action: str) -> None:
+    from app.api.deps import WorkspaceContext
+    from app.modules.leads.service import LeadService
+    from app.schemas.leads import ExpectedVersionIn, LeadUpdateIn
+
+    service = LeadService.__new__(LeadService)
+    service.repo = _ErasedLeadRepo(erased_at="2026-12-01T00:00:00Z")  # type: ignore[assignment]
+    ctx = WorkspaceContext(
+        workspace_id=uuid.uuid4(), user_id=uuid.uuid4(), role_code="OWNER"
+    )
+    lead_id = uuid.uuid4()
+
+    with pytest.raises(AppError) as caught:
+        if action == "update":
+            service.update_lead(
+                ctx, lead_id, LeadUpdateIn(email="new@example.com", expected_version=1)
+            )
+        elif action == "archive":
+            service.archive_lead(ctx, lead_id, ExpectedVersionIn(expected_version=1))
+        else:
+            service.unarchive_lead(ctx, lead_id, ExpectedVersionIn(expected_version=1))
+
+    assert caught.value.code == "lead_erased"
+    assert caught.value.status_code == 409
+
+
+def test_row_without_erased_at_column_is_not_treated_as_erased() -> None:
+    """Before migration 0033 the row has no erased_at key; the guard must pass."""
+    from app.modules.leads.service import LeadService
+
+    service = LeadService.__new__(LeadService)
+    repo = _ErasedLeadRepo(erased_at=None)
+    del repo.row["erased_at"]
+    service.repo = repo  # type: ignore[assignment]
+    service._assert_not_erased(uuid.uuid4(), uuid.uuid4())

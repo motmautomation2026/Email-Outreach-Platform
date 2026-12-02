@@ -224,6 +224,7 @@ class LeadService:
     def update_lead(
         self, context: WorkspaceContext, lead_id: UUID, payload: LeadUpdateIn
     ) -> LeadOut:
+        self._assert_not_erased(context.workspace_id, lead_id)
         values: dict[str, Any] = {}
         if payload.email is not None:
             email = normalize_email(payload.email)
@@ -284,6 +285,7 @@ class LeadService:
     def archive_lead(
         self, context: WorkspaceContext, lead_id: UUID, payload: ExpectedVersionIn
     ) -> LeadOut:
+        self._assert_not_erased(context.workspace_id, lead_id)
         row = self.repo.update_lead(
             workspace_id=context.workspace_id,
             lead_id=lead_id,
@@ -297,6 +299,8 @@ class LeadService:
     def unarchive_lead(
         self, context: WorkspaceContext, lead_id: UUID, payload: ExpectedVersionIn
     ) -> LeadOut:
+        # Restoring would make the erased placeholder address sendable again.
+        self._assert_not_erased(context.workspace_id, lead_id)
         row = self.repo.update_lead(
             workspace_id=context.workspace_id,
             lead_id=lead_id,
@@ -456,9 +460,25 @@ class LeadService:
         if row is None or row["archived_at"] is not None:
             raise AppError("not_found", "Lead list not found", status_code=404)
 
+    def _assert_not_erased(self, workspace_id: UUID, lead_id: UUID) -> None:
+        """I-71: an erased lead is a permanent empty record; refuse every write.
+
+        Every write bumps leads.version, so an erasure landing after this check
+        makes the guarded UPDATE miss and _raise_not_found_or_stale re-checks.
+        .get(): erased_at only exists once migration 0033 is applied.
+        """
+        row = self.repo.get_lead(workspace_id=workspace_id, lead_id=lead_id)
+        if row is not None and row.get("erased_at") is not None:
+            raise AppError(
+                "lead_erased",
+                "This lead's personal data was erased, so it can no longer be changed",
+                status_code=409,
+            )
+
     def _raise_not_found_or_stale(
         self, workspace_id: UUID, lead_id: UUID, label: str
     ) -> NoReturn:
+        self._assert_not_erased(workspace_id, lead_id)
         if self.repo.get_lead(workspace_id=workspace_id, lead_id=lead_id) is None:
             raise AppError("not_found", f"{label} not found", status_code=404)
         raise AppError(

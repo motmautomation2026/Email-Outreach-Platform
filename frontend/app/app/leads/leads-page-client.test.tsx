@@ -19,6 +19,7 @@ const {
   bulkUnarchiveLeads,
   addLeadListMember,
   createLeadList,
+  updateLead,
 } = vi.hoisted(() => ({
   createLead: vi.fn(),
   listLeadLists: vi.fn(),
@@ -27,6 +28,7 @@ const {
   bulkUnarchiveLeads: vi.fn(),
   addLeadListMember: vi.fn(),
   createLeadList: vi.fn(),
+  updateLead: vi.fn(),
 }));
 
 vi.mock("@/lib/leads-api", () => ({
@@ -37,6 +39,7 @@ vi.mock("@/lib/leads-api", () => ({
   bulkUnarchiveLeads,
   addLeadListMember,
   createLeadList,
+  updateLead,
 }));
 
 const { bulkEraseLeads } = vi.hoisted(() => ({ bulkEraseLeads: vi.fn() }));
@@ -390,6 +393,62 @@ describe("LeadsPageClient", () => {
       renderWithClient(<LeadsPageClient />);
       await screen.findByText("a@x.test");
       expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    });
+
+    async function openRowMenu(email: string) {
+      await userEvent.click(await screen.findByRole("button", { name: `Actions for ${email}` }));
+      return screen.getByRole("menu");
+    }
+
+    it("row menu offers View and Edit to a member; Edit opens the prefilled dialog", async () => {
+      mockWorkspace("MEMBER");
+      listLeadLists.mockResolvedValue({ items: [], next_cursor: null });
+      listLeads.mockResolvedValue({ items: [lead("l1", "a@x.test")], next_cursor: null });
+      updateLead.mockResolvedValue(lead("l1", "a@x.test"));
+      renderWithClient(<LeadsPageClient />);
+
+      const menu = await openRowMenu("a@x.test");
+      expect(within(menu).getByRole("menuitem", { name: "View" })).toHaveAttribute(
+        "href",
+        "/app/leads/l1",
+      );
+      await userEvent.click(within(menu).getByRole("menuitem", { name: "Edit" }));
+
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByLabelText(/Email/)).toHaveValue("a@x.test");
+      expect(within(dialog).getByLabelText("First name")).toHaveValue("Ada");
+      await userEvent.click(within(dialog).getByRole("button", { name: "Save changes" }));
+      await waitFor(() =>
+        expect(updateLead).toHaveBeenCalledWith(
+          "ws-1",
+          "l1",
+          expect.objectContaining({ expected_version: 5 }),
+        ),
+      );
+    });
+
+    it("row menu has no Edit for a viewer", async () => {
+      mockWorkspace("VIEWER");
+      listLeadLists.mockResolvedValue({ items: [], next_cursor: null });
+      listLeads.mockResolvedValue({ items: [lead("l1", "a@x.test")], next_cursor: null });
+      renderWithClient(<LeadsPageClient />);
+
+      const menu = await openRowMenu("a@x.test");
+      expect(within(menu).getByRole("menuitem", { name: "View" })).toBeInTheDocument();
+      expect(within(menu).queryByRole("menuitem", { name: "Edit" })).not.toBeInTheDocument();
+    });
+
+    it("row menu has no Edit for an erased lead", async () => {
+      mockWorkspace("OWNER");
+      listLeadLists.mockResolvedValue({ items: [], next_cursor: null });
+      listLeads.mockResolvedValue({
+        items: [lead("l1", "erased-l1@erased.invalid", true, true)],
+        next_cursor: null,
+      });
+      renderWithClient(<LeadsPageClient />);
+
+      const menu = await openRowMenu("erased-l1@erased.invalid");
+      expect(within(menu).queryByRole("menuitem", { name: "Edit" })).not.toBeInTheDocument();
     });
   });
 });

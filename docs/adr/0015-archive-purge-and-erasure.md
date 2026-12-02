@@ -71,4 +71,5 @@ The project owner asked to select several archived leads or lists and delete the
 - **Confirmation:** there is no single name to type, so the server compares one fixed word, `DELETE`. This is weaker than typing an email address or list name per item; it is accepted because the action is limited to items that were already archived.
 - **Archived only:** a bulk erase refuses a lead that is not archived (a single erase does not require it). Lists already require it in the database command.
 - **"Delete" for a lead is erasure**, unchanged: personal data is redacted, list memberships are removed, an empty record stays, and an ACTIVE suppression is kept.
+- **An erased lead is read-only** (I-71, 2026-12-02): edit, archive and unarchive, single and bulk, answer `409 lead_erased` (`LeadService._assert_not_erased`). Unarchiving would otherwise make its placeholder address active and enrollable again.
 - **Transaction:** one transaction per request with a savepoint per item, like the bulk archive. One refused item is reported and does not undo or block the others. Each item still writes its own audit event.

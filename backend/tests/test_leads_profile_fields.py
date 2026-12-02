@@ -261,6 +261,9 @@ class _RecordingRepo:
     def ensure_recipient_address(self, **_: Any) -> None:
         return None
 
+    def get_lead(self, **_: Any) -> Mapping[str, Any]:
+        return _row()  # not erased, so the I-71 guard lets the write through
+
     def create_lead(self, **kwargs: Any) -> Mapping[str, Any]:
         self.created = kwargs
         return _row(**kwargs["profile"])

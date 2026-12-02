@@ -25,6 +25,7 @@ import { Select } from "@/components/ui/select";
 import { CursorPagination } from "@/components/ui/pagination";
 import { PageHeader } from "@/components/ui/page-header";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { DropdownMenu } from "@/components/ui/dropdown-menu";
 import { SelectionBar } from "@/components/ui/selection-bar";
 import { TypeToConfirmDialog } from "@/components/ui/type-to-confirm-dialog";
 import { useToast } from "@/components/ui/toast";
@@ -41,6 +42,7 @@ import { canEraseData, canManageContacts } from "@/lib/permissions";
 import { useDebouncedValue } from "@/lib/use-debounced-value";
 import { useSelection } from "@/lib/use-selection";
 import { useWorkspace } from "@/lib/workspace-context";
+import type { LeadListItem } from "@/types/domain";
 
 const PAGE_SIZE = 25;
 
@@ -62,6 +64,7 @@ export function LeadsPageClient() {
   const { activeWorkspaceId, activeWorkspace } = useWorkspace();
   const [searchText, setSearchText] = useState(params.get("q") ?? "");
   const [addLeadOpen, setAddLeadOpen] = useState(false);
+  const [editLead, setEditLead] = useState<LeadListItem | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [createListOpen, setCreateListOpen] = useState(false);
   const [createFromSelectionOpen, setCreateFromSelectionOpen] = useState(false);
@@ -389,6 +392,9 @@ export function LeadsPageClient() {
                     <th className="px-4 py-3">Location</th>
                     <th className="px-4 py-3">Lists</th>
                     <th className="px-4 py-3">Created</th>
+                    <th className="w-12 px-4 py-3">
+                      <span className="sr-only">Actions</span>
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -441,6 +447,18 @@ export function LeadsPageClient() {
                       <td className="px-4 py-3 text-slate-700">
                         {formatDate(lead.created_at)}
                       </td>
+                      <td className="w-12 px-4 py-3 text-right">
+                        <DropdownMenu
+                          label={`Actions for ${lead.email}`}
+                          items={[
+                            { label: "View", href: `/app/leads/${lead.id}` },
+                            // An erased lead is a permanent empty record (the API refuses edits).
+                            ...(mayManage && !lead.erased_at
+                              ? [{ label: "Edit", onSelect: () => setEditLead(lead) }]
+                              : []),
+                          ]}
+                        />
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -478,6 +496,9 @@ export function LeadsPageClient() {
         onConfirm={() => bulkDeleteMutation.mutate()}
       />
       <AddLeadDialog open={addLeadOpen} onOpenChange={setAddLeadOpen} />
+      {editLead ? (
+        <AddLeadDialog open lead={editLead} onOpenChange={() => setEditLead(null)} />
+      ) : null}
       <ImportLeadsDialog
         open={importOpen}
         onOpenChange={setImportOpen}
