@@ -8,6 +8,7 @@ import { ArrowDown, ArrowUp, X } from "lucide-react";
 
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/toast";
 import { ProviderBadge } from "@/components/mailboxes/provider-badge";
 import { ApiError } from "@/lib/api-client";
 import {
@@ -34,6 +35,7 @@ export default function CampaignSendersPage() {
   const params = useParams<{ campaign_id: string }>();
   const campaignId = params.campaign_id;
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const { activeWorkspaceId, activeWorkspace } = useWorkspace();
   const mayDraft = canDraftCampaign(activeWorkspace?.role_code);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -65,14 +67,23 @@ export default function CampaignSendersPage() {
   });
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: assignedKey });
+  // No "applies when you resume" note: senders can only change on a draft (backend rule).
+  const succeeded = (message: string) => () => {
+    invalidate();
+    toast(message);
+  };
+  const failed = (err: unknown) => {
+    setActionError(errorMessage(err));
+    toast(errorMessage(err), "error");
+  };
 
   const assignMutation = useMutation({
     mutationFn: (mailboxId: string) => {
       if (!activeWorkspaceId || !campaignId) throw new Error("Not ready");
       return assignCampaignMailbox(activeWorkspaceId, campaignId, mailboxId);
     },
-    onSuccess: invalidate,
-    onError: (err) => setActionError(errorMessage(err)),
+    onSuccess: succeeded("Mailbox added"),
+    onError: failed,
   });
 
   const unassignMutation = useMutation({
@@ -80,8 +91,8 @@ export default function CampaignSendersPage() {
       if (!activeWorkspaceId || !campaignId) throw new Error("Not ready");
       return unassignCampaignMailbox(activeWorkspaceId, campaignId, mailboxId);
     },
-    onSuccess: invalidate,
-    onError: (err) => setActionError(errorMessage(err)),
+    onSuccess: succeeded("Mailbox removed"),
+    onError: failed,
   });
 
   const reorderMutation = useMutation({
@@ -89,8 +100,8 @@ export default function CampaignSendersPage() {
       if (!activeWorkspaceId || !campaignId) throw new Error("Not ready");
       return reorderCampaignMailboxes(activeWorkspaceId, campaignId, mailboxIds);
     },
-    onSuccess: invalidate,
-    onError: (err) => setActionError(errorMessage(err)),
+    onSuccess: succeeded("Order saved"),
+    onError: failed,
   });
 
   const assigned = assignedQuery.data ?? [];

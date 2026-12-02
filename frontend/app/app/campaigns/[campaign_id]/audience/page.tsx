@@ -7,6 +7,7 @@ import { CheckCircle2, FileUp, Loader2, Users, XCircle } from "lucide-react";
 
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/toast";
 import { AddLeadsPanel } from "@/components/campaigns/add-leads-panel";
 import { AudienceCsvImportDialog } from "@/components/campaigns/audience-csv-import-dialog";
 import { AudiencePicker } from "@/components/campaigns/audience-picker";
@@ -200,6 +201,7 @@ export default function CampaignAudiencePage() {
   const params = useParams<{ campaign_id: string }>();
   const campaignId = params.campaign_id;
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const { activeWorkspaceId, activeWorkspace } = useWorkspace();
   const mayDraft = canDraftCampaign(activeWorkspace?.role_code);
 
@@ -230,6 +232,10 @@ export default function CampaignAudiencePage() {
 
   const invalidateAudience = () =>
     queryClient.invalidateQueries({ queryKey: audienceKey });
+  const failed = (err: unknown) => {
+    setActionError(errorMessage(err));
+    toast(errorMessage(err), "error");
+  };
 
   // A CSV import changes the audience, the campaign's readiness and the lists.
   const refreshAfterImport = () => {
@@ -252,8 +258,9 @@ export default function CampaignAudiencePage() {
       setSelectedListIds(new Set());
       setSelectedLeadIds(new Set());
       invalidateAudience();
+      toast("Audience saved");
     },
-    onError: (err) => setActionError(errorMessage(err)),
+    onError: failed,
   });
 
   const commitMutation = useMutation({
@@ -262,8 +269,11 @@ export default function CampaignAudiencePage() {
         throw new Error("Not ready");
       return commitAudience(activeWorkspaceId, campaignId, audienceQuery.data.id);
     },
-    onSuccess: invalidateAudience,
-    onError: (err) => setActionError(errorMessage(err)),
+    onSuccess: () => {
+      invalidateAudience();
+      toast("Audience saved");
+    },
+    onError: failed,
   });
 
   const abandonMutation = useMutation({
@@ -272,8 +282,11 @@ export default function CampaignAudiencePage() {
         throw new Error("Not ready");
       return abandonAudience(activeWorkspaceId, campaignId, audienceQuery.data.id);
     },
-    onSuccess: invalidateAudience,
-    onError: (err) => setActionError(errorMessage(err)),
+    onSuccess: () => {
+      invalidateAudience();
+      toast("Changes discarded");
+    },
+    onError: failed,
   });
 
   const audience = audienceQuery.data;

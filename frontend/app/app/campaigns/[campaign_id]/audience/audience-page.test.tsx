@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ useParams: () => ({ campaign_id: "camp-1" }) }));
@@ -23,14 +24,15 @@ vi.mock("@/lib/leads-api", () => leadsApi);
 const { useWorkspace } = vi.hoisted(() => ({ useWorkspace: vi.fn() }));
 vi.mock("@/lib/workspace-context", () => ({ useWorkspace }));
 
-vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+const toast = vi.hoisted(() => vi.fn());
+vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ toast }) }));
 vi.mock("@/components/campaigns/audience-csv-import-dialog", () => ({
   AudienceCsvImportDialog: () => null,
 }));
 
 import CampaignAudiencePage from "./page";
 
-function renderPage(status: string, role: string) {
+function renderPage(status: string, role: string, audience: Record<string, unknown> = {}) {
   useWorkspace.mockReturnValue({ activeWorkspaceId: "ws-1", activeWorkspace: { role_code: role } });
   api.getCampaign.mockResolvedValue({ id: "camp-1", name: "Founders", status, version: 4 });
   api.getCommittedAudience.mockResolvedValue({
@@ -48,6 +50,7 @@ function renderPage(status: string, role: string) {
     error_reason: null,
     selected_list_ids: [],
     selected_lead_ids: [],
+    ...audience,
   });
   api.listSupplements.mockResolvedValue([]);
   leadsApi.listLeadLists.mockResolvedValue({ items: [], next_cursor: null });
@@ -67,6 +70,14 @@ describe("Audience tab", () => {
     renderPage("DRAFT", "MEMBER");
     expect(await screen.findByText("Select a new audience")).toBeInTheDocument();
     expect(screen.queryByText("Add leads")).not.toBeInTheDocument();
+  });
+
+  it("confirms a committed audience with a toast", async () => {
+    api.commitAudience.mockResolvedValue({});
+    const user = userEvent.setup();
+    renderPage("DRAFT", "MEMBER", { is_committed: false });
+    await user.click(await screen.findByRole("button", { name: "Use this audience" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Audience saved"));
   });
 
   it("freezes the audience of a running campaign and says how to add leads", async () => {

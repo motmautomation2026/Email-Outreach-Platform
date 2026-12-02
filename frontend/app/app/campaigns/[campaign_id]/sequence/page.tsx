@@ -16,6 +16,7 @@ import { CampaignSetupPanel } from "@/components/campaigns/sequence/setup/campai
 import { useReferenceGeneration } from "@/components/campaigns/sequence/use-reference-generation";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api-client";
 import {
   addSequenceStep,
@@ -68,6 +69,7 @@ export default function CampaignSequencePage() {
   const params = useParams<{ campaign_id: string }>();
   const campaignId = params.campaign_id;
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const { activeWorkspaceId, activeWorkspace } = useWorkspace();
   const mayDraft = canDraftCampaign(activeWorkspace?.role_code);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -122,6 +124,8 @@ export default function CampaignSequencePage() {
   // paused standard campaign -- once the server says so (ADR-0020). The server
   // enforces both and answers state_conflict / forbidden otherwise.
   const pausedEdit = campaignStatus === "PAUSED" && sequence?.paused_edit_allowed === true;
+  const resumeNote = (message: string) =>
+    campaignStatus === "PAUSED" ? `${message}. Changes apply when you resume.` : message;
   const lockedThrough = pausedEdit ? (sequence?.structure_locked_through ?? 0) : 0;
   // A paused personalized campaign is edited like a standard one (wording, waits, steps
   // after the last one a lead reached); emails already written keep their version. Its
@@ -148,6 +152,7 @@ export default function CampaignSequencePage() {
 
   function onMutationError(error: unknown) {
     setActionError(errorMessage(error));
+    toast(errorMessage(error), "error");
     if (error instanceof ApiError && error.code === "state_conflict") {
       void queryClient.invalidateQueries({ queryKey: campaignKey });
     }
@@ -168,6 +173,7 @@ export default function CampaignSequencePage() {
       }),
     onSuccess: (created) => {
       afterChange();
+      toast("Step added");
       setOpenStepId(created.id);
     },
     onError: onMutationError,
@@ -176,7 +182,10 @@ export default function CampaignSequencePage() {
   const duplicateMutation = useMutation({
     mutationFn: (step: SequenceStep) =>
       duplicateSequenceStep(activeWorkspaceId as string, campaignId, step.id),
-    onSuccess: (next) => afterChange(next),
+    onSuccess: (next) => {
+      afterChange(next);
+      toast("Step duplicated");
+    },
     onError: onMutationError,
   });
 
@@ -185,14 +194,20 @@ export default function CampaignSequencePage() {
       deleteSequenceStep(activeWorkspaceId as string, campaignId, step.id, {
         withAdjacentWait: step.kind === "EMAIL",
       }),
-    onSuccess: () => afterChange(),
+    onSuccess: () => {
+      afterChange();
+      toast("Step deleted");
+    },
     onError: onMutationError,
   });
 
   const reorderMutation = useMutation({
     mutationFn: (ordering: { step_id: string; position: number }[]) =>
       reorderSequenceSteps(activeWorkspaceId as string, campaignId, ordering),
-    onSuccess: (next) => afterChange(next),
+    onSuccess: (next) => {
+      afterChange(next);
+      toast("Order saved");
+    },
     onError: onMutationError,
   });
 
@@ -203,7 +218,10 @@ export default function CampaignSequencePage() {
         wait_duration_minutes: input.minutes,
       }),
     onMutate: (input) => setSavingWaitId(input.step.id),
-    onSuccess: () => afterChange(),
+    onSuccess: () => {
+      afterChange();
+      toast(resumeNote("Wait updated"));
+    },
     onError: onMutationError,
     onSettled: () => setSavingWaitId(null),
   });
@@ -281,6 +299,7 @@ export default function CampaignSequencePage() {
         mailboxes={(mailboxesQuery.data ?? []).filter((mb) => mb.active)}
         onClose={() => setOpenStepId(null)}
         onSaved={() => afterChange()}
+        savedMessage={resumeNote("Email step saved")}
         onRefetch={refetchOpenStep}
         onLocked={() => {
           void queryClient.invalidateQueries({ queryKey: campaignKey });

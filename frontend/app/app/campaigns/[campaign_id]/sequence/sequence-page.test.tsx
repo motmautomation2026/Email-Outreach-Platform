@@ -20,6 +20,9 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/campaigns-api", () => api);
 
+const toast = vi.hoisted(() => vi.fn());
+vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ toast }) }));
+
 const { useWorkspace } = vi.hoisted(() => ({ useWorkspace: vi.fn() }));
 vi.mock("@/lib/workspace-context", () => ({ useWorkspace }));
 
@@ -291,6 +294,7 @@ describe("CampaignSequencePage", () => {
     await waitFor(() =>
       expect(api.duplicateSequenceStep).toHaveBeenCalledWith("ws-1", "camp-1", "e1"),
     );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Step duplicated"));
   });
 
   it("moves an email by swapping email slots and leaving waits in place", async () => {
@@ -343,6 +347,7 @@ describe("CampaignSequencePage", () => {
         wait_duration_minutes: 180,
       }),
     );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Wait updated"));
   });
 
   it("rejects an invalid wait in the editor without calling the API", async () => {
@@ -422,6 +427,10 @@ describe("CampaignSequencePage", () => {
     await user.click(await screen.findByRole("button", { name: /add email step/i }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/only be edited while the campaign is DRAFT/i);
+    expect(toast).toHaveBeenCalledWith(
+      "Sequence can only be edited while the campaign is DRAFT",
+      "error",
+    );
     await waitFor(() =>
       expect(invalidate).toHaveBeenCalledWith({
         queryKey: ["workspace", "ws-1", "campaigns", "camp-1"],

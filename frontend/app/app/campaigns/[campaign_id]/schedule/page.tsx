@@ -120,10 +120,11 @@ export default function CampaignSchedulePage() {
       // A new settings version moves the campaign's pointer, so its version changes
       // too: refresh everything about this campaign, not just the schedule.
       queryClient.invalidateQueries({ queryKey: campaignKey });
-      if (isPaused) toast("Schedule saved. It applies to emails that haven't been sent when you resume.");
+      toast(isPaused ? "Schedule saved. Changes apply when you resume." : "Schedule saved");
     },
     onError: (err) => {
       setActionError(errorMessage(err));
+      toast(errorMessage(err), "error");
       queryClient.invalidateQueries({ queryKey: campaignKey });
     },
   });

@@ -40,6 +40,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { TabPanel, Tabs } from "@/components/ui/tabs";
+import { useToast } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api-client";
 import {
   deleteStepAttachment,
@@ -76,6 +77,8 @@ type Props = {
   onClose: () => void;
   // Called with the server's copy of whatever was saved.
   onSaved: (saved: { step?: SequenceStep; wait?: SequenceStep }) => void;
+  // Shown once when a save completes and the dialog closes.
+  savedMessage?: string;
   // Re-fetches the sequence and returns the latest copy of this step (and its
   // preceding wait) for conflict recovery.
   onRefetch: () => Promise<{ step: SequenceStep | null; wait: SequenceStep | null }>;
@@ -107,9 +110,11 @@ export function EmailStepDialog({
   mailboxes,
   onClose,
   onSaved,
+  savedMessage = "Email step saved",
   onRefetch,
   onLocked,
 }: Props) {
+  const { toast } = useToast();
   const initial = React.useMemo(() => draftFromStep(step, day), [step, day]);
   const { draft, baseline, dirty, update, reset, markSaved } = useStepDraft(initial);
   const [mode, setModeState] = React.useState<EditorMode>(() =>
@@ -271,6 +276,7 @@ export function EmailStepDialog({
     setSaving(true);
     const threadChanged = draft.sameThread !== baseline.sameThread;
     let emailSaved: SequenceStep | undefined;
+    let waitWasSaved = false;
     try {
       // Compared with what the draft started from (not the live prop), so a
       // background refetch can't make a real edit look like "no change".
@@ -311,6 +317,7 @@ export function EmailStepDialog({
             });
             markSaved({ day: draft.day });
             onSaved({ wait: waitSaved });
+            waitWasSaved = true;
           } catch (error) {
             // The email part is already saved; say so instead of implying
             // nothing happened.
@@ -323,6 +330,7 @@ export function EmailStepDialog({
           }
         }
       }
+      if (emailSaved || waitWasSaved) toast(savedMessage);
       onClose();
     } catch (error) {
       if (error instanceof ApiError && error.code === "conflict") {

@@ -78,10 +78,39 @@ describe("Schedule tab", () => {
       }),
     );
     await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith(expect.stringMatching(/applies to emails that haven't been sent/)),
+      expect(toast).toHaveBeenCalledWith("Schedule saved. Changes apply when you resume."),
     );
     // The campaign's version moved with its settings pointer: reload all of it.
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["workspace", "ws-1", "campaigns", "camp-1"] });
+  });
+
+  it("confirms a draft's save with a toast", async () => {
+    api.createCampaignSettings.mockResolvedValue({ ...current, id: "set-3" });
+    const user = userEvent.setup();
+    renderPage("DRAFT", "MEMBER");
+    await user.click(await screen.findByRole("button", { name: "Save schedule" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Schedule saved"));
+  });
+
+  it("shows the API error as a toast and inline", async () => {
+    const { ApiError } = await import("@/lib/api-client");
+    api.createCampaignSettings.mockRejectedValue(
+      new ApiError("Campaign changed, reload.", 409, "state_conflict", null),
+    );
+    const user = userEvent.setup();
+    renderPage("DRAFT", "MEMBER");
+    await user.click(await screen.findByRole("button", { name: "Save schedule" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Campaign changed, reload.", "error"));
+    expect(screen.getByText("Campaign changed, reload.")).toBeVisible();
+  });
+
+  it("disables Save while saving", async () => {
+    api.createCampaignSettings.mockReturnValue(new Promise(() => {}));
+    const user = userEvent.setup();
+    renderPage("DRAFT", "MEMBER");
+    const button = await screen.findByRole("button", { name: "Save schedule" });
+    await user.click(button);
+    await waitFor(() => expect(button).toBeDisabled());
   });
 
   it("does not let a member change a paused campaign's schedule", async () => {
