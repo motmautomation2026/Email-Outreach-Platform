@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, NoReturn
+from typing import Any, NoReturn, get_args
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -15,7 +15,13 @@ from app.modules.leads.normalization import (
     normalize_email,
     validate_custom_fields,
 )
-from app.modules.leads.pagination import decode_cursor, encode_cursor, normalize_limit
+from app.modules.leads.pagination import (
+    decode_cursor,
+    decode_sorted_cursor,
+    encode_cursor,
+    encode_sorted_cursor,
+    normalize_limit,
+)
 from app.modules.leads.repository import LeadRepository
 from app.schemas.leads import (
     ExpectedVersionIn,
@@ -32,6 +38,7 @@ from app.schemas.leads import (
     LeadListUpdateIn,
     LeadOut,
     LeadPage,
+    LeadSort,
     LeadUpdateIn,
 )
 
@@ -165,9 +172,10 @@ class LeadService:
         query: str | None,
         status: str,
         list_id: UUID | None,
+        sort: str | None = None,
     ) -> LeadPage:
         effective_limit = normalize_limit(limit)
-        after_id = decode_cursor(cursor)
+        after_key, after_id = decode_sorted_cursor(cursor, sort)
         cleaned_query = query.strip() if query else None
         if cleaned_query and len(cleaned_query) > 100:
             raise AppError(
@@ -181,6 +189,12 @@ class LeadService:
                 "Unsupported lead status",
                 status_code=422,
             )
+        if sort is not None and sort not in get_args(LeadSort):
+            raise AppError(
+                "validation_error",
+                "Unsupported lead sort",
+                status_code=422,
+            )
         rows = self.repo.list_leads(
             workspace_id=context.workspace_id,
             limit=effective_limit + 1,
@@ -188,15 +202,22 @@ class LeadService:
             status=None if status == "ALL" else status,
             query=cleaned_query,
             list_id=list_id,
+            sort=sort,
+            after_key=after_key,
         )
         page_rows = rows[:effective_limit]
         items = [
             LeadListItem(**_lead_out(row).model_dump(), list_count=row["list_count"])
             for row in page_rows
         ]
-        next_cursor = (
-            encode_cursor(page_rows[-1]["id"]) if len(rows) > effective_limit else None
-        )
+        next_cursor = None
+        if len(rows) > effective_limit:
+            last = page_rows[-1]
+            next_cursor = (
+                encode_cursor(last["id"])
+                if sort is None
+                else encode_sorted_cursor(sort, last["sort_key"], last["id"])
+            )
         return LeadPage(items=items, next_cursor=next_cursor)
 
     def get_lead_detail(

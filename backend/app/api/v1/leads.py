@@ -25,6 +25,7 @@ from app.schemas.leads import (
     LeadListUpdateIn,
     LeadOut,
     LeadPage,
+    LeadSort,
     LeadUpdateIn,
 )
 
@@ -38,6 +39,7 @@ def list_leads(
     q: str | None = Query(default=None, max_length=100),
     status_filter: str = Query("ACTIVE", alias="status"),
     list_id: UUID | None = None,
+    sort: LeadSort | None = Query(default=None),
     context: WorkspaceContext = Depends(get_workspace_context),
     db: Session = Depends(get_db),
 ) -> LeadPage:
@@ -48,6 +50,7 @@ def list_leads(
         query=q,
         status=status_filter,
         list_id=list_id,
+        sort=sort,
     )
 
 

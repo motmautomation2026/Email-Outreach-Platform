@@ -3,12 +3,16 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { push, replace } = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
+const { push, replace, nav } = vi.hoisted(() => ({
+  push: vi.fn(),
+  replace: vi.fn(),
+  nav: { search: "" },
+}));
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/app/leads",
   useRouter: () => ({ push, replace }),
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(nav.search),
 }));
 
 const {
@@ -31,7 +35,8 @@ const {
   updateLead: vi.fn(),
 }));
 
-vi.mock("@/lib/leads-api", () => ({
+vi.mock("@/lib/leads-api", async (importOriginal) => ({
+  LEAD_SORTS: (await importOriginal<typeof import("@/lib/leads-api")>()).LEAD_SORTS,
   createLead,
   listLeadLists,
   listLeads,
@@ -84,6 +89,7 @@ function mockWorkspace(roleCode: string) {
 describe("LeadsPageClient", () => {
   afterEach(() => {
     vi.clearAllMocks();
+    nav.search = "";
   });
 
   it("shows an empty read-only page for a viewer", async () => {
@@ -482,6 +488,87 @@ describe("LeadsPageClient", () => {
 
       const menu = await openRowMenu("erased-l1@erased.invalid");
       expect(within(menu).queryByRole("menuitem", { name: "Edit" })).not.toBeInTheDocument();
+    });
+  });
+
+  describe("column sorting", () => {
+    function mockOneLead() {
+      mockWorkspace("VIEWER");
+      listLeadLists.mockResolvedValue({ items: [], next_cursor: null });
+      listLeads.mockResolvedValue({
+        items: [
+          {
+            id: "lead-1",
+            email: "ada@example.com",
+            first_name: "Ada",
+            last_name: null,
+            company: null,
+            title: null,
+            ...emptyProfile,
+            list_count: 0,
+            created_at: "2026-01-01T00:00:00Z",
+          },
+        ],
+        next_cursor: "next-page",
+      });
+    }
+
+    const header = (name: string) => screen.getByRole("columnheader", { name: new RegExp(name) });
+
+    it("defaults to newest first and marks only the date column", async () => {
+      mockOneLead();
+      renderWithClient(<LeadsPageClient />);
+
+      await screen.findByText("ada@example.com");
+      expect(listLeads).toHaveBeenCalledWith("ws-1", expect.objectContaining({ sort: "created_desc" }));
+      expect(header("Created")).toHaveAttribute("aria-sort", "descending");
+      expect(header("Created")).toHaveTextContent("▼");
+      for (const name of ["Lead", "Email", "Company"]) {
+        expect(header(name)).toHaveAttribute("aria-sort", "none");
+      }
+      expect(screen.queryByRole("columnheader", { name: /Job title/ })).not.toHaveAttribute("aria-sort");
+    });
+
+    it("clicking a header puts the sort in the URL, back on the first page", async () => {
+      mockOneLead();
+      const user = userEvent.setup();
+      renderWithClient(<LeadsPageClient />);
+
+      await user.click(await screen.findByRole("button", { name: /Email/ }));
+      expect(push).toHaveBeenLastCalledWith("/app/leads?sort=email_asc");
+      await user.click(screen.getByRole("button", { name: /Created/ }));
+      expect(push).toHaveBeenLastCalledWith("/app/leads?sort=created_asc");
+    });
+
+    it("reads the sort from the URL, toggles it and drops the cursor", async () => {
+      nav.search = "status=ARCHIVED&sort=company_asc&cursor=abc";
+      mockOneLead();
+      const user = userEvent.setup();
+      renderWithClient(<LeadsPageClient />);
+
+      await screen.findByText("ada@example.com");
+      expect(listLeads).toHaveBeenCalledWith(
+        "ws-1",
+        expect.objectContaining({ sort: "company_asc", cursor: "abc", status: "ARCHIVED" }),
+      );
+      expect(header("Company")).toHaveAttribute("aria-sort", "ascending");
+      expect(header("Company")).toHaveTextContent("▲");
+      expect(header("Created")).toHaveAttribute("aria-sort", "none");
+
+      await user.click(screen.getByRole("button", { name: /Company/ }));
+      expect(push).toHaveBeenLastCalledWith("/app/leads?status=ARCHIVED&sort=company_desc");
+      // Back to the default: it leaves the URL.
+      await user.click(screen.getByRole("button", { name: /Created/ }));
+      expect(push).toHaveBeenLastCalledWith("/app/leads?status=ARCHIVED");
+    });
+
+    it("ignores an unknown sort in the URL", async () => {
+      nav.search = "sort=bogus";
+      mockOneLead();
+      renderWithClient(<LeadsPageClient />);
+
+      await screen.findByText("ada@example.com");
+      expect(listLeads).toHaveBeenCalledWith("ws-1", expect.objectContaining({ sort: "created_desc" }));
     });
   });
 });

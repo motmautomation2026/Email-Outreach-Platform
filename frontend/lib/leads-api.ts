@@ -13,6 +13,18 @@ import type {
   LeadValidationStatus,
 } from "@/types/domain";
 
+export const LEAD_SORTS = [
+  "created_desc",
+  "created_asc",
+  "name_asc",
+  "name_desc",
+  "email_asc",
+  "email_desc",
+  "company_asc",
+  "company_desc",
+] as const;
+export type LeadSort = (typeof LEAD_SORTS)[number];
+
 export type LeadPayload = Partial<LeadProfile> & {
   email: string;
   first_name?: string | null;
@@ -49,6 +61,7 @@ export async function listLeads(
     q?: string | null;
     status?: LeadStatus | "ALL";
     list_id?: string | null;
+    sort?: LeadSort;
   } = {},
 ) {
   const path = appendSearch(workspacePath(workspaceId, "/leads"), {
@@ -57,6 +70,7 @@ export async function listLeads(
     q: params.q ?? undefined,
     status: params.status,
     list_id: params.list_id ?? undefined,
+    sort: params.sort,
   });
   return (await apiRequest<LeadPage>(path)).data;
 }

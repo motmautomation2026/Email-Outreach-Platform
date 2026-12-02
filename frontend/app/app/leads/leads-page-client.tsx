@@ -37,7 +37,14 @@ import { formatLocation } from "@/lib/lead-fields";
 import { summarizeBulk } from "@/lib/bulk-summary";
 import { BULK_DELETE_PHRASE, bulkEraseLeads } from "@/lib/erasure-api";
 import { errorMessage } from "@/lib/errors";
-import { bulkArchiveLeads, bulkUnarchiveLeads, listLeadLists, listLeads } from "@/lib/leads-api";
+import {
+  LEAD_SORTS,
+  bulkArchiveLeads,
+  bulkUnarchiveLeads,
+  listLeadLists,
+  listLeads,
+  type LeadSort,
+} from "@/lib/leads-api";
 import { canEraseData, canManageContacts } from "@/lib/permissions";
 import { useDebouncedValue } from "@/lib/use-debounced-value";
 import { useSelection } from "@/lib/use-selection";
@@ -45,6 +52,41 @@ import { useWorkspace } from "@/lib/workspace-context";
 import type { LeadListItem } from "@/types/domain";
 
 const PAGE_SIZE = 25;
+// Newest first; left out of the URL like the other defaults.
+const DEFAULT_SORT: LeadSort = "created_desc";
+
+type SortField = "name" | "email" | "company" | "created";
+
+function SortHeader({
+  field,
+  sort,
+  onSort,
+  children,
+}: {
+  field: SortField;
+  sort: LeadSort;
+  onSort: (field: SortField) => void;
+  children: React.ReactNode;
+}) {
+  const direction = sort.startsWith(`${field}_`) ? sort.slice(field.length + 1) : null;
+  return (
+    <th
+      className="px-4 py-3"
+      aria-sort={direction === "asc" ? "ascending" : direction === "desc" ? "descending" : "none"}
+    >
+      <button
+        type="button"
+        onClick={() => onSort(field)}
+        className="inline-flex items-center gap-1 uppercase tracking-[0.06em] hover:text-slate-900"
+      >
+        {children}
+        <span aria-hidden="true" className="w-2 text-[9px]">
+          {direction === "asc" ? "▲" : direction === "desc" ? "▼" : ""}
+        </span>
+      </button>
+    </th>
+  );
+}
 
 function fullName(firstName: string | null, lastName: string | null) {
   return [firstName, lastName].filter(Boolean).join(" ") || "Unnamed lead";
@@ -73,6 +115,7 @@ export function LeadsPageClient() {
   const cursor = params.get("cursor");
   const status = (params.get("status") as "ACTIVE" | "ARCHIVED" | "ALL" | null) ?? "ACTIVE";
   const listId = params.get("list_id");
+  const sort = LEAD_SORTS.find((value) => value === params.get("sort")) ?? DEFAULT_SORT;
   const mayManage = canManageContacts(activeWorkspace?.role_code);
   const mayErase = canEraseData(activeWorkspace?.role_code);
   const { toast } = useToast();
@@ -97,7 +140,7 @@ export function LeadsPageClient() {
       "workspace",
       activeWorkspaceId,
       "leads",
-      { cursor, q: params.get("q"), status, listId },
+      { cursor, q: params.get("q"), status, listId, sort },
     ],
     queryFn: () =>
       listLeads(activeWorkspaceId!, {
@@ -106,6 +149,7 @@ export function LeadsPageClient() {
         q: params.get("q"),
         status,
         list_id: listId,
+        sort,
       }),
     enabled: Boolean(activeWorkspaceId),
   });
@@ -192,6 +236,17 @@ export function LeadsPageClient() {
     next.delete("cursor");
     const query = next.toString();
     router.push(query ? `${pathname}?${query}` : pathname);
+  }
+
+  // The active column flips direction; another column starts ascending, except
+  // the date, which starts newest first.
+  function changeSort(field: SortField) {
+    const next: LeadSort = sort.startsWith(`${field}_`)
+      ? (`${field}_${sort.endsWith("_asc") ? "desc" : "asc"}` as LeadSort)
+      : field === "created"
+        ? "created_desc"
+        : (`${field}_asc` as LeadSort);
+    updateParam("sort", next === DEFAULT_SORT ? "" : next);
   }
 
   function goToCursor(nextCursor: string | null) {
@@ -385,13 +440,21 @@ export function LeadsPageClient() {
                         />
                       </th>
                     ) : null}
-                    <th className="px-4 py-3">Lead</th>
-                    <th className="px-4 py-3">Email</th>
-                    <th className="px-4 py-3">Company</th>
+                    <SortHeader field="name" sort={sort} onSort={changeSort}>
+                      Lead
+                    </SortHeader>
+                    <SortHeader field="email" sort={sort} onSort={changeSort}>
+                      Email
+                    </SortHeader>
+                    <SortHeader field="company" sort={sort} onSort={changeSort}>
+                      Company
+                    </SortHeader>
                     <th className="px-4 py-3">Job title</th>
                     <th className="px-4 py-3">Location</th>
                     <th className="px-4 py-3">Lists</th>
-                    <th className="px-4 py-3">Created</th>
+                    <SortHeader field="created" sort={sort} onSort={changeSort}>
+                      Created
+                    </SortHeader>
                     <th className="w-12 px-4 py-3">
                       <span className="sr-only">Actions</span>
                     </th>

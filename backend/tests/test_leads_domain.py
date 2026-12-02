@@ -10,7 +10,13 @@ from app.modules.leads.normalization import (
     normalize_email,
     validate_custom_fields,
 )
-from app.modules.leads.pagination import decode_cursor, encode_cursor, normalize_limit
+from app.modules.leads.pagination import (
+    decode_cursor,
+    decode_sorted_cursor,
+    encode_cursor,
+    encode_sorted_cursor,
+    normalize_limit,
+)
 
 
 def test_email_normalization_preserves_plus_and_dots() -> None:
@@ -57,6 +63,51 @@ def test_cursor_roundtrip_and_bounds() -> None:
 
     with pytest.raises(AppError, match="Cursor"):
         decode_cursor("not-a-cursor")
+
+
+def test_sorted_cursor_only_continues_its_own_ordering() -> None:
+    from datetime import UTC, datetime
+
+    lead_id = uuid.uuid4()
+    stamp = datetime(2026, 1, 1, tzinfo=UTC)
+    created = encode_sorted_cursor("created_desc", stamp, lead_id)
+    assert decode_sorted_cursor(created, "created_desc") == (stamp.isoformat(), lead_id)
+    # Inside the NULL tail the key is None.
+    tail = encode_sorted_cursor("name_asc", None, lead_id)
+    assert decode_sorted_cursor(tail, "name_asc") == (None, lead_id)
+    # The legacy id cursor still works without a sort.
+    assert decode_sorted_cursor(encode_cursor(lead_id), None) == (None, lead_id)
+    for cursor, sort in (
+        (created, "created_asc"),
+        (created, None),
+        (encode_cursor(lead_id), "name_asc"),
+        ("garbage", "name_asc"),
+    ):
+        with pytest.raises(AppError) as info:
+            decode_sorted_cursor(cursor, sort)
+        assert info.value.status_code == 422
+
+
+def test_unknown_sort_is_rejected_before_querying() -> None:
+    from app.api.deps import WorkspaceContext
+    from app.modules.leads.service import LeadService
+
+    service = LeadService.__new__(LeadService)
+    service.repo = None  # type: ignore[assignment]  # must not be reached
+    context = WorkspaceContext(
+        workspace_id=uuid.uuid4(), user_id=uuid.uuid4(), role_code="MEMBER"
+    )
+    with pytest.raises(AppError) as info:
+        service.list_leads(
+            context,
+            limit=25,
+            cursor=None,
+            query=None,
+            status="ACTIVE",
+            list_id=None,
+            sort="newest",
+        )
+    assert info.value.status_code == 422
 
 
 # --- I-71: an erased lead refuses every write --------------------------------

@@ -21,6 +21,33 @@ def contains_pattern(value: str) -> str:
     return f"%{escaped}%"
 
 
+# Lead list orderings: sort name -> (key expression, direction). None is the
+# original id order. Keys are case-insensitive; a blank name or company is NULL
+# and sorts last in both directions. The name matches the list's display of
+# "first last". Built from immutable functions only (not concat_ws) so an
+# expression index can match it.
+_NAME_KEY = (
+    "NULLIF(lower(btrim(COALESCE(l.first_name, '') || ' ' "
+    "|| COALESCE(l.last_name, ''))), '')"
+)
+_COMPANY_KEY = "NULLIF(lower(btrim(l.company)), '')"
+_LIST_ORDERS: dict[str | None, tuple[str | None, str]] = {
+    None: (None, "ASC"),
+    "created_desc": ("l.created_at", "DESC"),
+    "created_asc": ("l.created_at", "ASC"),
+    "name_asc": (_NAME_KEY, "ASC"),
+    "name_desc": (_NAME_KEY, "DESC"),
+    "email_asc": ("lower(l.original_address)", "ASC"),
+    "email_desc": ("lower(l.original_address)", "DESC"),
+    "company_asc": (_COMPANY_KEY, "ASC"),
+    "company_desc": (_COMPANY_KEY, "DESC"),
+}
+_LIST_KEY_PARAMS = {
+    sort: "CAST(:after_key AS timestamptz)" if key == "l.created_at" else ":after_key"
+    for sort, (key, _) in _LIST_ORDERS.items()
+}
+
+
 class LeadRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
@@ -104,12 +131,35 @@ class LeadRepository:
         status: str | None,
         query: str | None,
         list_id: UUID | None,
+        sort: str | None = None,
+        after_key: str | None = None,
     ) -> Sequence[Mapping[str, Any]]:
         clauses = ["l.workspace_id = :workspace_id"]
         params: dict[str, Any] = {"workspace_id": str(workspace_id), "limit": limit}
-        if after_id is not None:
-            clauses.append("l.id > :after_id")
-            params["after_id"] = str(after_id)
+        # `sort` is one of _LIST_ORDERS' keys (validated by the caller); its SQL
+        # fragments are constants, never request text.
+        key_sql, direction = _LIST_ORDERS[sort]
+        if key_sql is None:
+            order_sql = "l.id ASC"
+            if after_id is not None:
+                clauses.append("l.id > :after_id")
+                params["after_id"] = str(after_id)
+        else:
+            comparison = ">" if direction == "ASC" else "<"
+            order_sql = f"{key_sql} {direction} NULLS LAST, l.id {direction}"
+            if after_id is not None and after_key is None:
+                # Already inside the NULL tail, which comes last either way.
+                clauses.append(f"{key_sql} IS NULL AND l.id {comparison} :after_id")
+            elif after_id is not None:
+                # Keyset on (sort key, id); the NULL tail still follows.
+                key_param = _LIST_KEY_PARAMS[sort]
+                clauses.append(
+                    f"(({key_sql}, l.id) {comparison} ({key_param}, :after_id)"
+                    f" OR {key_sql} IS NULL)"
+                )
+                params["after_key"] = after_key
+            if after_id is not None:
+                params["after_id"] = str(after_id)
         if status is not None:
             clauses.append("l.status = :status")
             params["status"] = status
@@ -148,14 +198,15 @@ class LeadRepository:
                 text(
                     f"""
                     SELECT l.*,
-                           COALESCE(COUNT(llm.list_id), 0)::integer AS list_count
+                           COALESCE(COUNT(llm.list_id), 0)::integer AS list_count,
+                           {key_sql or "NULL"} AS sort_key
                     FROM leads l
                     LEFT JOIN lead_list_memberships llm
                       ON llm.workspace_id = l.workspace_id
                      AND llm.lead_id = l.id
                     WHERE {where_sql}
                     GROUP BY l.id
-                    ORDER BY l.id ASC
+                    ORDER BY {order_sql}
                     LIMIT :limit
                     """
                 ),

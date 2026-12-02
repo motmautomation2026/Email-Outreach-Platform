@@ -7,6 +7,16 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 LeadStatus = Literal["ACTIVE", "ARCHIVED"]
+LeadSort = Literal[
+    "created_desc",
+    "created_asc",
+    "name_asc",
+    "name_desc",
+    "email_asc",
+    "email_desc",
+    "company_asc",
+    "company_desc",
+]
 LeadValidationStatus = Literal[
     "UNKNOWN",
     "VALID",
