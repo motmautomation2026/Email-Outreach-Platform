@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, get_db
 from app.core.auth import AuthenticatedPrincipal
 from app.core.errors import AppError
-from app.schemas.profile import ProfileOut
+from app.schemas.profile import ProfileOut, ProfileUpdateIn
 
 router = APIRouter()
 
@@ -24,6 +24,31 @@ def get_me(
         db.execute(
             text("SELECT id, display_name FROM profiles WHERE id = :id"),
             {"id": str(principal.user_id)},
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:
+        raise AppError("not_found", "Profile not found", status_code=404)
+    return ProfileOut(
+        id=row["id"], display_name=row["display_name"], email=principal.email
+    )
+
+
+@router.patch("/me", response_model=ProfileOut)
+def update_me(
+    payload: ProfileUpdateIn,
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ProfileOut:
+    # WHERE id = caller; the profiles_api_update RLS policy enforces the same.
+    row = (
+        db.execute(
+            text(
+                "UPDATE profiles SET display_name = :name WHERE id = :id "
+                "RETURNING id, display_name"
+            ),
+            {"id": str(principal.user_id), "name": payload.display_name},
         )
         .mappings()
         .first()

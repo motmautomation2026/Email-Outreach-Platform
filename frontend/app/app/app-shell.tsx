@@ -26,6 +26,7 @@ import {
   Send,
   Settings,
   Sliders,
+  UserRound,
   Users,
   X,
 } from "lucide-react";
@@ -203,6 +204,14 @@ function WorkspaceSwitcher({ onCreate }: { onCreate: () => void }) {
             <p className="truncate text-xs text-ink-400">Role: {activeWorkspace.role_code}</p>
           ) : null}
         </div>
+        <Link
+          href="/app/settings/profile"
+          aria-label="Profile"
+          title="Profile"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-ink-300 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-400"
+        >
+          <UserRound className="h-4 w-4" aria-hidden="true" />
+        </Link>
         <button
           type="button"
           aria-label="New workspace"
@@ -222,6 +231,7 @@ function WorkspaceSwitcher({ onCreate }: { onCreate: () => void }) {
 const paletteDestinations = [
   ...allNavItems,
   { href: "/app/notifications", label: "Notifications", icon: Bell },
+  { href: "/app/settings/profile", label: "Profile", icon: UserRound },
   { href: "/app/settings/usage", label: "Usage & Quotas", icon: CreditCard },
   { href: "/app/settings/notifications", label: "Notification Settings", icon: Sliders },
 ];
@@ -687,6 +697,15 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
                   className="absolute right-0 z-50 mt-2 w-56 rounded-xl border border-slate-200 bg-white p-1 shadow-overlay animate-pop-in"
                 >
                   <Link
+                    href="/app/settings/profile"
+                    role="menuitem"
+                    onClick={() => setOpenMenu(null)}
+                    className={menuItemClasses}
+                  >
+                    <UserRound className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                    Profile
+                  </Link>
+                  <Link
                     href="/app/settings/usage"
                     role="menuitem"
                     onClick={() => setOpenMenu(null)}
@@ -765,6 +784,15 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
                       ) : null}
                     </div>
                   ) : null}
+                  <Link
+                    href="/app/settings/profile"
+                    role="menuitem"
+                    onClick={() => setOpenMenu(null)}
+                    className={menuItemClasses}
+                  >
+                    <UserRound className="h-4 w-4 text-slate-500" aria-hidden="true" />
+                    Profile
+                  </Link>
                   <button
                     role="menuitem"
                     type="button"

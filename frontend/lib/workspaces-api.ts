@@ -11,6 +11,15 @@ export async function getMe() {
   return (await apiRequest<Profile>("/api/v1/me")).data;
 }
 
+export async function updateMe(displayName: string) {
+  return (
+    await apiRequest<Profile>("/api/v1/me", {
+      method: "PATCH",
+      body: JSON.stringify({ display_name: displayName }),
+    })
+  ).data;
+}
+
 export async function listWorkspaces() {
   return (await apiRequest<WorkspaceListItem[]>("/api/v1/workspaces")).data;
 }

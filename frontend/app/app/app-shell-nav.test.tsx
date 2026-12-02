@@ -159,6 +159,32 @@ describe("AppShell navigation", () => {
     expect(screen.queryByRole("dialog", { name: "Navigation" })).not.toBeInTheDocument();
   });
 
+  it("links to the profile page from the bottom-left workspace panel", () => {
+    renderShell();
+    const links = screen.getAllByRole("link", { name: "Profile" });
+    expect(links.length).toBeGreaterThan(0);
+    links.forEach((link) => expect(link).toHaveAttribute("href", "/app/settings/profile"));
+  });
+
+  it("offers Profile in the user menu and closes the menu when chosen", async () => {
+    const user = userEvent.setup();
+    renderShell();
+    await user.click(screen.getByRole("button", { name: "User menu" }));
+    const item = within(screen.getByRole("menu")).getByRole("menuitem", { name: "Profile" });
+    expect(item).toHaveAttribute("href", "/app/settings/profile");
+    await user.click(item);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("offers Profile in the Settings menu", async () => {
+    const user = userEvent.setup();
+    renderShell();
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(
+      within(screen.getByRole("menu")).getByRole("menuitem", { name: "Profile" }),
+    ).toHaveAttribute("href", "/app/settings/profile");
+  });
+
   it("offers a skip link to the main content", () => {
     renderShell();
     expect(screen.getByRole("link", { name: "Skip to content" })).toHaveAttribute(

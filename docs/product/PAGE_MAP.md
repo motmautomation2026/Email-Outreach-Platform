@@ -2091,6 +2091,7 @@ Recommended:
 
 ```text
 /app/settings
+├── profile
 ├── workspace
 ├── sending
 ├── notifications
@@ -2183,6 +2184,24 @@ If API keys become substantial functionality, they may later deserve a dedicated
 ```text
 /app/settings/api-keys
 ```
+
+---
+
+# 81a. `/app/settings/profile`
+
+## Purpose
+
+Let the signed-in user view and edit their own account (not workspace) details.
+
+Fields:
+
+- display name (editable, trimmed, 1-100 characters; `PATCH /api/v1/me`, own row only)
+- email (read-only; email change is out of scope)
+- role in the current workspace (read-only)
+- change password (Supabase Auth on the client; handles "secure password change" reauthentication; the password never reaches our API)
+- link to `/app/settings/notifications`
+
+Reached from the header user menu, the Settings menu and the profile icon in the sidebar's workspace panel.
 
 ---
 
