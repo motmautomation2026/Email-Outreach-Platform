@@ -24,7 +24,11 @@ from app.modules.imports.storage import (
     SupabaseStorageClient,
     map_storage_error,
 )
-from app.modules.leads.fields import PROFILE_FIELD_NAMES, clean_profile_fields_lenient
+from app.modules.leads.fields import (
+    PROFILE_FIELD_NAMES,
+    ProfileValue,
+    clean_profile_fields_lenient,
+)
 from app.modules.leads.normalization import (
     NormalizedEmail,
     clean_optional_text,
@@ -97,6 +101,25 @@ def _clean_lead_names(
             ("title", "Title"),
         )
     }
+
+
+def _profile_warning(
+    row: Mapping[str, str], mapping: Mapping[str, str]
+) -> tuple[dict[str, ProfileValue], str | None]:
+    """Clean the mapped profile cells, dropping invalid ones; shared by preview
+    and worker. The warning is phone_invalid_left_blank[:other,fields] when the
+    phone was dropped, else ignored_invalid:<fields>, else None."""
+    profile, ignored = clean_profile_fields_lenient(
+        {
+            name: row.get(mapping[name])
+            for name in PROFILE_FIELD_NAMES
+            if name in mapping
+        }
+    )
+    others = ",".join(name for name in ignored if name != "phone")
+    if "phone" in ignored:
+        return profile, "phone_invalid_left_blank" + (f":{others}" if others else "")
+    return profile, f"ignored_invalid:{others}" if others else None
 
 
 def _reason_code(reason: str | None) -> str | None:
@@ -273,6 +296,8 @@ class ImportService:
             else:
                 status = "READY"
                 seen.add(normalized.canonical)
+                if payload.import_kind == "LEADS":
+                    _, reason = _profile_warning(row, mapping)
             key = (status, _reason_code(reason))
             counts[key] = counts.get(key, 0) + 1
             if len(rows) < self.settings.import_preview_row_limit:
@@ -511,13 +536,7 @@ class ImportService:
             # A malformed optional cell (bad URL, phone, year...) drops that value
             # instead of rejecting an otherwise valid lead; the drop is recorded
             # on the row result below.
-            profile, ignored = clean_profile_fields_lenient(
-                {
-                    name: row.get(mapping[name])
-                    for name in PROFILE_FIELD_NAMES
-                    if name in mapping
-                }
-            )
+            profile, dropped = _profile_warning(row, mapping)
             lead_id, was_new = self.repo.upsert_lead(
                 workspace_id=workspace_id,
                 original_address=normalized.original,
@@ -538,9 +557,7 @@ class ImportService:
             status, reason = _record_outcome(lead_id, was_new, seen_ids)
             # An existing lead is never updated by import, so dropped values only
             # matter (and are only reported) when this row created the lead.
-            warning = (
-                f"ignored_invalid:{','.join(ignored)}" if ignored and was_new else reason
-            )
+            warning = dropped if dropped and was_new else reason
             self.repo.insert_row_result(
                 workspace_id=workspace_id,
                 import_id=import_id,

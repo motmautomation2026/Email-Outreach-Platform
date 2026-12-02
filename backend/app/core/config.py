@@ -211,6 +211,9 @@ class Settings(BaseSettings):
     import_max_field_chars: int = Field(default=4_000, ge=1)
     import_batch_size: int = Field(default=500, ge=1)
     import_preview_row_limit: int = Field(default=20, ge=1)
+    # Region assumed for lead phone numbers typed without a +country code.
+    # Mirrored in frontend/lib/lead-fields.ts (DEFAULT_PHONE_REGION).
+    leads_default_phone_region: str = Field(default="IN", pattern=r"^[A-Z]{2}$")
     import_lease_ttl_seconds: int = Field(default=120, ge=1)
     import_recovery_poll_seconds: float = Field(default=30.0, gt=0)
 

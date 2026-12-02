@@ -8,6 +8,7 @@ import {
   type LeadProfileFormValues,
   type LeadProfileGroup,
 } from "@/lib/lead-fields";
+import { formatPhone } from "@/lib/phone";
 import type { LeadProfile, LeadProfileKey } from "@/types/domain";
 
 type LeadProfileFieldsProps = {
@@ -15,6 +16,7 @@ type LeadProfileFieldsProps = {
   values: LeadProfileFormValues;
   onChange: (key: LeadProfileKey, value: string) => void;
   disabled?: boolean;
+  errors?: Partial<Record<LeadProfileKey, string | null>>;
   defaultOpen?: boolean;
   // false renders every group directly, with no click-to-reveal step -- for
   // a dialog where the whole form should be scannable/scrollable at once
@@ -27,6 +29,7 @@ function ProfileFieldGroups({
   values,
   onChange,
   disabled,
+  errors,
 }: Omit<LeadProfileFieldsProps, "defaultOpen" | "collapsible">) {
   return (
     <div className="space-y-5">
@@ -42,6 +45,7 @@ function ProfileFieldGroups({
                   key={field.key}
                   id={`${idPrefix}-${field.key.replace(/_/g, "-")}`}
                   label={field.label}
+                  error={errors?.[field.key] ?? undefined}
                 >
                   <Input
                     // Not type="url": browsers reject "example.com" without a
@@ -72,6 +76,7 @@ export function LeadProfileFields({
   values,
   onChange,
   disabled,
+  errors,
   defaultOpen = false,
   collapsible = true,
 }: LeadProfileFieldsProps) {
@@ -83,6 +88,7 @@ export function LeadProfileFields({
           values={values}
           onChange={onChange}
           disabled={disabled}
+          errors={errors}
         />
       </div>
     );
@@ -102,6 +108,7 @@ export function LeadProfileFields({
           values={values}
           onChange={onChange}
           disabled={disabled}
+          errors={errors}
         />
       </div>
     </details>
@@ -172,7 +179,11 @@ export function LeadProfileDetails({
                 <dt className="font-medium text-slate-500">{field.label}</dt>
                 <dd className="mt-1 text-slate-900">
                   <DetailValue
-                    value={String(lead[field.key])}
+                    value={
+                      field.key === "phone"
+                        ? formatPhone(String(lead.phone))
+                        : String(lead[field.key])
+                    }
                     isUrl={field.input === "url"}
                   />
                 </dd>

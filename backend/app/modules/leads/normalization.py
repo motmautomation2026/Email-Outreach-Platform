@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
+import phonenumbers
+
 from app.core.errors import AppError
 
 NORMALIZATION_VERSION = 1
@@ -109,10 +111,6 @@ _MAX_PHONE_CHARS = 32
 # hostname so "javascript:alert(1)" can never be stored as a link.
 _NON_HTTP_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d+(?:/|$))")
 _EXPLICIT_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
-_PHONE_EXTENSION_RE = re.compile(
-    r"^(?P<main>.*?)(?:\s*(?:ext\.?|x)\s*(?P<ext>\d{1,6}))?$", re.I
-)
-_PHONE_MAIN_RE = re.compile(r"^\+?[0-9()\-.\s]+$")
 
 
 def clean_optional_url(
@@ -175,36 +173,33 @@ def clean_optional_url(
     return cleaned
 
 
-def clean_phone(value: str | None, field_name: str) -> str | None:
-    """Validate a phone number without rewriting it to E.164.
+PHONE_INVALID_MESSAGE = (
+    "Enter a valid phone number, e.g. 98765 43210 or +44 20 7946 0958"
+)
 
-    Formats vary too much across imported CSVs to normalize safely without a
-    dedicated library, so the value is kept as entered (whitespace collapsed).
+
+def clean_phone(value: str | None, default_region: str) -> str | None:
+    """Return the number in E.164 (e.g. +919876543210), or None when blank.
+
+    Numbers without a +country code are read as ``default_region``. Any
+    extension is dropped because E.164 has no place for one.
     """
     if value is None:
         return None
-    cleaned = " ".join(value.split())
+    cleaned = value.strip()
     if cleaned == "":
         return None
-    invalid = AppError(
-        "validation_error",
-        f"{field_name} must be a valid phone number",
-        status_code=422,
-    )
+    invalid = AppError("validation_error", PHONE_INVALID_MESSAGE, status_code=422)
+    # Longer than any real number; stops pathological input reaching the parser.
     if len(cleaned) > _MAX_PHONE_CHARS:
-        raise AppError(
-            "validation_error",
-            f"{field_name} must be {_MAX_PHONE_CHARS} characters or fewer",
-            status_code=422,
-        )
-    match = _PHONE_EXTENSION_RE.match(cleaned)
-    main = match.group("main").strip() if match else ""
-    if not _PHONE_MAIN_RE.fullmatch(main):
         raise invalid
-    digits = sum(ch.isdigit() for ch in main)
-    if not 7 <= digits <= 15:
+    try:
+        parsed = phonenumbers.parse(cleaned, default_region)
+    except phonenumbers.NumberParseException as exc:
+        raise invalid from exc
+    if not phonenumbers.is_valid_number(parsed):
         raise invalid
-    return cleaned
+    return phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
 
 
 def clean_int_range(

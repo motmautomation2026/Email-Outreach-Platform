@@ -133,7 +133,7 @@ def test_row_with_all_new_fields_is_stored_normalized() -> None:
     outcome, repo = _process(
         {
             "Email": "Ada@Example.com",
-            "Phone": "+1 (555) 123-4567",
+            "Phone": "+44 20 7946 0958",
             "Site": "example.com",
             "LI": "linkedin.com/in/ada",
             "Years": "7",
@@ -156,7 +156,7 @@ def test_row_with_all_new_fields_is_stored_normalized() -> None:
     assert outcome == "ACCEPTED"
     assert repo.upserted is not None
     assert repo.upserted["profile"] == {
-        "phone": "+1 (555) 123-4567",
+        "phone": "+442079460958",
         "linkedin_url": "https://linkedin.com/in/ada",
         "website": "https://example.com",
         "city": "Berlin",
@@ -183,7 +183,36 @@ def test_invalid_optional_values_are_dropped_not_rejected() -> None:
     assert repo.upserted is not None
     assert repo.upserted["profile"] == {"city": "Berlin"}
     assert repo.results[0]["status"] == "ACCEPTED"
-    assert repo.results[0]["validation_reason"] == "ignored_invalid:phone,website"
+    assert repo.results[0]["validation_reason"] == "phone_invalid_left_blank:website"
+
+
+@pytest.mark.parametrize(
+    ("phone", "stored"), [("9876543210", "+919876543210"), ("", None)]
+)
+def test_valid_or_blank_phone_imports_normalized(
+    phone: str, stored: str | None
+) -> None:
+    outcome, repo = _process(
+        {"Email": "ada@example.com", "Phone": phone},
+        {"email": "Email", "phone": "Phone"},
+    )
+    assert outcome == "ACCEPTED"
+    assert repo.upserted is not None
+    assert repo.upserted["profile"] == {"phone": stored}
+    assert repo.results[0]["validation_reason"] is None
+
+
+@pytest.mark.parametrize("phone", ["12345", "987654321012", "abc"])
+def test_invalid_phone_imports_lead_with_phone_blank_and_warning(phone: str) -> None:
+    outcome, repo = _process(
+        {"Email": "ada@example.com", "Phone": phone, "City": "Pune"},
+        {"email": "Email", "phone": "Phone", "city": "City"},
+    )
+    assert outcome == "ACCEPTED"
+    assert repo.upserted is not None
+    assert repo.upserted["profile"] == {"city": "Pune"}
+    assert repo.results[0]["status"] == "ACCEPTED"
+    assert repo.results[0]["validation_reason"] == "phone_invalid_left_blank"
 
 
 def test_unmapped_profile_columns_write_nothing() -> None:
@@ -361,7 +390,12 @@ def test_worker_records_exactly_one_result_per_data_row(case: str) -> None:
     assert repo.job_update["status"] in ("COMPLETED", "COMPLETED_WITH_ERRORS")
 
 
-def _preview(data: bytes, *, workspace_in_key: uuid.UUID = _WS) -> Any:
+def _preview(
+    data: bytes,
+    *,
+    workspace_in_key: uuid.UUID = _WS,
+    columns: dict[str, str] | None = None,
+) -> Any:
     service = _bare_service()
     service.storage = _FakeStorage(data)  # type: ignore[assignment]
     return service.preview_import(
@@ -371,7 +405,9 @@ def _preview(data: bytes, *, workspace_in_key: uuid.UUID = _WS) -> Any:
             storage_object_version="1",
             storage_object_digest=hashlib.sha256(data).hexdigest(),
             import_kind="LEADS",
-            mapping=ImportMappingIn(columns={"email": "email", "first_name": "first_name"}),
+            mapping=ImportMappingIn(
+                columns=columns or {"email": "email", "first_name": "first_name"}
+            ),
         ),
     )
 
@@ -393,6 +429,17 @@ def test_preview_lists_every_row_with_the_worker_outcome(case: str) -> None:
     assert preview.total_rows == len(expected)
     assert preview.blank_lines_skipped == blank_lines
     assert sum(item.count for item in preview.summary) == preview.total_rows
+
+
+def test_preview_warns_that_an_invalid_phone_will_be_left_blank() -> None:
+    preview = _preview(
+        b"email,phone\na@x.com,12345\nb@x.com,9876543210\n",
+        columns={"email": "email", "phone": "phone"},
+    )
+    assert [(r.status, r.reason) for r in preview.rows] == [
+        ("READY", "phone_invalid_left_blank"),
+        ("READY", None),
+    ]
 
 
 def test_preview_rejects_a_file_from_another_workspace() -> None:

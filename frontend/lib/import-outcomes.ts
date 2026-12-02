@@ -7,7 +7,8 @@ const ORDER = ["READY", "ACCEPTED", "DUPLICATE", "REJECTED"];
 
 // One wording for an import row's status + reason code, shared by the preview
 // and the results page. Reason codes come from the import worker; a code may
-// carry detail after ":" (ignored_invalid:phone,website / invalid_field:<message>).
+// carry detail after ":" (ignored_invalid:website,linkedin_url /
+// phone_invalid_left_blank[:other,fields] / invalid_field:<message>).
 export function describeOutcome(
   status: string,
   reason: string | null,
@@ -15,23 +16,23 @@ export function describeOutcome(
 ): Outcome {
   const leads = kind === "LEADS";
   const [code, detail = ""] = reason ? splitOnce(reason) : [null, ""];
+  const dropped = droppedValues(code, detail);
   if (status === "READY") {
     return {
       label: "Ready",
       tone: "brand",
       detail: leads
-        ? "Will be imported. If a lead with this email already exists, it is kept unchanged."
+        ? "Will be imported. If a lead with this email already exists, it is kept unchanged." +
+          (dropped ? ` Note: ${dropped}.` : "")
         : "Will be added to suppressions.",
       phrase: "ready",
     };
   }
   if (status === "ACCEPTED") {
-    const ignored =
-      code === "ignored_invalid" ? `; invalid values ignored: ${detail.split(",").join(", ")}` : "";
     return {
       label: leads ? "Imported" : "Suppressed",
       tone: "success",
-      detail: (leads ? "New lead created" : "Suppression added") + ignored,
+      detail: (leads ? "New lead created" : "Suppression added") + (dropped ? `; ${dropped}` : ""),
       phrase: leads ? "imported" : "suppressed",
     };
   }
@@ -77,6 +78,16 @@ export function describeOutcome(
     return { label: "Invalid value", tone: "danger", detail: detail || "A value is not allowed.", phrase: "invalid value" };
   }
   return { label: "Rejected", tone: "danger", detail: reason ?? "Rejected.", phrase: "rejected" };
+}
+
+// Optional cells that failed validation were left blank instead of rejecting the row.
+function droppedValues(code: string | null, detail: string): string {
+  const notes: string[] = [];
+  if (code === "phone_invalid_left_blank") notes.push("phone number not valid, left blank");
+  if ((code === "phone_invalid_left_blank" || code === "ignored_invalid") && detail) {
+    notes.push(`invalid values ignored: ${detail.split(",").join(", ")}`);
+  }
+  return notes.join("; ");
 }
 
 function splitOnce(reason: string): [string, string] {

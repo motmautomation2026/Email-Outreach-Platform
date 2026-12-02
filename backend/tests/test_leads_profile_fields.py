@@ -19,6 +19,7 @@ from app.modules.leads.fields import (
     clean_profile_fields_lenient,
 )
 from app.modules.leads.normalization import (
+    PHONE_INVALID_MESSAGE,
     clean_int_range,
     clean_optional_url,
     clean_phone,
@@ -99,36 +100,27 @@ def test_linkedin_url_requires_linkedin_host() -> None:
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("+1 (555) 123-4567", "+1 (555) 123-4567"),
-        ("555.123.4567", "555.123.4567"),
-        ("  +44   20  7946 0958 ", "+44 20 7946 0958"),
-        ("555-123-4567 ext 89", "555-123-4567 ext 89"),
-        ("555-123-4567 x12", "555-123-4567 x12"),
+        ("9876543210", "+919876543210"),  # default region IN
+        ("98765 43210", "+919876543210"),
+        ("+91 98765-43210", "+919876543210"),
+        ("+44 20 7946 0958", "+442079460958"),
         ("  ", None),
+        ("", None),
         (None, None),
     ],
 )
-def test_phone_is_validated_but_not_rewritten(
-    raw: str | None, expected: str | None
-) -> None:
-    assert clean_phone(raw, "Phone") == expected
+def test_phone_is_normalized_to_e164(raw: str | None, expected: str | None) -> None:
+    assert clean_phone(raw, "IN") == expected
 
 
 @pytest.mark.parametrize(
-    "raw",
-    [
-        "call me",
-        "12345",
-        "1" * 16,
-        "+1 555 123 4567 ext 1234567",
-        "555-123-4567;rm",
-        "1" * 33,
-    ],
+    "raw", ["12345", "987654321012", "abc", "call me", "+1 555 123 4567", "1" * 33]
 )
-def test_phone_rejects_non_phone_values(raw: str) -> None:
+def test_phone_rejects_invalid_numbers(raw: str) -> None:
     with pytest.raises(AppError) as excinfo:
-        clean_phone(raw, "Phone")
+        clean_phone(raw, "IN")
     assert excinfo.value.status_code == 422
+    assert excinfo.value.message == PHONE_INVALID_MESSAGE
 
 
 def test_int_range_accepts_strings_and_rejects_junk() -> None:
@@ -293,7 +285,7 @@ def test_create_lead_cleans_and_passes_profile_fields() -> None:
         _context(),
         LeadCreateIn(
             email="ada@example.com",
-            phone=" +1 555 123 4567 ",
+            phone=" 98765 43210 ",
             website="example.com",
             linkedin_url="linkedin.com/in/ada",
             city="  Berlin ",
@@ -303,7 +295,7 @@ def test_create_lead_cleans_and_passes_profile_fields() -> None:
     )
 
     assert repo.created is not None
-    assert repo.created["profile"]["phone"] == "+1 555 123 4567"
+    assert repo.created["profile"]["phone"] == "+919876543210"
     assert repo.created["profile"]["website"] == "https://example.com"
     assert repo.created["profile"]["city"] == "Berlin"
     assert repo.created["profile"]["state"] is None
@@ -321,6 +313,25 @@ def test_create_lead_rejects_invalid_profile_value_with_422() -> None:
     assert repo.created is None
 
 
+@pytest.mark.parametrize("phone", ["12345", "987654321012", "abc"])
+def test_create_lead_rejects_invalid_phone_with_422(phone: str) -> None:
+    service, repo = _service()
+    with pytest.raises(AppError) as excinfo:
+        service.create_lead(
+            _context(), LeadCreateIn(email="ada@example.com", phone=phone)
+        )
+    assert excinfo.value.status_code == 422
+    assert excinfo.value.message == PHONE_INVALID_MESSAGE
+    assert repo.created is None
+
+
+def test_create_lead_accepts_blank_phone() -> None:
+    service, repo = _service()
+    service.create_lead(_context(), LeadCreateIn(email="ada@example.com", phone=""))
+    assert repo.created is not None
+    assert repo.created["profile"]["phone"] is None
+
+
 def test_update_lead_distinguishes_unsent_from_explicit_null() -> None:
     service, repo = _service()
 
@@ -335,6 +346,22 @@ def test_update_lead_distinguishes_unsent_from_explicit_null() -> None:
     assert repo.updated is not None
     # Explicit null clears; fields that were never sent are not touched.
     assert repo.updated["values"] == {"city": None, "state": "BE"}
+
+
+def test_update_lead_normalizes_and_validates_phone() -> None:
+    service, repo = _service()
+    patch = {"expected_version": 1, "phone": "9876543210"}
+    service.update_lead(_context(), uuid.uuid4(), LeadUpdateIn.model_validate(patch))
+    assert repo.updated is not None
+    assert repo.updated["values"] == {"phone": "+919876543210"}
+
+    with pytest.raises(AppError) as excinfo:
+        service.update_lead(
+            _context(),
+            uuid.uuid4(),
+            LeadUpdateIn.model_validate({"expected_version": 1, "phone": "12345"}),
+        )
+    assert excinfo.value.status_code == 422
 
 
 def test_update_lead_with_only_unsent_profile_fields_is_rejected() -> None:

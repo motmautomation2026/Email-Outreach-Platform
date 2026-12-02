@@ -186,7 +186,7 @@ describe("LeadsPageClient", () => {
     // Required fields render a trailing "*" as part of the label text.
     await user.type(screen.getByLabelText("Email*"), "ada@example.com");
     await user.type(screen.getByLabelText("Job title"), "Founder");
-    await user.type(screen.getByLabelText("Phone"), "  +1 555 123 4567 ");
+    await user.type(screen.getByLabelText("Phone"), "  +44 20 7946 0958 ");
     await user.type(screen.getByLabelText("Experience (years)"), "7");
     await user.type(screen.getByLabelText("City"), "Berlin");
     await user.type(screen.getByLabelText("Company founded year"), "1999");
@@ -201,7 +201,7 @@ describe("LeadsPageClient", () => {
         company: null,
         title: "Founder",
         ...emptyProfile,
-        phone: "+1 555 123 4567",
+        phone: "+44 20 7946 0958",
         experience_years: 7,
         city: "Berlin",
         company_founded_year: 1999,

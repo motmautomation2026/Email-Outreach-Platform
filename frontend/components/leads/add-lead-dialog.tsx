@@ -27,6 +27,7 @@ import {
   profileValuesFromLead,
   type LeadProfileFormValues,
 } from "@/lib/lead-fields";
+import { PHONE_INVALID_MESSAGE, formatPhone, phoneError } from "@/lib/phone";
 import { addLeadListMember, createLead, listLeadLists, updateLead } from "@/lib/leads-api";
 import { useWorkspace } from "@/lib/workspace-context";
 import type { Lead } from "@/types/domain";
@@ -54,6 +55,11 @@ type FormState = {
   custom: CustomFieldRow[];
 };
 
+// Shown in international format; also the "unchanged" baseline in edit mode.
+function initialPhone(lead?: Lead): string {
+  return lead?.phone ? formatPhone(lead.phone) : "";
+}
+
 function emptyForm(lead?: Lead): FormState {
   if (lead) {
     return {
@@ -62,7 +68,7 @@ function emptyForm(lead?: Lead): FormState {
       last_name: lead.last_name ?? "",
       company: lead.company ?? "",
       title: lead.title ?? "",
-      profile: profileValuesFromLead(lead),
+      profile: { ...profileValuesFromLead(lead), phone: initialPhone(lead) },
       custom: rowsFromFields(lead.custom_fields),
     };
   }
@@ -93,6 +99,7 @@ export function AddLeadDialog({
   const [error, setError] = useState<string | null>(null);
   const [emailError, setEmailError] = useState<string | null>(null);
   const [customError, setCustomError] = useState<string | null>(null);
+  const [phoneFieldError, setPhoneFieldError] = useState<string | null>(null);
   const isEdit = Boolean(lead);
 
   // Re-prefill whenever the dialog opens or the lead reloads (e.g. after a 409).
@@ -112,6 +119,7 @@ export function AddLeadDialog({
     setError(null);
     setEmailError(null);
     setCustomError(null);
+    setPhoneFieldError(null);
   }
 
   function close() {
@@ -130,10 +138,14 @@ export function AddLeadDialog({
       };
       const customFields = fieldsFromRows(form.custom);
       if (lead) {
+        // An untouched phone is not sent, so a number saved before validation
+        // existed never blocks editing the lead's other fields.
+        const { phone, ...rest } = fields;
         // Email and custom fields only when changed, so an unchanged save never
         // touches them.
         return updateLead(activeWorkspaceId!, lead.id, {
-          ...fields,
+          ...rest,
+          ...(form.profile.phone === initialPhone(lead) ? {} : { phone }),
           ...(form.email.trim() !== lead.email ? { email: form.email } : {}),
           ...(sameFields(customFields, lead.custom_fields ?? {})
             ? {}
@@ -170,7 +182,9 @@ export function AddLeadDialog({
       close();
     },
     onError: (err) => {
-      if (err instanceof ApiError && err.code === "version_conflict") {
+      if (err instanceof ApiError && err.status === 422 && err.message === PHONE_INVALID_MESSAGE) {
+        setPhoneFieldError(err.message);
+      } else if (err instanceof ApiError && err.code === "version_conflict") {
         setError(STALE_LEAD_MESSAGE);
       } else if (
         err instanceof ApiError &&
@@ -226,7 +240,12 @@ export function AddLeadDialog({
           setEmailError(null);
           const invalid = customFieldsError(form.custom);
           setCustomError(invalid);
-          if (!invalid) createMutation.mutate();
+          const badPhone =
+            isEdit && form.profile.phone === initialPhone(lead)
+              ? null
+              : phoneError(form.profile.phone);
+          setPhoneFieldError(badPhone);
+          if (!invalid && !badPhone) createMutation.mutate();
         }}
       >
         {error ? (
@@ -296,6 +315,7 @@ export function AddLeadDialog({
               }))
             }
             disabled={createMutation.isPending}
+            errors={{ phone: phoneFieldError }}
             collapsible={false}
           />
         </div>

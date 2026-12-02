@@ -366,8 +366,9 @@ class ImportRepository:
     def count_row_results(
         self, *, workspace_id: UUID, import_id: UUID
     ) -> Sequence[Mapping[str, Any]]:
-        # Reason codes keep per-row detail after a ':' (ignored_invalid:phone,
-        # invalid_field:<message>); group by the code alone.
+        # Reason codes keep per-row detail after a ':' (ignored_invalid:website,
+        # phone_invalid_left_blank:website, invalid_field:<message>); group by
+        # the code alone.
         return cast(
             Sequence[Mapping[str, Any]],
             self.session.execute(

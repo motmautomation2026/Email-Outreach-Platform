@@ -92,6 +92,7 @@ describe("ImportDetailPageClient", () => {
         { row_number: 1, status: "DUPLICATE", lead_id: "l-1", suppression_id: null, validation_reason: null },
         { row_number: 2, status: "ACCEPTED", lead_id: "l-2", suppression_id: null, validation_reason: "ignored_invalid:phone,website" },
         { row_number: 3, status: "REJECTED", lead_id: null, suppression_id: null, validation_reason: "invalid_field:First name must be 200 characters or fewer" },
+        { row_number: 4, status: "ACCEPTED", lead_id: "l-4", suppression_id: null, validation_reason: "phone_invalid_left_blank:website" },
       ],
       next_cursor: null,
       summary: [
@@ -109,5 +110,8 @@ describe("ImportDetailPageClient", () => {
     expect(rows[0]).toHaveTextContent(/already exists or appears earlier/i);
     expect(rows[1]).toHaveTextContent("invalid values ignored: phone, website");
     expect(rows[2]).toHaveTextContent("First name must be 200 characters or fewer");
+    expect(rows[3]).toHaveTextContent(
+      "New lead created; phone number not valid, left blank; invalid values ignored: website",
+    );
   });
 });

@@ -73,11 +73,11 @@ describe("NewImportPageClient", () => {
       blank_lines_skipped: 1,
       summary: [
         { status: "REJECTED", reason: "invalid_email", count: 1 },
-        { status: "READY", reason: null, count: 1 },
+        { status: "READY", reason: "phone_invalid_left_blank", count: 1 },
         { status: "DUPLICATE", reason: "duplicate_in_file", count: 1 },
       ],
       rows: [
-        { row_number: 1, email: "ada@example.com", status: "READY", reason: null },
+        { row_number: 1, email: "ada@example.com", status: "READY", reason: "phone_invalid_left_blank" },
         { row_number: 2, email: "ADA@example.com", status: "DUPLICATE", reason: "duplicate_in_file" },
         { row_number: 3, email: "not-an-email", status: "REJECTED", reason: "invalid_email" },
       ],
@@ -184,6 +184,7 @@ describe("NewImportPageClient", () => {
     expect(rows).toHaveLength(3);
     expect(rows[0]).toHaveTextContent("ada@example.com");
     expect(rows[0]).toHaveTextContent("Ready");
+    expect(rows[0]).toHaveTextContent("phone number not valid, left blank");
     expect(rows[1]).toHaveTextContent("Duplicate in file");
     expect(rows[1]).toHaveTextContent(/same email as an earlier row/i);
     expect(rows[2]).toHaveTextContent("Invalid email");

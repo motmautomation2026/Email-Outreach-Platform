@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from app.core.config import get_settings
 from app.core.errors import AppError
 from app.modules.leads.normalization import (
     clean_int_range,
@@ -55,7 +56,7 @@ def clean_profile_value(field: ProfileField, value: Any) -> ProfileValue:
     if field.kind == "text":
         return clean_optional_text(value, field.label)
     if field.kind == "phone":
-        return clean_phone(value, field.label)
+        return clean_phone(value, get_settings().leads_default_phone_region)
     if field.kind == "url":
         return clean_optional_url(value, field.label)
     if field.kind == "linkedin_url":

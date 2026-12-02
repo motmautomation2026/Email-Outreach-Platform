@@ -31,6 +31,12 @@ describe("LeadProfileDetails", () => {
     expect(screen.queryByText("Department")).not.toBeInTheDocument();
   });
 
+  it("shows a stored E.164 phone in international format", () => {
+    render(<LeadProfileDetails lead={{ ...blank, phone: "+919876543210" }} />);
+
+    expect(screen.getByText("+91 98765 43210")).toBeInTheDocument();
+  });
+
   it("links http(s) URLs safely", () => {
     render(<LeadProfileDetails lead={{ ...blank, website: "https://example.com/a" }} />);
 

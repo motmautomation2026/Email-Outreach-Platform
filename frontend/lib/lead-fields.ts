@@ -141,7 +141,7 @@ export const LEAD_IMPORT_FIELDS: LeadImportField[] = [
     key: "phone",
     label: "Phone",
     aliases: ["phone", "phone number", "mobile", "mobile phone", "telephone", "cell"],
-    sample: "+1 555 123 4567",
+    sample: "+44 20 7946 0958",
   },
   {
     key: "department",
@@ -220,7 +220,7 @@ const SECOND_SAMPLE: Record<string, string> = {
   last_name: "Hopper",
   company: "Acme Corp",
   title: "VP Engineering",
-  phone: "+1 555 987 6543",
+  phone: "98765 43210",
   department: "Engineering",
   experience_years: "12",
   linkedin_url: "https://linkedin.com/in/grace-hopper",
