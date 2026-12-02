@@ -412,28 +412,38 @@ export function LeadsPageClient() {
                         </td>
                       ) : null}
                       <td className="px-4 py-3 font-medium text-slate-900">
-                        <Link
-                          href={`/app/leads/${lead.id}`}
-                          className="inline-flex items-center gap-3 hover:text-brand-700"
-                        >
-                          <span
-                            aria-hidden="true"
-                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand-50 text-[11px] font-bold uppercase text-brand-700"
+                        {/* One non-wrapping line: the name truncates, the badge keeps its place. */}
+                        <div data-testid="lead-name-cell" className="flex max-w-xs items-center gap-2">
+                          <Link
+                            href={`/app/leads/${lead.id}`}
+                            className="flex min-w-0 items-center gap-3 hover:text-brand-700"
                           >
-                            {lead.erased_at
-                              ? "–"
-                              : (lead.first_name?.[0] ?? lead.email[0] ?? "") +
-                                (lead.last_name?.[0] ?? "")}
-                          </span>
-                          {lead.erased_at
-                            ? "Erased lead"
-                            : fullName(lead.first_name, lead.last_name)}
-                        </Link>
-                        {lead.archived_at ? (
-                          <span className="ml-2 inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600">
-                            {lead.erased_at ? "Erased" : "Archived"}
-                          </span>
-                        ) : null}
+                            <span
+                              aria-hidden="true"
+                              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand-50 text-[11px] font-bold uppercase text-brand-700"
+                            >
+                              {lead.erased_at
+                                ? "–"
+                                : (lead.first_name?.[0] ?? lead.email[0] ?? "") +
+                                  (lead.last_name?.[0] ?? "")}
+                            </span>
+                            {(() => {
+                              const name = lead.erased_at
+                                ? "Erased lead"
+                                : fullName(lead.first_name, lead.last_name);
+                              return (
+                                <span className="truncate" title={name}>
+                                  {name}
+                                </span>
+                              );
+                            })()}
+                          </Link>
+                          {lead.archived_at ? (
+                            <span className="inline-flex shrink-0 items-center whitespace-nowrap rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600">
+                              {lead.erased_at ? "Erased" : "Archived"}
+                            </span>
+                          ) : null}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-slate-700">{lead.email}</td>
                       <td className="px-4 py-3 text-slate-700">

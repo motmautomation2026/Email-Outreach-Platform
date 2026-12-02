@@ -325,6 +325,39 @@ describe("LeadsPageClient", () => {
       await waitFor(() => expect(push).toHaveBeenCalledWith("/app/leads/lists/new-list"));
     });
 
+    it("keeps the Archived badge on the name's line for long, short and missing names", async () => {
+      mockWorkspace("MEMBER");
+      listLeadLists.mockResolvedValue({ items: [], next_cursor: null });
+      const longName = "Bartholomew-Maximilian ".repeat(6).trim();
+      listLeads.mockResolvedValue({
+        items: [
+          { ...lead("l1", "a@x.test", true), first_name: longName },
+          { ...lead("l2", "b@x.test", true), first_name: "Bo" },
+          { ...lead("l3", "c@x.test", true), first_name: null },
+        ],
+        next_cursor: null,
+      });
+      renderWithClient(<LeadsPageClient />);
+
+      await screen.findByTitle(longName);
+      const cells = screen.getAllByTestId("lead-name-cell");
+      expect(cells).toHaveLength(3);
+      for (const [cell, name] of [
+        [cells[0], longName],
+        [cells[1], "Bo"],
+        [cells[2], "Unnamed lead"],
+      ] as const) {
+        expect(cell).toHaveClass("flex");
+        expect(cell).not.toHaveClass("flex-wrap");
+        const nameEl = within(cell).getByTitle(name);
+        expect(nameEl).toHaveClass("truncate");
+        expect(nameEl).toHaveTextContent(name);
+        const badge = within(cell).getByText("Archived");
+        expect(badge.parentElement).toBe(cell);
+        expect(badge).toHaveClass("shrink-0", "whitespace-nowrap");
+      }
+    });
+
     it("restores selected archived leads and labels erased ones", async () => {
       mockWorkspace("MANAGER");
       listLeadLists.mockResolvedValue({ items: [], next_cursor: null });
