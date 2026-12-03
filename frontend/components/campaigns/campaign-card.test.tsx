@@ -11,11 +11,15 @@ vi.mock("next/navigation", () => ({
 const { getCampaignAnalytics } = vi.hoisted(() => ({ getCampaignAnalytics: vi.fn() }));
 vi.mock("@/lib/analytics-api", () => ({ getCampaignAnalytics }));
 
-const { archiveCampaign, duplicateCampaign } = vi.hoisted(() => ({
+const { archiveCampaign, duplicateCampaign, unarchiveCampaign } = vi.hoisted(() => ({
   archiveCampaign: vi.fn(),
   duplicateCampaign: vi.fn(),
+  unarchiveCampaign: vi.fn(),
 }));
-vi.mock("@/lib/campaigns-api", () => ({ archiveCampaign, duplicateCampaign }));
+vi.mock("@/lib/campaigns-api", () => ({ archiveCampaign, duplicateCampaign, unarchiveCampaign }));
+
+const { toast } = vi.hoisted(() => ({ toast: vi.fn() }));
+vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ toast }) }));
 
 const { purgeCampaign } = vi.hoisted(() => ({ purgeCampaign: vi.fn() }));
 vi.mock("@/lib/erasure-api", () => ({ purgeCampaign }));
@@ -253,6 +257,56 @@ describe("CampaignCard", () => {
     await user.click(await screen.findByRole("button", { name: "Cancel" }));
 
     expect(archiveCampaign).not.toHaveBeenCalled();
+  });
+
+  it("offers Restore only on archived campaigns to roles that may archive them, never once data was removed", async () => {
+    const user = userEvent.setup();
+    getCampaignAnalytics.mockResolvedValue(analytics);
+    const offered = async (
+      item: Partial<CampaignListItem>,
+      mayDraft: boolean,
+      mayExecute: boolean,
+    ) => {
+      const view = renderCard(campaign(item), mayDraft, { mayExecute });
+      await user.click(screen.getByRole("button", { name: /actions for q1 outbound/i }));
+      const found = screen.queryByRole("menuitem", { name: "Restore" }) !== null;
+      view.unmount();
+      return found;
+    };
+    const archivedDraft = { status: "ARCHIVED" as const, is_activated: false };
+    const archivedActivated = { status: "ARCHIVED" as const, is_activated: true };
+
+    expect(await offered(archivedDraft, false, false)).toBe(false); // viewer
+    expect(await offered(archivedDraft, true, false)).toBe(true); // member, draft
+    expect(await offered(archivedActivated, true, false)).toBe(false); // member, activated
+    expect(await offered(archivedActivated, true, true)).toBe(true); // manager
+    expect(await offered({ ...archivedActivated, erased_at: "2026-11-01T00:00:00Z" }, true, true)).toBe(
+      false,
+    );
+    expect(await offered({ status: "PAUSED", is_activated: true }, true, true)).toBe(false);
+  });
+
+  it.each([
+    [false, "This campaign will come back as a Draft."],
+    [true, "This campaign will come back Paused. Nothing is sent until you click Resume."],
+  ])("restores after confirmation (activated: %s) and says how it comes back", async (activated, wording) => {
+    const user = userEvent.setup();
+    getCampaignAnalytics.mockResolvedValue(analytics);
+    unarchiveCampaign.mockResolvedValue({});
+    renderCard(campaign({ status: "ARCHIVED", is_activated: activated, version: 9 }), true, {
+      mayExecute: true,
+    });
+
+    await user.click(screen.getByRole("button", { name: /actions for q1 outbound/i }));
+    await user.click(screen.getByRole("menuitem", { name: "Restore" }));
+
+    expect(await screen.findByRole("dialog", { name: /restore "q1 outbound"\?/i })).toBeInTheDocument();
+    expect(screen.getByText(wording)).toBeInTheDocument();
+    expect(unarchiveCampaign).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Restore campaign" }));
+    expect(unarchiveCampaign).toHaveBeenCalledWith("ws-1", "camp-1", { expected_version: 9 });
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith("Campaign restored"));
   });
 
   it("duplicates and opens the copy", async () => {

@@ -50,7 +50,9 @@ class CampaignActivationService:
     """Owns every transition that moves a campaign off DRAFT: activate,
     pause, resume. No other service is permitted to write campaigns.status
     except archiving (CampaignService.archive_campaign), which the database
-    guard and the repository both refuse for RUNNING campaigns."""
+    guard and the repository both refuse for RUNNING campaigns, and restoring
+    (CampaignService.unarchive_campaign), which only ever lands on DRAFT or
+    PAUSED (ADR-0023)."""
 
     def __init__(self, session: Session) -> None:
         self.session = session

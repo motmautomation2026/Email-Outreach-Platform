@@ -46,7 +46,7 @@ Rules that apply to all three:
 
 1. **Redaction in place** for sent history; rows, statuses, counters and provider evidence are kept. Physical deletion of sent history was not adopted.
 2. **Suppressions are never deleted**; the address of an actively suppressed person is retained as the opt-out record (amended from "hashed", see above).
-3. **Campaigns are duplicated, not restored.** Templates, leads and lead lists can be unarchived.
+3. **Campaigns are duplicated, not restored.** Templates, leads and lead lists can be unarchived. *Superseded for ARCHIVED campaigns by [ADR-0023](0023-restore-archived-campaigns.md) (2026-12-02): they can be restored, to DRAFT or PAUSED.*
 4. **No grace period**; irreversible actions are protected by archive-first rules, a server-checked typed confirmation and the ADMIN/OWNER requirement.
 5. **No automatic expiry or retention job**; every erasure is user-initiated.
 

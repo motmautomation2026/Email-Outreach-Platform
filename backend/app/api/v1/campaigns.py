@@ -157,6 +157,20 @@ def archive_campaign(
     )
 
 
+@router.post("/campaigns/{campaign_id}/unarchive", response_model=CampaignDetailOut)
+def unarchive_campaign(
+    campaign_id: UUID,
+    payload: CampaignArchiveIn,
+    context: WorkspaceContext = Depends(require_permission("campaigns.draft")),
+    db: Session = Depends(get_db),
+) -> CampaignDetailOut:
+    """ADR-0023: back to DRAFT if never activated, else PAUSED (same body and
+    permission split as archive)."""
+    return CampaignService(db).unarchive_campaign(
+        context, campaign_id, payload.expected_version
+    )
+
+
 @router.post("/campaigns/bulk-archive", response_model=BulkActionOut)
 def bulk_archive_campaigns(
     payload: BulkActionIn,

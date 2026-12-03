@@ -4,7 +4,16 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, BarChart3, Copy, Eye, Send, Sparkles, Trash2 } from "lucide-react";
+import {
+  Archive,
+  ArchiveRestore,
+  BarChart3,
+  Copy,
+  Eye,
+  Send,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 
 import { CampaignTypeBadge } from "@/components/campaigns/campaign-type-badge";
 import { Button } from "@/components/ui/button";
@@ -15,7 +24,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { CampaignStatusBadge } from "@/components/ui/status-badge";
 import { useToast } from "@/components/ui/toast";
 import { getCampaignAnalytics } from "@/lib/analytics-api";
-import { archiveCampaign, duplicateCampaign } from "@/lib/campaigns-api";
+import { archiveCampaign, duplicateCampaign, unarchiveCampaign } from "@/lib/campaigns-api";
 import { purgeCampaign } from "@/lib/erasure-api";
 import { errorMessage } from "@/lib/errors";
 import { formatDateTime, formatNumber, formatRelativeTime } from "@/lib/format";
@@ -138,6 +147,23 @@ export function canArchiveCampaign(
   return mayExecute;
 }
 
+// ADR-0023: the same roles that may archive it may restore it; a campaign whose
+// data was removed can't come back.
+export function canRestoreCampaign(
+  campaign: Pick<CampaignListItem, "status" | "is_activated" | "erased_at">,
+  mayDraft: boolean,
+  mayExecute: boolean,
+): boolean {
+  if (campaign.status !== "ARCHIVED" || campaign.erased_at) return false;
+  return campaign.is_activated ? mayExecute : mayDraft;
+}
+
+export function restoreDescription(isActivated: boolean | undefined): string {
+  return isActivated
+    ? "This campaign will come back Paused. Nothing is sent until you click Resume."
+    : "This campaign will come back as a Draft.";
+}
+
 export function CampaignCard({
   campaign,
   workspaceId,
@@ -161,6 +187,7 @@ export function CampaignCard({
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [confirmArchive, setConfirmArchive] = useState(false);
+  const [confirmRestore, setConfirmRestore] = useState(false);
   const [confirmRemoval, setConfirmRemoval] = useState(false);
   const [removalError, setRemovalError] = useState<string | null>(null);
   const overviewHref = `/app/campaigns/${campaign.id}/overview`;
@@ -189,6 +216,20 @@ export function CampaignCard({
     },
     onError: (err) => {
       setConfirmArchive(false);
+      toast(errorMessage(err), "error");
+    },
+  });
+
+  const restoreMutation = useMutation({
+    mutationFn: () =>
+      unarchiveCampaign(workspaceId, campaign.id, { expected_version: campaign.version }),
+    onSuccess: () => {
+      invalidateList();
+      setConfirmRestore(false);
+      toast("Campaign restored");
+    },
+    onError: (err) => {
+      setConfirmRestore(false);
       toast(errorMessage(err), "error");
     },
   });
@@ -230,6 +271,15 @@ export function CampaignCard({
             icon: <Archive />,
             tone: "danger" as const,
             onSelect: () => setConfirmArchive(true),
+          },
+        ]
+      : []),
+    ...(canRestoreCampaign(campaign, mayDraft, mayExecute)
+      ? [
+          {
+            label: "Restore",
+            icon: <ArchiveRestore />,
+            onSelect: () => setConfirmRestore(true),
           },
         ]
       : []),
@@ -346,13 +396,23 @@ export function CampaignCard({
         description={
           campaign.status === "DRAFT"
             ? "It will no longer be editable."
-            : "It will stop for good and can't be resumed or edited. Its history and results are kept, and you can duplicate it to run it again."
+            : "It stops and can't be resumed or edited while archived. Its history and results are kept; you can restore it later (it comes back paused) or duplicate it."
         }
         confirmLabel="Archive campaign"
         tone="danger"
         loading={archiveMutation.isPending}
         onConfirm={() => archiveMutation.mutate()}
         onCancel={() => setConfirmArchive(false)}
+      />
+
+      <ConfirmDialog
+        open={confirmRestore}
+        title={`Restore "${campaign.name}"?`}
+        description={restoreDescription(campaign.is_activated)}
+        confirmLabel="Restore campaign"
+        loading={restoreMutation.isPending}
+        onConfirm={() => restoreMutation.mutate()}
+        onCancel={() => setConfirmRestore(false)}
       />
 
       <TypeToConfirmDialog

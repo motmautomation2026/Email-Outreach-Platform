@@ -130,6 +130,21 @@ export async function archiveCampaign(
   ).data;
 }
 
+// ADR-0023: comes back as DRAFT if never activated, otherwise PAUSED.
+export async function unarchiveCampaign(
+  workspaceId: string,
+  campaignId: string,
+  payload: { expected_version: number },
+) {
+  const path = workspacePath(workspaceId, `/campaigns/${campaignId}/unarchive`);
+  return (
+    await apiRequest<CampaignDetail>(path, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    })
+  ).data;
+}
+
 export async function bulkArchiveCampaigns(workspaceId: string, items: BulkItem[]) {
   const path = workspacePath(workspaceId, "/campaigns/bulk-archive");
   return (

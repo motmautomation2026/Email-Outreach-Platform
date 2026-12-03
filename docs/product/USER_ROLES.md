@@ -9,8 +9,8 @@ JWT role claims, resource IDs and frontend visibility are not authorization.
 |---|---|---|---|---|---|
 | Read ordinary product data and safe team directory | Yes | Yes | Yes | Yes | Yes |
 | Manage leads/lists, import leads, publish/archive templates | No | Yes | Yes | Yes | Yes |
-| Create/edit/duplicate/archive draft campaigns | No | Yes | Yes | Yes | Yes |
-| Execute/pause/resume/archive activated campaigns, controlled tests | No | No | Yes | Yes | Yes |
+| Create/edit/duplicate/archive/restore draft campaigns | No | Yes | Yes | Yes | Yes |
+| Execute/pause/resume/archive/restore activated campaigns, controlled tests | No | No | Yes | Yes | Yes |
 | Connect/reconnect/disconnect mailboxes, ordinary sender metadata | No | No | Yes | Yes | Yes |
 | Archive inbox conversations | No | No | Yes | Yes | Yes |
 | Add/import MANUAL suppression | No | Yes | Yes | Yes | Yes |
@@ -38,7 +38,7 @@ this policy does not grant generic membership or workspace INSERT/DELETE.
 Campaign execution still requires the campaign state machine. Members can edit
 only DRAFT campaigns. After activation audience/content are immutable, schedule
 and limit changes require PAUSED, and RUNNING must pause before archive.
-Completed/archived outreach is duplicated into a new draft, never reopened.
+Completed outreach is duplicated into a new draft, never reopened. An archived campaign can be restored by whoever may archive it ([ADR-0023](../adr/0023-restore-archived-campaigns.md)).
 Published content and sending history are retained by archiving. Permanent
 deletion and privacy erasure follow [ADR-0015](../adr/0015-archive-purge-and-erasure.md):
 they require `workspace.manage` (ADMIN/OWNER), reuse that existing capability

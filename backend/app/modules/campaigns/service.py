@@ -232,6 +232,22 @@ class CampaignService:
             raise AppError("not_found", "Campaign not found", status_code=404)
         return self._to_detail_out(row)
 
+    def unarchive_campaign(
+        self, context: WorkspaceContext, campaign_id: UUID, expected_version: int
+    ) -> CampaignDetailOut:
+        row = self.repo.unarchive_campaign(
+            workspace_id=context.workspace_id,
+            campaign_id=campaign_id,
+            expected_version=expected_version,
+            actor_id=context.user_id,
+            may_restore_activated=has_permission(
+                context.role_code, "campaigns.execute"
+            ),
+        )
+        if row is None:
+            raise AppError("not_found", "Campaign not found", status_code=404)
+        return self._to_detail_out(row)
+
     def duplicate_campaign(
         self, context: WorkspaceContext, campaign_id: UUID, payload: CampaignDuplicateIn
     ) -> CampaignDetailOut:

@@ -442,6 +442,97 @@ class CampaignRepository:
         )
         return row
 
+    def unarchive_campaign(
+        self,
+        *,
+        workspace_id: UUID,
+        campaign_id: UUID,
+        expected_version: int,
+        actor_id: UUID,
+        may_restore_activated: bool = False,
+    ) -> RowMapping | None:
+        """ADR-0023: ARCHIVED -> DRAFT (never activated) or PAUSED (activated),
+        never an active state. Archive cancelled nothing, so only this row
+        changes; Resume revalidates and fences the rest (ADR-0020)."""
+        if not may_restore_activated:
+            # Same reason as archive: RLS would hide the row from FOR UPDATE.
+            peek = self.get_campaign(workspace_id=workspace_id, campaign_id=campaign_id)
+            if peek is not None and peek["activation_id"] is not None:
+                raise AppError(
+                    "forbidden",
+                    "You do not have permission to restore an activated campaign",
+                    status_code=403,
+                )
+        existing = self.get_campaign(
+            workspace_id=workspace_id, campaign_id=campaign_id, for_update=True
+        )
+        if existing is None:
+            return None
+        if existing.get("erased_at") is not None:
+            raise AppError(
+                "campaign_not_restorable",
+                "This campaign's data was removed, so it can't be restored. "
+                "Duplicate it to run it again.",
+                status_code=409,
+            )
+        target = "DRAFT" if existing["activation_id"] is None else "PAUSED"
+        if existing["status"] != "ARCHIVED":
+            # Idempotent: a repeat finds the campaign already restored.
+            if existing["status"] == target:
+                return existing
+            raise AppError(
+                "state_conflict",
+                "Only an archived campaign can be restored",
+                status_code=409,
+            )
+        if existing["version"] != expected_version:
+            raise AppError(
+                "conflict",
+                "Campaign was modified by another user. Please refresh and try again.",
+                status_code=409,
+            )
+        paused_at_sql = (
+            ", paused_at = COALESCE(paused_at, pg_catalog.transaction_timestamp())"
+            if target == "PAUSED" and campaigns_have_pause_columns(self.session)
+            else ""
+        )
+        row = (
+            self.session.execute(
+                text(
+                    f"""
+                    UPDATE campaigns
+                    SET status = :target, archived_at = NULL{paused_at_sql}
+                    WHERE workspace_id = :workspace_id AND id = :campaign_id
+                      AND version = :expected_version AND status = 'ARCHIVED'
+                    RETURNING *
+                    """  # noqa: S608 -- paused_at_sql is a fixed constant above
+                ),
+                {
+                    "workspace_id": str(workspace_id),
+                    "campaign_id": str(campaign_id),
+                    "expected_version": expected_version,
+                    "target": target,
+                },
+            )
+            .mappings()
+            .first()
+        )
+        if row is None:
+            raise AppError(
+                "conflict",
+                "Campaign was concurrently updated. Please refresh and try again.",
+                status_code=409,
+            )
+        self._record_audit_event(
+            workspace_id=workspace_id,
+            actor_id=actor_id,
+            action="campaign.unarchived",
+            target_id=campaign_id,
+            before_state={"status": "ARCHIVED"},
+            after_state={"status": target},
+        )
+        return row
+
     def set_draft_sequence_id(
         self, *, workspace_id: UUID, campaign_id: UUID, sequence_id: UUID
     ) -> None:

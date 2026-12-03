@@ -2,11 +2,13 @@
 
 ## Approved migration review decisions
 
-No reopening COMPLETED/ARCHIVED; no activated audience/content mutation; RUNNING requires pause before archive. Exact role grants now live in USER_ROLES.md. Command transactions remain backend-owned.
+No reopening COMPLETED (ARCHIVED: see ADR-0023 below); no activated audience/content mutation; RUNNING requires pause before archive. Exact role grants now live in USER_ROLES.md. Command transactions remain backend-owned.
 
 These decisions supersede corresponding proposals/Open Decisions below. Other release-policy decisions remain open.
 
 **Amended by [ADR-0020](../adr/0020-pause-resume-paused-edits-and-late-enrollment.md):** pause and resume are idempotent (a repeat of an already-achieved state returns it unchanged), resume revalidates and fences unsent work with a `schedule_generation` bump, and PAUSED campaigns accept the edits listed in the ADR. COMPLETED/ARCHIVED campaigns still cannot resume.
+
+**Amended by [ADR-0023](../adr/0023-restore-archived-campaigns.md):** an ARCHIVED campaign can be restored (`unarchive`): never activated → DRAFT, activated → PAUSED (never RUNNING/SCHEDULED; nothing sends until Resume). Erased campaigns are not restorable.
 
 
 ## Purpose and authority
@@ -25,7 +27,7 @@ This documentation phase specifies technical transitions; product choices flagge
 | PAUSED | Explicit suspension preserving progress and original start lower bound. | Read, permitted settings edits, resume after revalidation, archive, duplicate. | No new send authorization. Existing attempts finish/reconcile. |
 | ERROR | Campaign-level invariant/planning failure requiring correction; failure reason and prior state retained. | Read, diagnose, authorized repair of allowed configuration, pause, recover, archive, duplicate. | No automatic blind restart. Transient mailbox/Redis outages alone do not imply ERROR. |
 | COMPLETED | Planning READY; all enrollments terminal and no in-flight/unknown work remains. | Read, duplicate, archive; receive late outcome events. | No resume, new recipients, content edit or new sends. Terminal for execution. |
-| ARCHIVED | Removed from ordinary active views; previous state/history retained. | Historical reads, duplicate, late event processing. | No restore-to-active or new sends. Terminal; not synonymous with deletion. An ARCHIVED campaign that was activated keeps its rows and counts and may have its recipients' personal data erased; one that never activated may be purged ([ADR-0015](../adr/0015-archive-purge-and-erasure.md)). Neither is a lifecycle transition. |
+| ARCHIVED | Removed from ordinary active views; previous state/history retained. | Historical reads, duplicate, late event processing, restore ([ADR-0023](../adr/0023-restore-archived-campaigns.md)). | No new sends. Restore returns a never-activated campaign to DRAFT and an activated one to PAUSED, never to an active state; an erased campaign cannot be restored. Not synonymous with deletion. An ARCHIVED campaign that was activated keeps its rows and counts and may have its recipients' personal data erased; one that never activated may be purged ([ADR-0015](../adr/0015-archive-purge-and-erasure.md)). Neither is a lifecycle transition. |
 
 ## Complete transition matrix
 
@@ -39,7 +41,7 @@ Rows are current state, columns requested next state. `—` means forbidden. `=`
 | PAUSED | — | Resume future (U) | Resume now (U) | = | — | — | Archive (U) |
 | ERROR | — | Recover future (U) | Recover now (U) | Pause (U) | = | — | Archive (U) |
 | COMPLETED | — | — | — | — | — | = | Archive (U) |
-| ARCHIVED | — | — | — | — | — | — | = |
+| ARCHIVED | Restore, never activated (U) | — | — | Restore, activated (U) | — | — | = |
 
 U = permission-checked user/domain command; S = system transition; F = classified campaign-level failure. Platform intervention uses a separate durable sending restriction, not an arbitrary campaign-state write. System actor identity and reason are required in audit data.
 
@@ -54,6 +56,8 @@ U = permission-checked user/domain command; S = system transition; F = classifie
 **Resume/recover:** revalidate current configuration, mailbox availability, safety restrictions and schedule; choose SCHEDULED if original future start has not arrived, otherwise RUNNING. Keep enrollment/message identities and retry budgets. Recovery records the corrected cause and actor; it cannot clear suppression, unknown attempts or duplicate planning. Invalid recovery leaves the previous state with actionable reason.
 
 **Complete:** serialized campaign/enrollment check from engine. No future waits, safe retries, blocked ACTIVE enrollments, pending planning or unresolved attempts may remain. PAUSED/ERROR must resume/recover before completion is evaluated. Completion means no remaining execution, not all deliveries/replies are final.
+
+**Restore** ([ADR-0023](../adr/0023-restore-archived-campaigns.md)): ARCHIVED and `erased_at` unset (else 409 `campaign_not_restorable`); same permission as archive; target DRAFT when `activation_id` is NULL, otherwise PAUSED. Repeating it on a campaign already in its target is a no-op. Archive cancelled nothing, so restore undoes only the campaign row; Resume's revalidation, generation bump and reconcile handle the rest.
 
 **Archive:** permitted inactive state; write archive event and invalidate not-yet-authorized work. Bulk cancellation runs in batches but campaign gate prevents sends immediately. In-flight/unknown work retains reconciliation; archival never declares it unsent. RUNNING must first pause explicitly. Archive while a scheduled planner is running fences its future chunks.
 
@@ -71,7 +75,7 @@ Record from/to state, version, actor kind/ID, command ID, campaign/workspace ID,
 
 ## Open Decisions
 
-Recommended product policy is: no reopening COMPLETED/ARCHIVED, no activated audience/content mutation, and pause-before-archive for RUNNING. The source flows explicitly leave these choices unresolved; owner approval is required before implementing those commands. Missing RBAC matrix must be restored before granting any U action. Permanent deletion and erasure are decided in [ADR-0015](../adr/0015-archive-purge-and-erasure.md): purge for never-activated campaigns, in-place redaction for activated ones, neither represented as a lifecycle transition. No automatic retention expiry is approved.
+Recommended product policy is: no reopening COMPLETED (ARCHIVED restore is decided in [ADR-0023](../adr/0023-restore-archived-campaigns.md)), no activated audience/content mutation, and pause-before-archive for RUNNING. The source flows explicitly leave these choices unresolved; owner approval is required before implementing those commands. Missing RBAC matrix must be restored before granting any U action. Permanent deletion and erasure are decided in [ADR-0015](../adr/0015-archive-purge-and-erasure.md): purge for never-activated campaigns, in-place redaction for activated ones, neither represented as a lifecycle transition. No automatic retention expiry is approved.
 
 ## Testing requirements and definition of done
 
