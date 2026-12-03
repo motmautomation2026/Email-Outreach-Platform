@@ -34,7 +34,7 @@ class MailboxRepository:
             SELECT id, provider, original_address, sender_display_name, signature_html,
                    connection_state, health_state, policy_state, policy_reason,
                    circuit_state, sync_state, blocked_until, pending_safety_count,
-                   current_connection_generation, config_version, version,
+                   current_connection_generation, connected_generation, config_version, version,
                    created_at, updated_at
             FROM public.mailboxes
             WHERE workspace_id = :workspace_id

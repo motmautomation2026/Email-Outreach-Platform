@@ -108,4 +108,53 @@ describe("MailboxesPageClient", () => {
     expect(await screen.findByText("degraded@example.com")).toBeInTheDocument();
     expect(screen.getByText("Needs Reconnect")).toBeInTheDocument();
   });
+
+  it("says replies can't be read for a revoked mailbox and for one missing the read permission", async () => {
+    mockWorkspace("MANAGER");
+    const base = {
+      provider: "GMAIL",
+      sender_display_name: null,
+      policy_state: "ENABLED",
+      policy_reason: null,
+      circuit_state: "CLOSED",
+      created_at: "2026-01-01T12:00:00Z",
+      updated_at: "2026-01-01T12:00:00Z",
+    };
+    listMailboxes.mockResolvedValue([
+      {
+        ...base,
+        id: "mb-revoked",
+        email_address: "revoked@example.com",
+        connection_state: "RECONNECT_REQUIRED",
+        health_state: "DEGRADED",
+        sync_state: "UNAVAILABLE",
+        reply_sync_status: "UNSUPPORTED",
+      },
+      {
+        ...base,
+        id: "mb-parked",
+        email_address: "parked@example.com",
+        connection_state: "CONNECTED",
+        health_state: "HEALTHY",
+        sync_state: "UNAVAILABLE",
+        reply_sync_status: "RECONNECT_REQUIRED",
+      },
+      {
+        ...base,
+        id: "mb-ok",
+        email_address: "ok@example.com",
+        connection_state: "CONNECTED",
+        health_state: "HEALTHY",
+        sync_state: "CURRENT",
+        reply_sync_status: "ENABLED",
+      },
+    ]);
+
+    renderWithClient(<MailboxesPageClient />);
+
+    expect(await screen.findByText("Replies can't be read. Reconnect this mailbox.")).toBeInTheDocument();
+    expect(screen.getByText("Needs Reconnect")).toBeInTheDocument();
+    expect(screen.getByText("Missing permission to read email. Reconnect to grant it.")).toBeInTheDocument();
+    expect(screen.getAllByText(/reconnect/i)).toHaveLength(3); // two hints + one badge, none for ok@
+  });
 });

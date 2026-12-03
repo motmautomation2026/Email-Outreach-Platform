@@ -13,6 +13,7 @@ from app.core.config import Settings
 from app.core.crypto import decrypt_credentials, encrypt_credentials
 from app.core.errors import AppError
 from app.core.metrics import (
+    record_auth_failure,
     record_campaign_stopped_by_reply,
     record_future_message_cancelled_by_reply,
     record_inbound_message_deduplicated,
@@ -35,6 +36,7 @@ from app.modules.mailboxes.reply_capability import (
     ReplySyncStatus,
     reply_sync_status,
 )
+from app.modules.notifications.service import NotificationService
 from app.modules.replies.matcher import ReplyMatcher
 from app.modules.replies.normalizer import normalize_inbound_message
 from app.modules.replies.repository import ReplyRepository
@@ -87,6 +89,7 @@ class ReplySyncService:
     ) -> None:
         self.session = session
         self.repository = ReplyRepository(session)
+        self._credential_generation = 0
         self.providers: dict[str, EmailProvider] = providers or {
             "GMAIL": GmailProvider(),
             "MICROSOFT": MicrosoftGraphProvider(),
@@ -252,7 +255,9 @@ class ReplySyncService:
                 error="Sync lease held by another worker",
             )
 
-        # Execute sync under lease
+        # Execute sync under lease. The generation whose credential is in use;
+        # a token refresh during the run moves it forward.
+        self._credential_generation = connection_generation
         try:
             result = self._execute_sync(
                 workspace_id=workspace_id,
@@ -271,6 +276,22 @@ class ReplySyncService:
             return result
         except Exception as e:
             self.session.rollback()
+            if isinstance(e, AppError) and e.code == "auth_failure":
+                try:
+                    parked = self._require_reconnect(
+                        workspace_id=workspace_id,
+                        mailbox_id=mailbox_id,
+                        mailbox_address=(mailbox.get("original_address") or "").strip(),
+                        provider_name=provider_name,
+                        log_ctx=log_ctx,
+                    )
+                except Exception:
+                    # Never lose the lease release below over the bookkeeping.
+                    self.session.rollback()
+                    logger.exception("reply_sync_reconnect_marking_failed", extra=log_ctx)
+                    parked = None
+                if parked is not None:
+                    return parked
             failures = int(sync_state.get("failure_count") or 0) + 1
             delay = _retry_delay_seconds(
                 failures, Settings.current().reply_sync_max_backoff_seconds
@@ -307,6 +328,63 @@ class ReplySyncService:
                 status="ERROR",
                 error=_safe_error_summary(e),
             )
+
+    def _require_reconnect(
+        self,
+        *,
+        workspace_id: UUID,
+        mailbox_id: UUID,
+        mailbox_address: str,
+        provider_name: str,
+        log_ctx: dict[str, Any],
+    ) -> MailboxSyncResult | None:
+        """I-80: the provider rejected the stored credentials (revoked or
+        expired refresh token, 401, IMAP login refused). Retrying cannot help,
+        so the mailbox goes to RECONNECT_REQUIRED like the send path does, sync
+        is parked until a reconnect re-arms it, and the mailbox's managers get
+        one notification. Returns None when the connection changed meanwhile
+        (reconnected or rotated), so the caller falls back to a normal retry."""
+        generation = self._credential_generation
+        if not self.repository.mark_mailbox_reconnect_required(
+            workspace_id=workspace_id, mailbox_id=mailbox_id, generation=generation
+        ):
+            return None
+        self.repository.mark_sync_unavailable(
+            workspace_id=workspace_id, mailbox_id=mailbox_id
+        )
+        event_id = self.repository.record_reconnect_required_event(
+            workspace_id=workspace_id,
+            mailbox_id=mailbox_id,
+            generation=generation,
+            provider=provider_name,
+        )
+        if event_id is not None:
+            notifications = NotificationService(self.session)
+            label = mailbox_address or "A mailbox"
+            for user_id in self.repository.list_mailbox_manager_user_ids(
+                workspace_id=workspace_id
+            ):
+                notifications.create_notification(
+                    workspace_id=workspace_id,
+                    recipient_user_id=user_id,
+                    notification_type="mailbox.reconnect_required",
+                    source_event_id=UUID(str(event_id)),
+                    summary=f"Mailbox {label} needs reconnecting. Replies can't be read.",
+                    resource_link=f"/app/mailboxes/{mailbox_id}",
+                )
+        self.session.commit()
+        record_auth_failure(provider_name)
+        record_reply_sync_run(provider_name, "reconnect_required")
+        logger.warning(
+            "reply_sync_reconnect_required",
+            extra={**log_ctx, "generation": generation, "notified": event_id is not None},
+        )
+        return MailboxSyncResult(
+            mailbox_id=mailbox_id,
+            workspace_id=workspace_id,
+            status="RECONNECT_REQUIRED",
+            error="Mailbox authorization was rejected; reconnect required",
+        )
 
     def _reply_sync_eligibility(
         self,
@@ -493,7 +571,11 @@ class ReplySyncService:
                 # must not become an inbox conversation. Anything with a candidate
                 # is kept even if unmatched, so the reconciliation sweep can still
                 # attach it once identifiers arrive.
-                if not candidates:
+                if not candidates and not self.repository.references_controlled_test(
+                    workspace_id=workspace_id,
+                    mailbox_id=mailbox_id,
+                    rfc_message_ids=rfc_ids,
+                ):
                     not_replies += 1
                     continue
 
@@ -805,6 +887,7 @@ class ReplySyncService:
                 self.session.commit()
                 credential["access_token"] = refresh_res.access_token
                 credential_generation = new_gen
+                self._credential_generation = new_gen
 
         return credential, credential_generation
 

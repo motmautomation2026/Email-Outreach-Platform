@@ -20,6 +20,7 @@ from app.modules.inbox.schemas import (
     MessageDirection,
     MessageThreadItem,
 )
+from app.modules.mailboxes.providers.message_builder import sql_normalized_message_id
 from app.modules.templates.sanitizer import sanitize_html_preview
 
 logger = logging.getLogger(__name__)
@@ -99,17 +100,46 @@ _CONVERSATION_CAMPAIGN = (
 )
 
 
-# The inbox is for replies to our outreach, not a mirror of the mailbox. A
-# conversation qualifies once one of its inbound messages was matched to an
-# outbound message or carries an outreach link (including ambiguous
-# candidates). Unrelated mail stored before sync started filtering stays in the
-# database but is not listed.
-_IS_REPLY_CONVERSATION = (
-    "EXISTS (SELECT 1 FROM public.inbound_messages rim "
-    "WHERE rim.workspace_id = c.workspace_id AND rim.conversation_id = c.id "
-    "AND (rim.association_status = 'MATCHED' OR EXISTS ("
-    "SELECT 1 FROM public.inbound_outreach_links rl "
-    "WHERE rl.workspace_id = rim.workspace_id AND rl.inbound_message_id = rim.id)))"
+def _quotes_our_message(inbound: str, *, sqlite: bool, purpose: str | None = None) -> str:
+    """SQL: the inbound row `inbound` names, in In-Reply-To or References, an
+    email this mailbox sent (optionally only of one purpose). The same
+    Message-ID evidence reply matching uses, compared case- and bracket-free."""
+    norm = sql_normalized_message_id("om.rfc_message_id", sqlite=sqlite)
+    find = "INSTR" if sqlite else "STRPOS"
+    purpose_sql = f" AND om.purpose = '{purpose}'" if purpose else ""
+    return (
+        f"(({inbound}.in_reply_to IS NOT NULL OR {inbound}.references_header IS NOT NULL) "
+        "AND EXISTS (SELECT 1 FROM public.messages om "
+        f"WHERE om.workspace_id = {inbound}.workspace_id AND om.mailbox_id = {inbound}.mailbox_id "
+        f"AND om.rfc_message_id IS NOT NULL AND {norm} <> ''{purpose_sql} "
+        f"AND ({find}(LOWER(COALESCE({inbound}.in_reply_to, '')), {norm}) > 0 "
+        f"OR {find}(LOWER(COALESCE({inbound}.references_header, '')), {norm}) > 0)))"
+    )
+
+
+def _is_reply_conversation(*, sqlite: bool) -> str:
+    """The inbox is for replies to our outreach, not a mirror of the mailbox.
+    A conversation qualifies once one of its inbound messages was matched to an
+    outbound message, carries an outreach link (including ambiguous
+    candidates), or quotes an email we sent (an UNRESOLVED reply from another
+    address, or to a Send-test email; listed as "not linked to a lead").
+    Unrelated mail stored before sync started filtering quotes none of our
+    emails, so it stays in the database but is not listed."""
+    return (
+        "EXISTS (SELECT 1 FROM public.inbound_messages rim "
+        "WHERE rim.workspace_id = c.workspace_id AND rim.conversation_id = c.id "
+        "AND (rim.association_status = 'MATCHED' OR EXISTS ("
+        "SELECT 1 FROM public.inbound_outreach_links rl "
+        "WHERE rl.workspace_id = rim.workspace_id AND rl.inbound_message_id = rim.id) "
+        f"OR (rim.association_status = 'UNRESOLVED' AND {_quotes_our_message('rim', sqlite=sqlite)})))"
+    )
+
+
+# Conversations with no reply matched to a lead's enrollment.
+_IS_UNLINKED_CONVERSATION = (
+    "NOT EXISTS (SELECT 1 FROM public.inbound_messages lm "
+    "WHERE lm.workspace_id = c.workspace_id AND lm.conversation_id = c.id "
+    "AND lm.association_status = 'MATCHED')"
 )
 
 
@@ -135,7 +165,7 @@ class InboxRepository:
             WHERE c.workspace_id = :ws
               AND c.archived_at IS NULL
               AND (c.read_at IS NULL OR c.read_at < c.latest_activity_at)
-              AND {_IS_REPLY_CONVERSATION}
+              AND {_is_reply_conversation(sqlite=self._is_sqlite())}
             """
         )
         val = self.session.execute(query, {"ws": str(workspace_id)}).scalar()
@@ -158,7 +188,7 @@ class InboxRepository:
 
         decoded_cursor = decode_inbox_cursor(cursor)
 
-        where_clauses = ["c.workspace_id = :ws", _IS_REPLY_CONVERSATION]
+        where_clauses = ["c.workspace_id = :ws", _is_reply_conversation(sqlite=self._is_sqlite())]
         params: dict[str, Any] = {"ws": str(workspace_id)}
 
         # Filter mode
@@ -171,6 +201,8 @@ class InboxRepository:
             where_clauses.append("(c.read_at IS NULL OR c.read_at < c.latest_activity_at)")
         elif filter_mode == ConversationFilter.READ:
             where_clauses.append("(c.read_at IS NOT NULL AND c.read_at >= c.latest_activity_at)")
+        elif filter_mode == ConversationFilter.UNLINKED:
+            where_clauses.append(_IS_UNLINKED_CONVERSATION)
         elif filter_mode == ConversationFilter.REPLIED:
             where_clauses.append(
                 """
@@ -301,6 +333,7 @@ class InboxRepository:
                     participant_name=snippet_info["participant_name"],
                     reply_status=snippet_info["reply_status"],
                     message_count=snippet_info["message_count"],
+                    **self._link_tags(workspace_id, cid),
                 )
             )
 
@@ -317,6 +350,33 @@ class InboxRepository:
             has_more=has_more,
             unread_count=unread_count,
         )
+
+    def _link_tags(self, workspace_id: UUID, conversation_id: UUID) -> dict[str, bool]:
+        """is_linked: some reply was matched to a lead's enrollment.
+        is_test_reply: a reply quotes (or is linked to) a Send-test email."""
+        sqlite = self._is_sqlite()
+        row = self.session.execute(
+            text(
+                f"""
+                SELECT
+                  EXISTS (SELECT 1 FROM public.inbound_messages lm
+                          WHERE lm.workspace_id = :ws AND lm.conversation_id = :cid
+                            AND lm.association_status = 'MATCHED') AS is_linked,
+                  EXISTS (SELECT 1 FROM public.inbound_messages tim
+                          WHERE tim.workspace_id = :ws AND tim.conversation_id = :cid
+                            AND ({_quotes_our_message("tim", sqlite=sqlite, purpose="CONTROLLED_TEST")}
+                                 OR EXISTS (SELECT 1 FROM public.inbound_outreach_links tl
+                                            JOIN public.messages tm
+                                              ON tm.workspace_id = tl.workspace_id
+                                             AND tm.id = tl.outbound_message_id
+                                            WHERE tl.workspace_id = tim.workspace_id
+                                              AND tl.inbound_message_id = tim.id
+                                              AND tm.purpose = 'CONTROLLED_TEST'))) AS is_test_reply
+                """
+            ),
+            {"ws": str(workspace_id), "cid": str(conversation_id)},
+        ).mappings().one()
+        return {"is_linked": bool(row["is_linked"]), "is_test_reply": bool(row["is_test_reply"])}
 
     def _get_conversation_preview(self, workspace_id: UUID, conversation_id: UUID) -> dict[str, Any]:
         """Fetch latest message snippet, participant, and reply state for list item."""
@@ -659,6 +719,7 @@ class InboxRepository:
             participant_name=participant_name,
             lead_id=UUID(str(lead_row[0])) if lead_row and lead_row[0] else None,
             messages=messages,
+            **self._link_tags(workspace_id, UUID(str(row["id"]))),
         )
 
     # conversations.updated_at/version are maintained by the

@@ -23,7 +23,7 @@ from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 from typing import Any, Protocol, cast
 
 from app.core.config import Settings
-from app.core.errors import AppError
+from app.core.errors import PROVIDER_AUTH_REJECTED_STATUS, AppError
 from app.modules.mailboxes.providers.base import (
     ProviderInboundMessage,
     SyncPageResult,
@@ -151,7 +151,16 @@ class ImapLibSession:
                 status_code=422,
             )
         self._conn = conn
-        conn.login(str(credential["username"]), str(credential["password"]))
+        try:
+            conn.login(str(credential["username"]), str(credential["password"]))
+        except imaplib.IMAP4.error as exc:
+            # The server answered NO to LOGIN: the stored credentials are wrong
+            # or revoked, which only a reconnect can fix (I-80).
+            raise AppError(
+                "auth_failure",
+                "IMAP login failed. Check the IMAP username and password.",
+                status_code=PROVIDER_AUTH_REJECTED_STATUS,
+            ) from exc
 
     def select_inbox(self) -> int:
         status, _ = self._conn.select("INBOX", readonly=True)

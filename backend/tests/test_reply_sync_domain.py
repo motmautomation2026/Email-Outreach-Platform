@@ -1100,6 +1100,7 @@ class TestReplySyncService:
         }
         # Sender never emailed, no quoted Message-ID of ours, unknown thread.
         service.repository.load_outbound_candidates.return_value = []
+        service.repository.references_controlled_test.return_value = False
 
         newsletter = ProviderInboundMessage(
             provider_message_id="gmail_in_news",

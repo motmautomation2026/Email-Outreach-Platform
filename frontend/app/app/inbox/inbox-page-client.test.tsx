@@ -250,4 +250,57 @@ describe("InboxPageClient", () => {
     await userEvent.click(archiveBtn);
     expect(archiveConversation).toHaveBeenCalledWith("ws-1", "conv-1");
   });
+
+  it("tags replies not linked to a lead, and test-send replies", async () => {
+    mockWorkspace("MEMBER");
+    const row = {
+      mailbox_id: "mb-1",
+      mailbox_address: "sales@company.com",
+      mailbox_provider: "GMAIL",
+      campaign_id: null,
+      campaign_name: null,
+      snippet: "",
+      latest_activity_at: "2026-09-24T10:00:00Z",
+      is_read: false,
+      read_at: null,
+      archived_at: null,
+      participant_name: null,
+      reply_status: "UNRESOLVED",
+      message_count: 1,
+    };
+    listConversations.mockResolvedValue({
+      items: [
+        { ...row, id: "c-colleague", subject: "Re: intro", participant_email: "bob@acme.com", is_linked: false, is_test_reply: false },
+        { ...row, id: "c-test", subject: "Re: Test Email", participant_email: "me@me.com", is_linked: false, is_test_reply: true },
+        { ...row, id: "c-lead", subject: "Re: pricing", participant_email: "lead@acme.com", reply_status: "MATCHED", is_linked: true },
+      ],
+      next_cursor: null,
+      unread_count: 3,
+    });
+    getInboxSyncStatus.mockResolvedValue({ mailboxes: [] });
+
+    renderWithClient(<InboxPageClient />);
+
+    expect(await screen.findByText("bob@acme.com")).toBeInTheDocument();
+    expect(screen.getAllByText("Not linked to a lead")).toHaveLength(2);
+    expect(screen.getAllByText("Test")).toHaveLength(1);
+  });
+
+  it("filters to replies not linked to a lead", async () => {
+    const user = userEvent.setup();
+    mockWorkspace("MEMBER");
+    listConversations.mockResolvedValue({ items: [], next_cursor: null, unread_count: 0 });
+    getInboxSyncStatus.mockResolvedValue({ mailboxes: [] });
+
+    const view = renderWithClient(<InboxPageClient />);
+    await user.click(await screen.findByRole("button", { name: "Not linked" }));
+    expect(push).toHaveBeenCalledWith("/app/inbox?filter=UNLINKED");
+    view.unmount();
+
+    searchParamsMock = new URLSearchParams("filter=UNLINKED");
+    renderWithClient(<InboxPageClient />);
+    await vi.waitFor(() =>
+      expect(listConversations).toHaveBeenLastCalledWith("ws-1", expect.objectContaining({ filter: "UNLINKED" })),
+    );
+  });
 });

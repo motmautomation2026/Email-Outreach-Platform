@@ -163,6 +163,7 @@ def test_setup():
             sequence_id TEXT,
             step_id TEXT,
             conversation_id TEXT,
+            purpose TEXT NOT NULL DEFAULT 'CAMPAIGN',
             rfc_message_id TEXT,
             content_subject TEXT,
             content_body_html TEXT,

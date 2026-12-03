@@ -17,6 +17,7 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import { ProviderBadge } from "@/components/mailboxes/provider-badge";
 import { ApiError } from "@/lib/api-client";
 import { listMailboxes } from "@/lib/mailboxes-api";
+import { replyReadingProblem } from "@/lib/mailbox-status";
 import { useWorkspace } from "@/lib/workspace-context";
 import type { MailboxListItem } from "@/types/domain";
 import { LoadingBlock } from "@/components/ui/skeleton";
@@ -181,6 +182,11 @@ export function MailboxesPageClient() {
                     </td>
                     <td className="px-4 py-3.5">
                       <MailboxStatusBadge mailbox={mailbox} />
+                      {replyReadingProblem(mailbox) ? (
+                        <p className="mt-1 max-w-[16rem] text-xs text-amber-700">
+                          {replyReadingProblem(mailbox)}
+                        </p>
+                      ) : null}
                     </td>
                     <td className="px-4 py-3.5">
                       {mailbox.policy_state === "ENABLED" ? (

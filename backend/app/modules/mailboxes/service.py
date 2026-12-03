@@ -4,6 +4,7 @@ import base64
 import hashlib
 import re
 import secrets
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID, uuid4
@@ -67,9 +68,25 @@ class MailboxService:
                 sync_state=r["sync_state"],
                 created_at=r["created_at"],
                 updated_at=r["updated_at"],
+                reply_sync_status=self._reply_sync_status(workspace_id, r).value,
             )
             for r in rows
         ]
+
+    def _reply_sync_status(
+        self, workspace_id: UUID, r: Mapping[str, Any], conn: Mapping[str, Any] | None = None
+    ) -> ReplySyncStatus:
+        """Whether the mailbox's live connection may read replies. A missing
+        read permission shows as RECONNECT_REQUIRED (reply sync is parked)."""
+        if conn is None and r["connected_generation"]:
+            conn = self.repo.get_mailbox_connection(
+                workspace_id, UUID(str(r["id"])), r["connected_generation"]
+            )
+        if not conn:
+            return ReplySyncStatus.UNSUPPORTED
+        return reply_sync_status(
+            r["provider"], conn.get("granted_scopes"), conn.get("protected_config") or {}
+        )
 
     def get_mailbox(self, workspace_id: UUID, mailbox_id: UUID) -> MailboxDetail:
         r = self.repo.get_mailbox(workspace_id, mailbox_id)
@@ -84,9 +101,7 @@ class MailboxService:
             )
             if conn:
                 cfg = conn.get("protected_config") or {}
-                reply_status = reply_sync_status(
-                    r["provider"], conn.get("granted_scopes"), cfg
-                )
+                reply_status = self._reply_sync_status(workspace_id, r, conn)
                 if r["provider"] == "SMTP" and cfg:
                     smtp_config = SmtpConfigView(
                         host=cfg["host"],

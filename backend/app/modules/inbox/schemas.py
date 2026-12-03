@@ -12,6 +12,8 @@ class ConversationFilter(str, Enum):
     UNREAD = "UNREAD"
     READ = "READ"
     REPLIED = "REPLIED"
+    # Replies not matched to a lead (another sender, or a Send-test email).
+    UNLINKED = "UNLINKED"
     ARCHIVED = "ARCHIVED"
 
 
@@ -46,6 +48,10 @@ class ConversationListItem(BaseModel):
     participant_name: str | None = None
     reply_status: str = "NONE"
     message_count: int = 1
+    # False: no reply here was matched to a lead ("Not linked to a lead").
+    is_linked: bool = True
+    # A reply quotes one of this mailbox's Send-test emails.
+    is_test_reply: bool = False
 
 
 class ConversationPage(BaseModel):
@@ -98,6 +104,8 @@ class ConversationDetail(BaseModel):
     participant_name: str | None = None
     lead_id: UUID | None = None
     lead_company: str | None = None
+    is_linked: bool = True
+    is_test_reply: bool = False
     messages: list[MessageThreadItem] = Field(default_factory=list)
 
 

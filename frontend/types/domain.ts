@@ -353,6 +353,8 @@ export type MailboxListItem = {
   sync_state: string;
   created_at: string;
   updated_at: string;
+  /** RECONNECT_REQUIRED here: connected without permission to read email. */
+  reply_sync_status?: ReplySyncStatus;
 };
 
 export type SmtpSecurityMode = "STARTTLS" | "IMPLICIT_TLS";
@@ -948,7 +950,7 @@ export type GenerationProgress = {
   };
 };
 
-export type InboxFilter = "ALL" | "UNREAD" | "READ" | "REPLIED" | "ARCHIVED";
+export type InboxFilter = "ALL" | "UNREAD" | "READ" | "REPLIED" | "UNLINKED" | "ARCHIVED";
 
 export type ConversationListItem = {
   id: string;
@@ -967,6 +969,10 @@ export type ConversationListItem = {
   participant_name: string | null;
   reply_status: string;
   message_count: number;
+  /** False when no reply here was matched to a lead ("Not linked to a lead"). */
+  is_linked?: boolean;
+  /** A reply quotes one of this mailbox's Send-test emails. */
+  is_test_reply?: boolean;
 };
 
 export type ConversationPage = {
@@ -1014,6 +1020,8 @@ export type ConversationDetail = {
   participant_name: string | null;
   lead_id: string | null;
   lead_company: string | null;
+  is_linked?: boolean;
+  is_test_reply?: boolean;
   messages: MessageThreadItem[];
 };
 

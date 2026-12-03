@@ -603,7 +603,8 @@ export function MailboxDetailClient({ mailboxId: propId }: { mailboxId?: string 
       ) : null}
 
       {/* Reply detection status: replies stop sequences, so it must be visible when it is not working */}
-      {mailbox.reply_sync_status && mailbox.reply_sync_status !== "UNSUPPORTED" ? (
+      {mailbox.connection_state === "RECONNECT_REQUIRED" ||
+      (mailbox.reply_sync_status && mailbox.reply_sync_status !== "UNSUPPORTED") ? (
         <div
           className="rounded-xl border border-slate-200 bg-white p-5 shadow-card"
           data-testid="reply-sync-status"
@@ -611,16 +612,21 @@ export function MailboxDetailClient({ mailboxId: propId }: { mailboxId?: string 
           <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
             Reply detection
           </h3>
-          {mailbox.reply_sync_status === "ENABLED" ? (
+          {mailbox.connection_state === "RECONNECT_REQUIRED" ? (
+            <Alert variant="warning" className="mt-2">
+              This mailbox needs reconnecting: its sign-in was revoked or has expired. Replies
+              can&apos;t be read and follow-ups won&apos;t stop on a reply until you reconnect it.
+            </Alert>
+          ) : mailbox.reply_sync_status === "ENABLED" ? (
             <p className="mt-2 text-sm text-slate-700">
               Replies to emails sent from this mailbox are detected, and a lead&apos;s follow-ups
               stop when they reply.
             </p>
           ) : mailbox.reply_sync_status === "RECONNECT_REQUIRED" ? (
             <Alert variant="warning" className="mt-2">
-              This mailbox was connected before Outly could read replies. Disconnect and reconnect
-              it to grant read access; until then replies will not be detected and follow-ups will
-              not stop on a reply.
+              Reply reading is paused: this mailbox is missing permission to read email. Disconnect
+              and reconnect it to grant read access; until then replies will not be detected and
+              follow-ups will not stop on a reply.
             </Alert>
           ) : (
             <Alert variant="warning" className="mt-2">

@@ -44,8 +44,34 @@ const FILTERS: { id: InboxFilter; label: string }[] = [
   { id: "ALL", label: "All" },
   { id: "UNREAD", label: "Unread" },
   { id: "REPLIED", label: "Replied" },
+  { id: "UNLINKED", label: "Not linked" },
   { id: "ARCHIVED", label: "Archived" },
 ];
+
+// Replies not matched to a lead's enrollment (another sender at the company,
+// or a reply to a Send-test email). Shown, but they never stop a sequence.
+function ReplyLinkTags({ isLinked, isTestReply }: { isLinked?: boolean; isTestReply?: boolean }) {
+  return (
+    <>
+      {isLinked === false && (
+        <span className="inline-flex items-center rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-700">
+          Not linked to a lead
+        </span>
+      )}
+      {isTestReply && (
+        <span className="inline-flex items-center rounded bg-violet-50 px-1.5 py-0.5 text-[11px] font-medium text-violet-700">
+          Test
+        </span>
+      )}
+    </>
+  );
+}
+
+function syncLabel(mb: { connection_status: string; sync_status: string }): string {
+  if (mb.connection_status === "RECONNECT_REQUIRED") return "needs reconnecting, replies can't be read";
+  if (mb.sync_status === "UNAVAILABLE") return "replies can't be read, reconnect to grant access";
+  return mb.sync_status;
+}
 
 function useDebouncedValue(value: string, delayMs: number) {
   const [debounced, setDebounced] = useState(value);
@@ -302,12 +328,14 @@ export function InboxPageClient() {
               {syncStatusQuery.data.mailboxes.map((mb) => (
                 <span
                   key={mb.mailbox_id}
-                  title={`${mb.email_address} (${mb.provider}): ${mb.sync_status}`}
+                  title={`${mb.email_address} (${mb.provider}): ${syncLabel(mb)}`}
                   className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1"
                 >
                   <span
                     className={`h-2 w-2 rounded-full ${
-                      mb.sync_status === "HEALTHY" || mb.sync_status === "CURRENT"
+                      mb.connection_status === "RECONNECT_REQUIRED"
+                        ? "bg-amber-500"
+                        : mb.sync_status === "HEALTHY" || mb.sync_status === "CURRENT"
                         ? "bg-emerald-500"
                         : mb.sync_status === "NOT_SUPPORTED"
                         ? "bg-slate-400"
@@ -501,6 +529,8 @@ export function InboxPageClient() {
                           </span>
                         )}
 
+                        <ReplyLinkTags isLinked={item.is_linked} isTestReply={item.is_test_reply} />
+
                         {item.reply_status === "MATCHED" && (
                           <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700 font-medium">
                             <CornerDownLeft className="h-3 w-3" />
@@ -598,6 +628,10 @@ export function InboxPageClient() {
                           </span>
                         </>
                       )}
+                      <ReplyLinkTags
+                        isLinked={currentDetail.is_linked}
+                        isTestReply={currentDetail.is_test_reply}
+                      />
                     </div>
                   </div>
                 </div>

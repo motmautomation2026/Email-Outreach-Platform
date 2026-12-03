@@ -22,6 +22,9 @@ class MailboxListItem(BaseModel):
     sync_state: str
     created_at: datetime
     updated_at: datetime
+    # ENABLED | RECONNECT_REQUIRED (no permission to read email) |
+    # IMAP_NOT_CONFIGURED | UNSUPPORTED
+    reply_sync_status: str = "UNSUPPORTED"
 
 
 class SmtpSecurityMode(StrEnum):
@@ -55,8 +58,6 @@ class MailboxDetail(MailboxListItem):
     config_version: int = 1
     version: int = 1
     smtp_config: SmtpConfigView | None = None
-    # ENABLED | RECONNECT_REQUIRED | IMAP_NOT_CONFIGURED | UNSUPPORTED
-    reply_sync_status: str = "UNSUPPORTED"
 
 
 class MailboxUpdate(BaseModel):

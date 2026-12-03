@@ -164,6 +164,7 @@ def db_session() -> Session:
             sequence_id TEXT,
             step_id TEXT,
             conversation_id TEXT,
+            purpose TEXT NOT NULL DEFAULT 'CAMPAIGN',
             rfc_message_id TEXT,
             content_subject TEXT,
             content_body_html TEXT,
@@ -730,3 +731,76 @@ class TestInboxDomain:
         smtp_status = next(m for m in status_res.mailboxes if m.provider == "SMTP")
         assert smtp_status.email_address == "smtp@company.com"
         assert smtp_status.sync_status == "NOT_SUPPORTED"
+
+
+class TestUnlinkedReplies:
+    """UNRESOLVED replies that quote an email we sent are listed, tagged and
+    filterable; mail quoting nothing of ours stays hidden."""
+
+    def _seed(self, db_session: Session):
+        ws_id = uuid.uuid4()
+        mb_id = _seed_mailbox(db_session, ws_id)
+        now = datetime.now(UTC)
+
+        def outbound(rfc: str, purpose: str) -> None:
+            db_session.execute(
+                text(
+                    "INSERT INTO public.messages (id, workspace_id, mailbox_id, purpose, rfc_message_id, content_subject, created_at) "
+                    "VALUES (:id, :ws, :mbid, :p, :rfc, 'Hello', :t)"
+                ),
+                {"id": str(uuid.uuid4()), "ws": str(ws_id), "mbid": str(mb_id), "p": purpose, "rfc": rfc, "t": now},
+            )
+
+        def conversation(in_reply_to: str | None, references: str | None, status: str = "UNRESOLVED") -> uuid.UUID:
+            cid = uuid.uuid4()
+            db_session.execute(
+                text(
+                    "INSERT INTO public.conversations (id, workspace_id, mailbox_id, latest_activity_at, read_at) "
+                    "VALUES (:id, :ws, :mbid, :act, NULL)"
+                ),
+                {"id": str(cid), "ws": str(ws_id), "mbid": str(mb_id), "act": now},
+            )
+            inbound = _seed_reply(db_session, ws_id, mb_id, cid, now, status)
+            db_session.execute(
+                text("UPDATE public.inbound_messages SET in_reply_to = :irt, references_header = :refs WHERE id = :id"),
+                {"irt": in_reply_to, "refs": references, "id": str(inbound)},
+            )
+            return cid
+
+        outbound("<camp-1@company.com>", "CAMPAIGN")
+        outbound("test-42@company.com", "CONTROLLED_TEST")  # stored without brackets
+        ids = {
+            "matched": conversation(None, None, "MATCHED"),
+            # A colleague of the lead answers our campaign email (case differs).
+            "colleague": conversation("<CAMP-1@company.com>", None),
+            # Someone replies to a Send-test email; found through References.
+            "test": conversation(None, "<other@x.example> <test-42@company.com>"),
+            # A reply in someone else's thread: quotes nothing we sent.
+            "foreign": conversation("<nope@elsewhere.example>", None),
+            "plain": conversation(None, None),
+        }
+        db_session.commit()
+        context = WorkspaceContext(workspace_id=ws_id, user_id=uuid.uuid4(), role_code="MEMBER")
+        return context, ids
+
+    def test_unresolved_replies_quoting_our_email_are_listed_with_tags(self, db_session: Session) -> None:
+        context, ids = self._seed(db_session)
+
+        page = InboxService(db_session).list_conversations(context)
+
+        items = {item.id: item for item in page.items}
+        assert set(items) == {ids["matched"], ids["colleague"], ids["test"]}
+        assert page.unread_count == 3
+        assert items[ids["matched"]].is_linked and not items[ids["matched"]].is_test_reply
+        assert not items[ids["colleague"]].is_linked and not items[ids["colleague"]].is_test_reply
+        assert not items[ids["test"]].is_linked and items[ids["test"]].is_test_reply
+
+        detail = InboxService(db_session).get_conversation(context, ids["test"])
+        assert detail.is_linked is False and detail.is_test_reply is True
+
+    def test_unlinked_filter_shows_only_replies_not_matched_to_a_lead(self, db_session: Session) -> None:
+        context, ids = self._seed(db_session)
+
+        page = InboxService(db_session).list_conversations(context, filter_mode=ConversationFilter.UNLINKED)
+
+        assert {item.id for item in page.items} == {ids["colleague"], ids["test"]}
