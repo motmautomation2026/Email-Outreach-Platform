@@ -38,6 +38,7 @@ from app.modules.mailboxes.providers.base import (
 )
 from app.modules.mailboxes.providers.message_builder import generate_message_id
 from app.modules.mailboxes.providers.registry import ProviderRegistry
+from app.modules.mailboxes.reconnect import mark_reconnect_required
 from app.modules.rate_limit.limiter import RedisRateLimiter
 from app.modules.rate_limit.policy_service import has_mailbox_volume_cap
 from app.modules.rate_limit.repository import RatePolicyRepository
@@ -572,7 +573,7 @@ class SendingService:
             )
 
         outcome = self._finalize_send_result(
-            ctx, attempt_id, send_result, rfc_message_id
+            ctx, attempt_id, send_result, rfc_message_id, credential_generation
         )
         # Commit with retry on transient DB error: if provider accepted but
         # DB finalization commit experiences a transient glitch, retry commit.
@@ -595,7 +596,7 @@ class SendingService:
                     )
                     raise
                 self._finalize_send_result(
-                    ctx, attempt_id, send_result, rfc_message_id
+                    ctx, attempt_id, send_result, rfc_message_id, credential_generation
                 )
         return outcome
 
@@ -713,15 +714,7 @@ class SendingService:
         ):
             refresh_token = creds.get("refresh_token")
             if not refresh_token:
-                self.repository.update_mailbox_connection_state(
-                    workspace_id=ctx.workspace_id,
-                    mailbox_id=ctx.mailbox_id,
-                    connection_state="RECONNECT_REQUIRED",
-                    health_state="DEGRADED",
-                    connected_generation=None,
-                    current_connection_generation=credential_generation,
-                )
-                record_auth_failure(ctx.mailbox_provider)
+                self._require_reconnect(ctx, credential_generation)
                 raise _CredentialFailure(
                     error_category="AUTH_FAILURE",
                     error_code="refresh_token_unavailable",
@@ -731,15 +724,7 @@ class SendingService:
             try:
                 refresh_res = provider.refresh_token(refresh_token)
             except AppError:
-                self.repository.update_mailbox_connection_state(
-                    workspace_id=ctx.workspace_id,
-                    mailbox_id=ctx.mailbox_id,
-                    connection_state="RECONNECT_REQUIRED",
-                    health_state="DEGRADED",
-                    connected_generation=None,
-                    current_connection_generation=credential_generation,
-                )
-                record_auth_failure(ctx.mailbox_provider)
+                self._require_reconnect(ctx, credential_generation)
                 raise _CredentialFailure(
                     error_category="AUTH_FAILURE",
                     error_code="refresh_failed",
@@ -837,6 +822,7 @@ class SendingService:
         attempt_id: UUID,
         send_result: ProviderSendResult,
         envelope_rfc_message_id: str | None = None,
+        credential_generation: int | None = None,
     ) -> SendOutcome:
         unthreaded = self._thread_context(ctx)[2] or (
             "provider_thread_not_found" if send_result.thread_dropped else None
@@ -924,15 +910,12 @@ class SendingService:
 
         # DEFINITIVELY_REJECTED
         if send_result.error_category == "AUTH_FAILURE":
-            self.repository.update_mailbox_connection_state(
-                workspace_id=ctx.workspace_id,
-                mailbox_id=ctx.mailbox_id,
-                connection_state="RECONNECT_REQUIRED",
-                health_state="DEGRADED",
-                connected_generation=None,
-                current_connection_generation=ctx.mailbox_current_connection_generation,
+            self._require_reconnect(
+                ctx,
+                ctx.mailbox_current_connection_generation
+                if credential_generation is None
+                else credential_generation,
             )
-            record_auth_failure(ctx.mailbox_provider)
             now = datetime.now(UTC)
             hold_time = now + timedelta(hours=1)
             applied = self.repository.finalize_attempt_result(
@@ -1137,6 +1120,21 @@ class SendingService:
             dispatch_generation=ctx.dispatch_generation,
             due_at=datetime.now(UTC) + delay,
         )
+
+    def _require_reconnect(self, ctx: LoadedSendContext, generation: int) -> None:
+        """The provider rejected this generation's credentials (I-81): park the
+        mailbox for reconnect and notify its managers once, shared with sync."""
+        mark_reconnect_required(
+            self.session,
+            role="app_worker_send",
+            workspace_id=ctx.workspace_id,
+            mailbox_id=ctx.mailbox_id,
+            generation=generation,
+            provider=ctx.mailbox_provider,
+            source="send",
+            mailbox_label=ctx.mailbox_original_address,
+        )
+        record_auth_failure(ctx.mailbox_provider)
 
     def _audit(
         self, ctx: LoadedSendContext, *, action: str, reason: str | None

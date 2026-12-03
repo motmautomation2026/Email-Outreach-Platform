@@ -20,6 +20,7 @@ from app.modules.replies.service import ReplySyncService
 
 WS = uuid.uuid4()
 MB = uuid.uuid4()
+MARK = "app.modules.replies.service.mark_reconnect_required"
 
 
 def _service(*, expires_in: timedelta = timedelta(hours=1)) -> tuple[ReplySyncService, MagicMock]:
@@ -64,23 +65,18 @@ def test_revoked_refresh_token_requires_reconnect_notifies_managers_once_and_sto
     service, provider = _service(expires_in=timedelta(minutes=1))  # forces a refresh
     provider.refresh_token.side_effect = _revoked()
     repo = service.repository
-    repo.mark_mailbox_reconnect_required.return_value = True
-    event_id = uuid.uuid4()
-    repo.record_reconnect_required_event.return_value = event_id
-    managers = [uuid.uuid4(), uuid.uuid4()]
-    repo.list_mailbox_manager_user_ids.return_value = managers
 
-    with patch("app.modules.replies.service.NotificationService") as notifications:
+    with patch(MARK, return_value=True) as mark:
         result = _sync(service)
 
     assert result.status == "RECONNECT_REQUIRED"
-    repo.mark_mailbox_reconnect_required.assert_called_once_with(workspace_id=WS, mailbox_id=MB, generation=7)
+    # Notification content and once-per-incident are covered against real
+    # Postgres in test_reply_sync_reconnect_real_db / test_send_reconnect_real_db.
+    mark.assert_called_once_with(
+        service.session, role="app_worker_sync", workspace_id=WS, mailbox_id=MB, generation=7,
+        provider="GMAIL", source="reply_sync", mailbox_label="rep@outreach.com",
+    )
     repo.mark_sync_unavailable.assert_called_once_with(workspace_id=WS, mailbox_id=MB)
-    calls = notifications.return_value.create_notification.call_args_list
-    assert [c.kwargs["recipient_user_id"] for c in calls] == managers
-    assert all(c.kwargs["source_event_id"] == event_id for c in calls)
-    assert calls[0].kwargs["summary"] == "Mailbox rep@outreach.com needs reconnecting. Replies can't be read."
-    assert calls[0].kwargs["resource_link"] == f"/app/mailboxes/{MB}"
     # Parked, not rescheduled with backoff: no retry loop.
     repo.release_sync_lease.assert_not_called()
     provider.sync_inbound_messages.assert_not_called()
@@ -91,27 +87,21 @@ def test_a_401_during_sync_uses_the_rotated_generation() -> None:
     refreshed = MagicMock(access_token="new", refresh_token=None, token_type="Bearer", expires_in=3600, granted_scopes=[])
     provider.refresh_token.return_value = refreshed
     provider.sync_inbound_messages.side_effect = _revoked()
-    repo = service.repository
-    repo.mark_mailbox_reconnect_required.return_value = True
-    repo.record_reconnect_required_event.return_value = None  # already notified for this generation
-
     with (
         patch("app.modules.replies.service.encrypt_credentials", return_value=(b"c", "v1", b"n")),
-        patch("app.modules.replies.service.NotificationService") as notifications,
+        patch(MARK, return_value=True) as mark,
     ):
         result = _sync(service)
 
     assert result.status == "RECONNECT_REQUIRED"
-    repo.mark_mailbox_reconnect_required.assert_called_once_with(workspace_id=WS, mailbox_id=MB, generation=8)
-    notifications.return_value.create_notification.assert_not_called()  # one notification per incident
+    assert mark.call_args.kwargs["generation"] == 8
 
 
 def test_connection_changed_meanwhile_falls_back_to_a_normal_retry() -> None:
     service, provider = _service()
     provider.sync_inbound_messages.side_effect = _revoked()
-    service.repository.mark_mailbox_reconnect_required.return_value = False  # reconnected concurrently
-
-    result = _sync(service)
+    with patch(MARK, return_value=False):  # reconnected concurrently
+        result = _sync(service)
 
     assert result.status == "ERROR"
     service.repository.mark_sync_unavailable.assert_not_called()
@@ -123,10 +113,11 @@ def test_a_403_is_not_treated_as_revoked_authorization() -> None:
     service, provider = _service()
     provider.sync_inbound_messages.side_effect = AppError("insufficient_scope", "denied", status_code=403)
 
-    result = _sync(service)
+    with patch(MARK) as mark:
+        result = _sync(service)
 
     assert result.status == "ERROR"
-    service.repository.mark_mailbox_reconnect_required.assert_not_called()
+    mark.assert_not_called()
 
 
 def test_reply_to_a_send_test_email_is_kept_unlinked_and_stops_nothing() -> None:

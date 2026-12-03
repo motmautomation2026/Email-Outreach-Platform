@@ -80,7 +80,7 @@ Late positive response for the current unresolved attempt can record SENT even a
 
 Retry only definitive retryable rejection or proven non-invocation. Persist next retry as the maximum of backoff+jitter lower bound, provider Retry-After/cooldown, sequence lower bound and next allowed window. Limit both attempts and elapsed retry horizon through versioned policy. Capacity deferral, queue expiry and campaign pause do not consume provider-attempt budget. Persist the chosen jittered time so duplicate tasks do not reroll it.
 
-Mailbox AUTH_FAILURE sets reconnect required and holds unsent work; an individual policy rejection may fail the message without suppressing the recipient. Recipient permanent bounce/complaint invokes the shared suppression service. A post-acceptance soft bounce is an event; the original accepted email is never automatically resent by this state machine.
+Mailbox AUTH_FAILURE sets reconnect required and holds unsent work (RETRY_SCHEDULED, `hold_reason` `mailbox_reauth_required`, +1h; the mailbox write is the shared `mailboxes/reconnect.py` used by reply sync too, which moves `current_connection_generation` forward and notifies managers once per broken generation, I-81); an individual policy rejection may fail the message without suppressing the recipient. Recipient permanent bounce/complaint invokes the shared suppression service. A post-acceptance soft bounce is an event; the original accepted email is never automatically resent by this state machine.
 
 ## Failure analysis
 

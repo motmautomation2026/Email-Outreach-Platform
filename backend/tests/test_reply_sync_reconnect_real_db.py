@@ -25,6 +25,7 @@ from app.core.errors import AppError
 from app.modules.inbox.repository import InboxRepository
 from app.modules.inbox.schemas import ConversationFilter
 from app.modules.mailboxes.providers.base import EmailProvider, ProviderCapability
+from app.modules.mailboxes.reconnect import mark_reconnect_required
 from app.modules.replies.service import ReplySyncService
 from tests.support.pause_support import api
 from tests.support.real_pg import throwaway_database
@@ -178,8 +179,9 @@ def test_auth_failure_does_not_overwrite_a_newer_connection(session_factory, su)
             [w.mailbox_id],
         )
         su.execute("SET session_replication_role = origin")
-        changed = service.repository.mark_mailbox_reconnect_required(
-            workspace_id=w.ws, mailbox_id=w.mailbox_id, generation=1
+        changed = mark_reconnect_required(
+            service.session, role="app_worker_sync", workspace_id=w.ws, mailbox_id=w.mailbox_id,
+            generation=1, provider="GMAIL", source="reply_sync", mailbox_label=None,
         )
         session.commit()
     finally:

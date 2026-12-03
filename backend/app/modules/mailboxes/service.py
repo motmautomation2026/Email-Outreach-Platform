@@ -17,6 +17,7 @@ from app.core.crypto import (
     encrypt_verifier,
 )
 from app.core.errors import PROVIDER_AUTH_REJECTED_STATUS, AppError
+from app.db.context import set_transaction_context
 from app.modules.mailboxes.providers.base import (
     EnvelopeAttachment,
     OutboundMessageEnvelope,
@@ -24,6 +25,7 @@ from app.modules.mailboxes.providers.base import (
 )
 from app.modules.mailboxes.providers.registry import ProviderRegistry
 from app.modules.mailboxes.providers.smtp import SmtpProvider
+from app.modules.mailboxes.reconnect import mark_reconnect_required
 from app.modules.mailboxes.reply_capability import (
     ReplySyncStatus,
     reply_sync_status,
@@ -1137,6 +1139,33 @@ class MailboxService:
     # Controlled Test Send
     # -------------------------------------------------------------------------
 
+    def _require_reconnect(
+        self,
+        workspace_id: UUID,
+        user_id: UUID,
+        mailbox: dict[str, Any],
+        generation: int,
+    ) -> None:
+        """The provider rejected this generation's credentials (I-81). The
+        request is about to fail and its transaction would roll back with it,
+        so drop the request's writes first and commit only the reconnect state
+        (shared with the send worker and reply sync)."""
+        session = self.repo.session
+        session.rollback()
+        # app_connection's RLS checks the requester's mailboxes.manage.
+        set_transaction_context(session, user_id=user_id, workspace_id=workspace_id)
+        mark_reconnect_required(
+            session,
+            role="app_connection",
+            workspace_id=workspace_id,
+            mailbox_id=mailbox["id"],
+            generation=generation,
+            provider=mailbox["provider"],
+            source="test_send",
+            mailbox_label=mailbox["original_address"],
+        )
+        session.commit()
+
     def send_controlled_test_email(
         self,
         workspace_id: UUID,
@@ -1276,14 +1305,7 @@ class MailboxService:
         ):
             refresh_token = creds.get("refresh_token")
             if not refresh_token:
-                self.repo.update_mailbox_connection_state(
-                    workspace_id,
-                    mailbox_id,
-                    "RECONNECT_REQUIRED",
-                    "DEGRADED",
-                    None,
-                    current_gen,
-                )
+                self._require_reconnect(workspace_id, user_id, mailbox, current_gen)
                 raise AppError(
                     "auth_failure",
                     "Mailbox credentials expired and no refresh token available. "
@@ -1337,14 +1359,7 @@ class MailboxService:
                 credential["access_token"] = refresh_res.access_token
             except AppError as exc:
                 if exc.code == "auth_failure":
-                    self.repo.update_mailbox_connection_state(
-                        workspace_id,
-                        mailbox_id,
-                        "RECONNECT_REQUIRED",
-                        "DEGRADED",
-                        None,
-                        current_gen,
-                    )
+                    self._require_reconnect(workspace_id, user_id, mailbox, current_gen)
                 raise
 
         # 7. Create Message and Attempt

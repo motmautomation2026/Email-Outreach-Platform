@@ -330,22 +330,29 @@ def test_mailbox_auth_failure_holds_unsent_work() -> None:
     )
 
     with patch.object(ProviderRegistry, "get", return_value=mock_provider):
-        with patch.object(
-            service,
-            "_load_and_refresh_credential",
-            return_value=({"access_token": "tok"}, 1),
+        with (
+            patch.object(
+                service,
+                "_load_and_refresh_credential",
+                return_value=({"access_token": "tok"}, 1),
+            ),
+            patch("app.modules.sending.service.mark_reconnect_required") as mark,
         ):
             outcome = service.execute(payload)
 
             assert outcome.outcome == "RETRY_SCHEDULED"
-            service.repository.update_mailbox_connection_state.assert_called_once_with(
-                workspace_id=ws,
-                mailbox_id=ctx.mailbox_id,
-                connection_state="RECONNECT_REQUIRED",
-                health_state="DEGRADED",
-                connected_generation=None,
-                current_connection_generation=1,
-            )
+            # Shared with reply sync; it moves the generation forward (I-81).
+            assert mark.call_args.kwargs | {"session": mark.call_args.args[0]} == {
+                "session": service.session,
+                "role": "app_worker_send",
+                "workspace_id": ws,
+                "mailbox_id": ctx.mailbox_id,
+                "generation": 1,
+                "provider": ctx.mailbox_provider,
+                "source": "send",
+                "mailbox_label": ctx.mailbox_original_address,
+            }
+            service.repository.update_mailbox_connection_state.assert_not_called()
             assert metrics.get_count("email_auth_failure_total", provider="GMAIL") == 1
             call_kwargs = service.repository.finalize_attempt_result.call_args.kwargs
             assert call_kwargs["hold_reason"] == "mailbox_reauth_required"

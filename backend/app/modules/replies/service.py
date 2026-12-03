@@ -32,11 +32,11 @@ from app.modules.mailboxes.providers.base import (
 from app.modules.mailboxes.providers.gmail import GmailProvider
 from app.modules.mailboxes.providers.microsoft import MicrosoftGraphProvider
 from app.modules.mailboxes.providers.smtp import SmtpProvider
+from app.modules.mailboxes.reconnect import mark_reconnect_required
 from app.modules.mailboxes.reply_capability import (
     ReplySyncStatus,
     reply_sync_status,
 )
-from app.modules.notifications.service import NotificationService
 from app.modules.replies.matcher import ReplyMatcher
 from app.modules.replies.normalizer import normalize_inbound_message
 from app.modules.replies.repository import ReplyRepository
@@ -345,39 +345,26 @@ class ReplySyncService:
         one notification. Returns None when the connection changed meanwhile
         (reconnected or rotated), so the caller falls back to a normal retry."""
         generation = self._credential_generation
-        if not self.repository.mark_mailbox_reconnect_required(
-            workspace_id=workspace_id, mailbox_id=mailbox_id, generation=generation
+        if not mark_reconnect_required(
+            self.session,
+            role="app_worker_sync",
+            workspace_id=workspace_id,
+            mailbox_id=mailbox_id,
+            generation=generation,
+            provider=provider_name,
+            source="reply_sync",
+            mailbox_label=mailbox_address,
         ):
             return None
         self.repository.mark_sync_unavailable(
             workspace_id=workspace_id, mailbox_id=mailbox_id
         )
-        event_id = self.repository.record_reconnect_required_event(
-            workspace_id=workspace_id,
-            mailbox_id=mailbox_id,
-            generation=generation,
-            provider=provider_name,
-        )
-        if event_id is not None:
-            notifications = NotificationService(self.session)
-            label = mailbox_address or "A mailbox"
-            for user_id in self.repository.list_mailbox_manager_user_ids(
-                workspace_id=workspace_id
-            ):
-                notifications.create_notification(
-                    workspace_id=workspace_id,
-                    recipient_user_id=user_id,
-                    notification_type="mailbox.reconnect_required",
-                    source_event_id=UUID(str(event_id)),
-                    summary=f"Mailbox {label} needs reconnecting. Replies can't be read.",
-                    resource_link=f"/app/mailboxes/{mailbox_id}",
-                )
         self.session.commit()
         record_auth_failure(provider_name)
         record_reply_sync_run(provider_name, "reconnect_required")
         logger.warning(
             "reply_sync_reconnect_required",
-            extra={**log_ctx, "generation": generation, "notified": event_id is not None},
+            extra={**log_ctx, "generation": generation},
         )
         return MailboxSyncResult(
             mailbox_id=mailbox_id,
