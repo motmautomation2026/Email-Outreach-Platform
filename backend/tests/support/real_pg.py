@@ -74,6 +74,36 @@ END;
 $drift$;
 """
 
+# Production guard owners (read-only catalog check, 2026-12-07): the two campaign
+# guards are owned by `postgres` (= MIGRATOR here); 0041 gave the two frozen-step
+# guards to app_integrity_guard; app_guard_message_snapshot was always the
+# migration user's. 0033/0034 assert the old owner in their postconditions, so the
+# drift is applied once 0051 is in, right before the migrations prepared after it.
+_GUARD_OWNER_SNAPSHOT_AFTER = 51
+_EMULATE_GUARD_OWNERS = f"""
+ALTER FUNCTION public.app_guard_campaign_snapshot() OWNER TO {MIGRATOR};
+ALTER FUNCTION public.app_guard_campaign_config() OWNER TO {MIGRATOR};
+"""
+PROD_GUARD_OWNERS = {
+    "app_guard_campaign_snapshot": MIGRATOR,
+    "app_guard_campaign_config": MIGRATOR,
+    "app_guard_frozen_sequence_steps": "app_integrity_guard",
+    "app_guard_frozen_step_attachments": "app_integrity_guard",
+    "app_guard_message_snapshot": MIGRATOR,
+}
+
+
+def _check_guard_owners(conn: Any) -> None:
+    rows = conn.execute(
+        "SELECT p.proname, pg_catalog.pg_get_userbyid(p.proowner)"
+        " FROM pg_catalog.pg_proc p"
+        " JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace"
+        " WHERE n.nspname = 'public' AND p.proname = ANY(%s)",
+        [list(PROD_GUARD_OWNERS)],
+    ).fetchall()
+    if dict(rows) != PROD_GUARD_OWNERS:
+        raise RuntimeError(f"guard owners differ from production: {dict(rows)}")
+
 
 def as_user(uri: str, user: str) -> str:
     """`uri` with a different user name (pgserver trusts local connections)."""
@@ -147,6 +177,12 @@ def throwaway_database(
                     raise RuntimeError(f"{path.name}: {exc}") from exc
                 if supabase_like and number < _FIRST_OWNERSHIP_REPAIR:
                     superuser.execute(_EMULATE_OWNER_DRIFT)
+                if supabase_like and number == _GUARD_OWNER_SNAPSHOT_AFTER:
+                    superuser.execute(_EMULATE_GUARD_OWNERS)
+                    _check_guard_owners(superuser)
+            owners_emulated = up_to is None or up_to >= _GUARD_OWNER_SNAPSHOT_AFTER
+            if supabase_like and owners_emulated:
+                _check_guard_owners(superuser)
             if supabase_like:
                 # Production's login role can SET ROLE to the runtime roles (every
                 # API request does SET LOCAL ROLE app_api); no migration grants

@@ -8,8 +8,9 @@
 --                   so only the campaign row changes; Resume does the rest (ADR-0020).
 --   Creates:        nothing.
 --   Modifies:       function app_guard_campaign_snapshot() (CREATE OR REPLACE; same
---                   signature, SECURITY DEFINER, owner app_integrity_guard, search_path and
---                   erased_at bypass as 0034). Two changes only:
+--                   signature, SECURITY DEFINER, search_path and erased_at bypass as 0034;
+--                   owner kept as found: postgres on production, app_integrity_guard on
+--                   a database built from the committed chain). Two changes only:
 --                     1. ARCHIVED -> DRAFT is allowed when activation_id IS NULL and
 --                        ARCHIVED -> PAUSED when activation_id IS NOT NULL; every other exit
 --                        from ARCHIVED is still refused.
@@ -28,9 +29,13 @@
 --   App impact:     POST /campaigns/{id}/unarchive needs this; apply BEFORE deploying it.
 --                   Without it a restore fails with a database error and changes nothing.
 --   Risk:           low; narrow guard rule, covered by backend/tests/test_campaign_unarchive_real_db.py.
---   Elevation:      the guard is owned by app_integrity_guard. The migration user takes that
---                   role's membership for this transaction only (GRANT ... WITH INHERIT TRUE,
---                   SET TRUE) and revokes it before the postcondition, as 0033/0034/0042/0046.
+--   Elevation:      the guard's current owner is recorded first and kept (CREATE OR REPLACE
+--                   never changes it). Only if the migration user cannot already act as that
+--                   owner (owner app_integrity_guard) does it take the role's membership for
+--                   this transaction (GRANT ... WITH INHERIT TRUE, SET TRUE, as 0048) and
+--                   revoke it before the postcondition. With owner postgres (production,
+--                   2026-12-07 catalog check) nothing is granted. The postcondition asserts
+--                   owner, SECURITY DEFINER and search_path are unchanged.
 --   Rollback:       CREATE OR REPLACE the function with its 0034 body; ALTER POLICY
 --                   campaigns_api_update USING its 0003 expression. Restored campaigns stay
 --                   in DRAFT/PAUSED (valid states) and can be archived again.
@@ -55,15 +60,27 @@ BEGIN
     ), '0052 (ADR-0023)') > 0 THEN
         RAISE EXCEPTION '0052 already applied: app_guard_campaign_snapshot already allows restore';
     END IF;
-    IF (SELECT pg_catalog.pg_get_userbyid(p.proowner) FROM pg_catalog.pg_proc p
-         WHERE p.oid = 'public.app_guard_campaign_snapshot()'::pg_catalog.regprocedure) <> 'app_integrity_guard' THEN
-        RAISE EXCEPTION '0052 requires app_guard_campaign_snapshot to be owned by app_integrity_guard (see 0041)';
-    END IF;
 END;
 $preflight$;
 
--- Temporary migration-only elevation, revoked again before the postcondition.
-GRANT app_integrity_guard TO CURRENT_USER WITH INHERIT TRUE, SET TRUE;
+-- Record the guard's owner, security mode and settings before replacing it.
+CREATE TEMPORARY TABLE m0052_before ON COMMIT DROP AS
+SELECT pg_catalog.pg_get_userbyid(p.proowner) AS owner, p.prosecdef, p.proconfig,
+       NOT pg_catalog.pg_has_role(CURRENT_USER, p.proowner, 'USAGE') AS borrow
+  FROM pg_catalog.pg_proc p
+ WHERE p.oid = 'public.app_guard_campaign_snapshot()'::pg_catalog.regprocedure;
+
+-- Temporary migration-only elevation, only when the migration user cannot already act
+-- as the owner; revoked again before the postcondition.
+DO $elevate$
+DECLARE b record;
+BEGIN
+    SELECT * INTO STRICT b FROM pg_temp.m0052_before;
+    IF b.borrow THEN
+        EXECUTE pg_catalog.format('GRANT %I TO CURRENT_USER WITH INHERIT TRUE, SET TRUE', b.owner);
+    END IF;
+END;
+$elevate$;
 
 CREATE OR REPLACE FUNCTION public.app_guard_campaign_snapshot() RETURNS trigger
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = ''
@@ -72,7 +89,7 @@ DECLARE selected_status text;
 BEGIN
     -- Bypass keyed on a column marker, not CURRENT_USER: this function is
     -- SECURITY DEFINER, so CURRENT_USER inside its body is always the
-    -- function's owner (app_integrity_guard), never the calling role --
+    -- function's owner, never the calling role --
     -- the CURRENT_USER-based idiom 0033 uses works only in its SECURITY
     -- INVOKER guards. Only app_erasure ever has UPDATE privilege on
     -- campaigns.erased_at (granted above), so NEW.erased_at being set is
@@ -119,7 +136,15 @@ BEGIN
 END;
 $function$;
 
-REVOKE app_integrity_guard FROM CURRENT_USER;
+DO $restore$
+DECLARE b record;
+BEGIN
+    SELECT * INTO STRICT b FROM pg_temp.m0052_before;
+    IF b.borrow THEN
+        EXECUTE pg_catalog.format('REVOKE %I FROM CURRENT_USER', b.owner);
+    END IF;
+END;
+$restore$;
 
 ALTER POLICY campaigns_api_update ON public.campaigns
 USING (workspace_id = (SELECT public.app_current_workspace_id()) AND ((public.app_has_permission('campaigns.draft') AND status IN ('DRAFT','ARCHIVED') AND activation_id IS NULL) OR public.app_has_permission('campaigns.execute')));
@@ -127,14 +152,23 @@ USING (workspace_id = (SELECT public.app_current_workspace_id()) AND ((public.ap
 DO $postcondition$
 BEGIN
     IF NOT EXISTS (
-        SELECT 1 FROM pg_catalog.pg_proc p
+        SELECT 1 FROM pg_catalog.pg_proc p, pg_temp.m0052_before b
          WHERE p.oid = 'public.app_guard_campaign_snapshot()'::pg_catalog.regprocedure
            AND p.prosecdef
-           AND pg_catalog.pg_get_userbyid(p.proowner) = 'app_integrity_guard'
+           AND p.prosecdef = b.prosecdef
+           AND pg_catalog.pg_get_userbyid(p.proowner) = b.owner
+           AND p.proconfig IS NOT DISTINCT FROM b.proconfig
+           AND p.proconfig = ARRAY['search_path=""']
            AND pg_catalog.strpos(p.prosrc, '0052 (ADR-0023)') > 0
            AND pg_catalog.strpos(p.prosrc, 'NEW.erased_at IS NOT NULL') > 0
     ) THEN
-        RAISE EXCEPTION '0052 postcondition failed: app_guard_campaign_snapshot is not the SECURITY DEFINER 0052 body owned by app_integrity_guard';
+        RAISE EXCEPTION '0052 postcondition failed: app_guard_campaign_snapshot is not the 0052 body with its previous owner, SECURITY DEFINER and search_path';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM pg_temp.m0052_before b
+         WHERE b.borrow AND pg_catalog.pg_has_role(CURRENT_USER, b.owner, 'USAGE')
+    ) THEN
+        RAISE EXCEPTION '0052 postcondition failed: the temporary owner-role membership was not revoked';
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_policy pol
