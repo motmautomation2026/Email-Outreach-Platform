@@ -436,6 +436,15 @@ SENDING_WORKER_ENABLED=false
 REPLY_SYNC_INITIAL_HORIZON_DAYS=30
 REPLY_SYNC_MAX_BACKOFF_SECONDS=3600
 
+# Automatic bounce hold: a mailbox whose 7-day bounce rate is above the limit
+# (a fraction: 0.05 = 5%), once it has sent at least the minimum, stops sending
+# until a manager releases it. ENABLED=false places no automatic bounce holds.
+# Existing holds are never released by changing these.
+SAFETY_AUTO_HOLD_ENABLED=true
+SAFETY_AUTO_HOLD_BOUNCE_RATE=0.05
+SAFETY_AUTO_HOLD_MIN_SENT=20
+# Owner decision 2026-12-07: production uses SAFETY_AUTO_HOLD_BOUNCE_RATE=0.30.
+
 # Open tracking (optional; off by default). All three must be set for the pixel to
 # be added. TRACKING_BASE_URL is the public address of THIS app (same origin as
 # the site, e.g. https://outly.b2botix.ai) - the pixel is served from
@@ -746,8 +755,11 @@ be automated. Do them with **your own addresses** and a low limit (the default 5
    lead's follow-ups must stop.
 8. Open the mailbox page: **Sending limits** shows the limit, and no hold is active.
 
-Automatic protection: if a mailbox's bounce rate over the last 7 days goes above 5% (with at least
-20 emails sent) it is **held**. It stops sending until a manager releases the hold on its page,
+Automatic protection: if a mailbox's bounce rate over the last 7 days goes above
+`SAFETY_AUTO_HOLD_BOUNCE_RATE` (default 0.05 = 5%) with at least `SAFETY_AUTO_HOLD_MIN_SENT` emails
+sent (default 20) it is **held** (`SAFETY_AUTO_HOLD_ENABLED=false` turns this off; would-be holds
+are then only logged at INFO). The owner set 30% (`0.30`) on 2026-12-07. The dashboard's
+warning/critical colours stay at 2%/5%. It stops sending until a manager releases the hold on its page,
 after looking at why the list bounced. Reply sync places the hold, every few minutes. Spam
 complaints are not measured (no provider feedback loop is wired), so a complaint rate is not acted
 on.

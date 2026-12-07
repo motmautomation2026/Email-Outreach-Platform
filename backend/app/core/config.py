@@ -163,6 +163,14 @@ class Settings(BaseSettings):
     # Upper bound of the exponential backoff applied after consecutive failures.
     reply_sync_max_backoff_seconds: int = Field(default=3600, ge=60, le=86_400)
 
+    # Automatic bounce hold (modules/safety/evaluator.py). A mailbox whose 7-day
+    # bounce rate is above SAFETY_AUTO_HOLD_BOUNCE_RATE (a fraction: 0.05 = 5%),
+    # once it has sent at least SAFETY_AUTO_HOLD_MIN_SENT, is held. Disabled: no
+    # automatic bounce holds are placed (one INFO log per mailbox that would be).
+    safety_auto_hold_enabled: bool = True
+    safety_auto_hold_bounce_rate: float = Field(default=0.05, ge=0.01, le=0.5)
+    safety_auto_hold_min_sent: int = Field(default=20, ge=1, le=10_000)
+
     # Platform transactional email (ADR-0022). Every value is optional so a deploy
     # without them keeps working: anything other than a complete "resend" setup
     # behaves as "not configured" (one startup warning, never a refusal to start).

@@ -8,9 +8,12 @@ from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pydantic import ValidationError
 
+from app.core.config import Settings
 from app.modules.replies.service import ReplySyncService
 from app.modules.safety.evaluator import (
+    MailboxSafetyEvaluator,
     auto_bounce_identity,
     hold_reason,
 )
@@ -84,8 +87,9 @@ class TestIdentities:
         )
 
     def test_the_reason_says_what_happened_and_fits_the_column(self) -> None:
-        reason = hold_reason(12, 100, 12.0)
+        reason = hold_reason(12, 100, 12.0, 5.0)
         assert "12.0%" in reason and "12 of 100" in reason
+        assert "above the 5% limit" in reason
         assert "releases it" in reason
         assert len(reason) <= 500
 
@@ -128,3 +132,93 @@ class TestSyncHook:
         service.session.rollback.assert_called_once()
         service.session.commit.assert_not_called()
         assert "mailbox_safety_evaluation_failed" in caplog.text
+
+
+class TestConfigurableAutoHold:
+    """SAFETY_AUTO_HOLD_*: the evaluator's hold decision (database calls mocked)."""
+
+    def _settings(self, **overrides: object) -> Settings:
+        return Settings(
+            _env_file=None,  # type: ignore[call-arg]
+            database_url="postgresql://x",
+            redis_url="redis://x",
+            **overrides,  # type: ignore[arg-type]
+        )
+
+    def _evaluate(
+        self, sent: int, bounced: int, **overrides: object
+    ) -> tuple[bool, MagicMock]:
+        evaluator = MailboxSafetyEvaluator(MagicMock(), self._settings(**overrides))
+        evaluator.replies = MagicMock()
+        evaluator.replies.insert_safety_hold.return_value = True
+        with (
+            patch.object(evaluator, "_counts", return_value=(sent, bounced)),
+            patch.object(evaluator, "_already_held", return_value=False),
+        ):
+            result = evaluator.evaluate(
+                workspace_id=uuid.uuid4(), mailbox_id=uuid.uuid4()
+            )
+        return result.held, evaluator.replies.insert_safety_hold
+
+    def test_defaults_are_unchanged(self) -> None:
+        settings = self._settings()
+        assert settings.safety_auto_hold_enabled is True
+        assert settings.safety_auto_hold_bounce_rate == 0.05
+        assert settings.safety_auto_hold_min_sent == 20
+        assert self._evaluate(100, 5)[0] is False  # exactly 5% is not above
+        held, insert = self._evaluate(100, 6)
+        assert held is True
+        assert "above the 5% limit" in insert.call_args.kwargs["reason"]
+
+    def test_a_30_percent_limit(self) -> None:
+        assert self._evaluate(100, 10, safety_auto_hold_bounce_rate=0.30)[0] is False
+        assert self._evaluate(100, 30, safety_auto_hold_bounce_rate=0.30)[0] is False
+        held, insert = self._evaluate(100, 31, safety_auto_hold_bounce_rate=0.30)
+        assert held is True
+        reason = insert.call_args.kwargs["reason"]
+        assert "31.0%" in reason and "above the 30% limit" in reason
+
+    def test_min_sent_is_respected(self) -> None:
+        assert self._evaluate(49, 49, safety_auto_hold_min_sent=50)[0] is False
+        assert self._evaluate(50, 50, safety_auto_hold_min_sent=50)[0] is True
+        assert self._evaluate(5, 5, safety_auto_hold_min_sent=5)[0] is True
+
+    def test_disabled_places_no_hold_but_logs_once(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.INFO, logger="app.modules.safety.evaluator"):
+            held, insert = self._evaluate(100, 40, safety_auto_hold_enabled=False)
+        assert held is False
+        insert.assert_not_called()
+        [record] = [
+            r
+            for r in caplog.records
+            if r.message == "mailbox_auto_hold_disabled_would_hold"
+        ]
+        assert record.levelno == logging.INFO
+        assert record.bounce_rate == 40.0  # type: ignore[attr-defined]
+        assert "@" not in str(record.__dict__)
+
+    def test_disabled_logs_nothing_below_the_limit(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.INFO, logger="app.modules.safety.evaluator"):
+            self._evaluate(100, 1, safety_auto_hold_enabled=False)
+        assert not caplog.records
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"safety_auto_hold_bounce_rate": 0.009},
+            {"safety_auto_hold_bounce_rate": 0.51},
+            {"safety_auto_hold_bounce_rate": 30},  # a percentage, not a fraction
+            {"safety_auto_hold_min_sent": 0},
+            {"safety_auto_hold_min_sent": 10_001},
+            {"safety_auto_hold_enabled": "maybe"},
+        ],
+    )
+    def test_invalid_values_are_rejected_at_startup(
+        self, overrides: dict[str, object]
+    ) -> None:
+        with pytest.raises(ValidationError):
+            self._settings(**overrides)

@@ -1,7 +1,8 @@
 """Deliverability thresholds, in one place.
 
-The dashboard warns at these numbers and automatic protection acts on them, so
-they must be the same numbers. Mailbox providers start throttling or suspending a
+The dashboard warns at these numbers. The automatic bounce hold has its own,
+configurable limit (SAFETY_AUTO_HOLD_*, core/config.py); its defaults match the
+CRITICAL numbers here. Mailbox providers start throttling or suspending a
 sender when bounces pass a few percent or spam complaints pass about one in a
 thousand.
 """
