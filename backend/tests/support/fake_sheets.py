@@ -3,6 +3,10 @@
 Implements the SheetsClient protocol over `tabs: {title: rows}`, where rows are
 lists of cell strings (row 1 = header). Understands exactly the A1 shapes the sync
 uses: 'Tab'!1:1, 'Tab'!C2:C, 'Tab'!C5 and 'Tab'!A1 (append).
+
+Grid limits are enforced like Google: `grids[title] = [rowCount, columnCount]`
+(default on first touch: max(1000, rows) x max(26, widest row)). A value update
+past the grid is rejected; values.append grows rows but not columns.
 """
 
 from __future__ import annotations
@@ -27,6 +31,20 @@ class FakeSheets:
     tabs: dict[str, list[list[str]]] = field(default_factory=dict)
     fail_with: SheetsError | None = None
     calls: list[str] = field(default_factory=list)
+    grids: dict[str, list[int]] = field(default_factory=dict)
+
+    def _grid(self, tab: str) -> list[int]:
+        rows = self.tabs[tab]
+        return self.grids.setdefault(
+            tab, [max(1000, len(rows)), max(26, *(len(r) for r in rows), 0)]
+        )
+
+    def _beyond(self, a1: str, row_count: int, column_count: int) -> SheetsError:
+        return SheetsError(
+            "sheets_request_rejected",
+            f"Google Sheets rejected the request: Invalid data[0]: Range ({a1}) "
+            f"exceeds grid limits. Max rows: {row_count}, max columns: {column_count}",
+        )
 
     def _parse(self, a1: str) -> tuple[str, re.Match[str]]:
         m = _A1.match(a1)
@@ -65,6 +83,11 @@ class FakeSheets:
         self, spreadsheet_id: str, data: list[tuple[str, list[list[str]]]]
     ) -> None:
         self._check("update")
+        for a1, _ in data:  # Google rejects the whole batch
+            tab, m = self._parse(a1)
+            row_count, column_count = self._grid(tab)
+            if int(m.group(4)) > row_count or col_index(m.group(3)) >= column_count:
+                raise self._beyond(a1, row_count, column_count)
         for a1, values in data:
             tab, m = self._parse(a1)
             rows = self.tabs[tab]
@@ -80,7 +103,22 @@ class FakeSheets:
     ) -> None:
         self._check("append")
         tab, _ = self._parse(range_)
+        grid = self._grid(tab)
+        if any(len(r) > grid[1] for r in rows):
+            raise self._beyond(range_, *grid)
         self.tabs[tab].extend([list(r) for r in rows])
+        grid[0] = max(grid[0], len(self.tabs[tab]))  # INSERT_ROWS grows the grid
+
+    def grid(self, spreadsheet_id: str, tab_name: str) -> tuple[int, int, int]:
+        self._check("grid")
+        if tab_name not in self.tabs:
+            raise SheetsError("tab_missing", f'The tab "{tab_name}" was not found.')
+        return (list(self.tabs).index(tab_name), *self._grid(tab_name))
+
+    def append_columns(self, spreadsheet_id: str, sheet_id: int, count: int) -> None:
+        self._check("append_columns")
+        assert count > 0
+        self._grid(list(self.tabs)[sheet_id])[1] += count
 
     def cell(self, tab: str, row: int, header: str) -> str:
         """Value at sheet row `row` (1-based) under `header`."""

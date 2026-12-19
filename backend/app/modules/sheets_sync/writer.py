@@ -20,6 +20,13 @@ def write_plan(
     campaign_header: str,
 ) -> None:
     tab = quote_tab(tab_name)
+    if plan.appends:
+        # Sheets never auto-grows columns: grow before the header so a grid error
+        # writes nothing. Rows need no check: values.append (INSERT_ROWS) adds them.
+        # Updates only touch matched rows under existing headers, so stay in the grid.
+        sheet_id, _, column_count = client.grid(spreadsheet_id, tab_name)
+        if layout.width > column_count:
+            client.append_columns(spreadsheet_id, sheet_id, layout.width - column_count)
     if plan.appends and plan.write_campaign_header:
         cell = f"{tab}!{column_letter(layout.campaign_col)}1"
         client.update_ranges(spreadsheet_id, [(cell, [[campaign_header]])])

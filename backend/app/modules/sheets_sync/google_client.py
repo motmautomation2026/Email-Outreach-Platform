@@ -60,6 +60,12 @@ class SheetsClient(Protocol):
         self, spreadsheet_id: str, range_: str, rows: list[list[str]]
     ) -> None: ...
 
+    def grid(self, spreadsheet_id: str, tab_name: str) -> tuple[int, int, int]: ...
+
+    def append_columns(
+        self, spreadsheet_id: str, sheet_id: int, count: int
+    ) -> None: ...
+
 
 @dataclass(frozen=True)
 class ServiceAccount:
@@ -279,4 +285,41 @@ class HttpSheetsClient:
             f"{_API}/{spreadsheet_id}/values/{quote(range_, safe='')}:append",
             params=[("valueInputOption", "RAW"), ("insertDataOption", "INSERT_ROWS")],
             body={"values": rows},
+        )
+
+    def grid(self, spreadsheet_id: str, tab_name: str) -> tuple[int, int, int]:
+        """(sheetId, rowCount, columnCount) of one tab."""
+        data = self._call(
+            "GET",
+            f"{_API}/{spreadsheet_id}",
+            params=[("fields", "sheets(properties(sheetId,title,gridProperties))")],
+        )
+        for sheet in data.get("sheets", []):
+            props = sheet["properties"]
+            if props["title"] == tab_name:
+                grid = props.get("gridProperties", {})
+                return (
+                    int(props["sheetId"]),
+                    int(grid.get("rowCount", 0)),
+                    int(grid.get("columnCount", 0)),
+                )
+        raise SheetsError(
+            "tab_missing", f'The tab "{tab_name}" was not found in the spreadsheet.'
+        )
+
+    def append_columns(self, spreadsheet_id: str, sheet_id: int, count: int) -> None:
+        self._call(
+            "POST",
+            f"{_API}/{spreadsheet_id}:batchUpdate",
+            body={
+                "requests": [
+                    {
+                        "appendDimension": {
+                            "sheetId": sheet_id,
+                            "dimension": "COLUMNS",
+                            "length": count,
+                        }
+                    }
+                ]
+            },
         )

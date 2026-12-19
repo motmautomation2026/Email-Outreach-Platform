@@ -446,6 +446,49 @@ def test_layout_new_campaign_column_goes_after_last_header() -> None:
     assert plan.appends == [["Lead1@Target.test", "", "Sent", "C [abcd1234]"]]
 
 
+def test_full_32_column_tab_grows_one_column_then_writes_header() -> None:
+    fake = sample_sheet()
+    fake.grids["Leads"] = [1000, 32]
+    run(fake, [lead(1)])
+    assert fake.grids["Leads"] == [1000, 33] and fake.grids.get("Other") is None
+    assert fake.calls.index("append_columns") < fake.calls.index("update")
+    assert fake.tabs["Leads"][0][32] == "OUTLY CAMPAIGN"
+    assert fake.cell("Leads", 2, "OUTLY CAMPAIGN") == "Outbound [abcd1234]"
+
+
+def test_grid_error_leaves_no_half_written_header() -> None:
+    fake = sample_sheet()
+    fake.grids["Leads"] = [1000, 32]
+
+    class Refuses(FakeSheets):
+        def append_columns(self, *a, **k):
+            raise SheetsError("sheets_request_rejected", "nope")
+
+    refusing = Refuses(tabs=fake.tabs, grids=fake.grids)
+    with pytest.raises(SheetsError):
+        run(refusing, [lead(1)])
+    assert fake.tabs["Leads"] == [SAMPLE]
+
+
+def test_full_1000_row_tab_grows_rows_for_new_leads() -> None:
+    fake = sample_sheet()
+    run(fake, [lead(i) for i in range(999)])
+    assert len(fake.tabs["Leads"]) == 1000
+    fake.grids["Leads"] = [1000, 33]
+    run(fake, [lead(i) for i in range(1002)], has_written=True)
+    assert len(fake.tabs["Leads"]) == 1003 and fake.grids["Leads"] == [1003, 33]
+    assert fake.cell("Leads", 1003, "EMAIL") == "Lead1001@Target.test"
+
+
+def test_existing_campaign_column_needs_no_expansion() -> None:
+    fake = sample_sheet()
+    run(fake, [lead(1)])
+    fake.calls.clear()
+    run(fake, [lead(1), lead(2)], has_written=True)
+    assert "append_columns" not in fake.calls and fake.grids["Leads"][1] == 33
+    assert len(fake.tabs["Leads"]) == 3
+
+
 # -- REST client (httpx.MockTransport) -------------------------------------------------------
 
 
@@ -593,3 +636,33 @@ def test_batch_get_columns(key_info: dict) -> None:
         "'Leads'!B2:B",
         "'Leads'!C2:C",
     ]
+
+
+def test_grid_and_append_columns_requests(key_info: dict) -> None:
+    props = {
+        "sheets": [
+            {"properties": {"sheetId": 0, "title": "Other"}},
+            {
+                "properties": {
+                    "sheetId": 7,
+                    "title": "Leads",
+                    "gridProperties": {"rowCount": 1000, "columnCount": 32},
+                }
+            },
+        ]
+    }
+    client, rec, _ = client_for(
+        key_info, [httpx.Response(200, json=props), httpx.Response(200, json={})]
+    )
+    assert client.grid(SHEET, "Leads") == (7, 1000, 32)
+    client.append_columns(SHEET, 7, 1)
+    get, grow = rec.requests
+    assert get.url.params["fields"] == (
+        "sheets(properties(sheetId,title,gridProperties))"
+    )
+    assert grow.url.path.endswith(f"{SHEET}:batchUpdate")
+    assert json.loads(grow.content) == {
+        "requests": [
+            {"appendDimension": {"sheetId": 7, "dimension": "COLUMNS", "length": 1}}
+        ]
+    }
