@@ -477,6 +477,7 @@ Test running gotchas (hard-won):
 | Security model | `docs/security/SECURITY_ARCHITECTURE.md` |
 | A frontend page or its API client | `frontend/app/app/<area>/`, `frontend/lib/<area>-api.ts` |
 | AI drafting / personalization | `modules/personalization/`, ADRs 0011–0013, 0016–0018 |
+| Google Sheets sync (service account, column mapping, write rules) | [ADR-0024](docs/adr/0024-campaign-google-sheets-sync.md), `modules/sheets_sync/`, migration 0053 |
 
 If code and documentation disagree, say so and ask — do not silently pick one
 (`AGENTS.md` §2, §27).

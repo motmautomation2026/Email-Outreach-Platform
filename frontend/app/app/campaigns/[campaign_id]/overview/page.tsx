@@ -14,6 +14,7 @@ import {
   canRestoreCampaign,
   restoreDescription,
 } from "@/components/campaigns/campaign-card";
+import { SheetSyncCard } from "@/components/campaigns/sheet-sync-card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -275,6 +276,8 @@ export default function CampaignOverviewPage() {
           </>
         )}
       </Card>
+
+      <SheetSyncCard campaign={campaign} />
 
       {mayDraft && (
         <Card>

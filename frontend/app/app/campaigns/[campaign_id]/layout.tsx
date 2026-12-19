@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ArrowLeft, Send, Sparkles } from "lucide-react";
 
 import { CampaignRunControls } from "@/components/campaigns/campaign-run-controls";
+import { SheetSyncButton } from "@/components/campaigns/sheet-sync-button";
 import { CampaignTypeBadge } from "@/components/campaigns/campaign-type-badge";
 import { Alert } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -138,7 +139,10 @@ export default function CampaignLayout({ children }: { children: React.ReactNode
                 )}
               </div>
             </div>
-            <CampaignRunControls campaign={campaign} />
+            <div className="flex flex-wrap items-center gap-2">
+              <SheetSyncButton campaign={campaign} />
+              <CampaignRunControls campaign={campaign} />
+            </div>
           </div>
 
           {campaign.status === "PAUSED" && (

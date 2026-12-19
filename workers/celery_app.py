@@ -48,4 +48,5 @@ import workers.send_task  # noqa: F401
 import workers.events  # noqa: F401
 import workers.sync_task  # noqa: F401
 import workers.personalization  # noqa: F401
+import workers.sheets_sync  # noqa: F401
 

@@ -19,6 +19,10 @@ _RECONCILE_SWEEP_INTERVAL_SECONDS = 60.0
 _RECONCILE_CAMPAIGNS_PER_RUN = 20
 _PLANNING_RECOVERY_INTERVAL_SECONDS = 60.0
 _PLANNING_RECOVERY_PER_RUN = 50
+# Google Sheets sync (ADR-0024): each config's cadence is its next_sync_at; this only
+# bounds how often discovery runs (and so how late a lost "sync now" publish is).
+_SHEETS_DISCOVERY_INTERVAL_SECONDS = 60.0
+_SHEETS_SYNCS_PER_RUN = 50
 
 
 class SchedulerRuntime:
@@ -37,6 +41,7 @@ class SchedulerRuntime:
         self._reconcile_cursor: UUID | None = None
         # Lost planning-task repair (ADR-0020 follow-up).
         self._planning_recovery_last_run = float("-inf")
+        self._sheets_last_run = float("-inf")
 
     def stop(self, signum: int | None = None, frame: object | None = None) -> None:
         logger.info("Scheduler shutdown requested")
@@ -160,6 +165,14 @@ class SchedulerRuntime:
                 logger.info(f"Scheduler re-dispatched {redispatched} stuck planning job(s)")
         except Exception:
             logger.exception("Error during planning-job recovery")
+
+        # 7f. Dispatch due Google Sheets syncs
+        try:
+            queued = self._dispatch_sheet_syncs()
+            if queued > 0:
+                logger.info(f"Scheduler queued {queued} sheet sync(s)")
+        except Exception:
+            logger.exception("Error during sheet sync dispatch")
 
         # 8. Discover and enqueue due mailbox reply syncs (Phase 13)
         if self.settings.reply_sync_enabled:
@@ -331,6 +344,30 @@ class SchedulerRuntime:
                 queue="campaigns",
             )
         return len(jobs)
+
+    def _dispatch_sheet_syncs(self) -> int:
+        """Publish a run for each due sheet sync config nobody holds a lease on.
+        Read-only discovery as app_scheduler (0053); the task claims the lease, so
+        a duplicate publish is harmless."""
+        now = time.monotonic()
+        if now - self._sheets_last_run < _SHEETS_DISCOVERY_INTERVAL_SECONDS:
+            return 0
+        self._sheets_last_run = now
+
+        from app.modules.sheets_sync.repository import SheetSyncRepository
+        from app.modules.sheets_sync.service import SYNC_QUEUE, SYNC_TASK
+
+        from workers.celery_app import celery_app
+
+        with session_scope(self.settings) as session:
+            due = SheetSyncRepository(session).find_due(_SHEETS_SYNCS_PER_RUN)
+        for workspace_id, sync_id in due:
+            celery_app.send_task(
+                SYNC_TASK,
+                kwargs={"workspace_id": str(workspace_id), "sync_id": str(sync_id)},
+                queue=SYNC_QUEUE,
+            )
+        return len(due)
 
     def _start_due_campaigns(self) -> int:
         """SCHEDULED -> RUNNING at start_at (campaign state machine "Due start")."""

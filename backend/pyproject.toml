@@ -17,6 +17,9 @@ dependencies = [
   "packaging>=24",
   # Exact pin for the same no-lock-file reason; its metadata changes every release.
   "phonenumbers==9.0.43",
+  # Google Sheets sync (ADR-0024): signs the service-account token. Exact pin for
+  # the same no-lock-file reason; HTTP goes through httpx, not its requests extra.
+  "google-auth==2.63.7",
   "fastapi>=0.115,<1",
   "httpx>=0.27,<1",
   "psycopg[binary]>=3.2,<4",
@@ -60,6 +63,7 @@ select = ["E", "F", "I", "UP", "B"]
 # Long SQL literals: the statements read better unwrapped than re-broken to fit.
 "app/modules/personalization/repository.py" = ["E501"]
 "app/modules/personalization/api_repository.py" = ["E501"]
+"app/modules/sheets_sync/repository.py" = ["E501"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

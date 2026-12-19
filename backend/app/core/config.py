@@ -181,6 +181,12 @@ class Settings(BaseSettings):
     # ADR-0022 D10: invitations (create + resend) per workspace per rolling 24 h.
     invitations_daily_limit_per_workspace: int = 20
 
+    # Campaign → Google Sheets sync (ADR-0024). Base64 of the service account's JSON
+    # key. Empty or invalid = the feature reports "not configured"; never a startup
+    # failure. Never logged or returned (only its client_email is shown).
+    google_sheets_service_account_json: SecretStr = SecretStr("")
+    sheets_sync_interval_seconds: int = Field(default=900, ge=60, le=86_400)
+
     # Open tracking. The pixel is only injected when all three are set, so an
     # unconfigured environment can never send a broken or unsigned tracking URL.
     open_tracking_enabled: bool = False

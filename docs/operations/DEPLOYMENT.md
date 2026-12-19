@@ -326,6 +326,31 @@ This mail is the platform's own, never customer outreach, so keep it on its own
 6. Before go-live, the owner reviews Resend's terms and DPA (Settings → Documents)
    and adds Resend to the product's subprocessor list.
 
+### 5.8 Google Sheets sync — service account (optional, [ADR-0024](../adr/0024-campaign-google-sheets-sync.md))
+
+Without this, the campaign "Google Sheets" sync shows "not configured" and nothing else changes.
+Requires migration `0053_campaign_sheet_sync.sql` (apply it before deploying the code).
+
+1. In [Google Cloud Console](https://console.cloud.google.com/) pick (or create) a project for Outly.
+2. **APIs & Services → Library → Google Sheets API → Enable.** No other API is needed (not Drive).
+3. **IAM & Admin → Service accounts → Create service account**, e.g. name `outly-sheets`. Grant it
+   **no** project roles (it only needs access to the sheets users share with it).
+4. Open it → **Keys → Add key → Create new key → JSON**. The file downloads once.
+5. Turn it into one line on your own computer: `base64 -w0 outly-sheets.json` (macOS:
+   `base64 -i outly-sheets.json`; PowerShell:
+   `[Convert]::ToBase64String([IO.File]::ReadAllBytes("outly-sheets.json"))`). Put the output in
+   `.env` as `GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON` (Part 6), then delete the downloaded file.
+6. Users share their sheet with the service account's email (shown in the app, e.g.
+   `outly-sheets@PROJECT.iam.gserviceaccount.com`) as **Editor**.
+7. Quota: the Sheets API allows about 300 read and 300 write requests a minute per project, shared by
+   every workspace. One sync uses about 4-6. If many campaigns sync, raise it under
+   **APIs & Services → Sheets API → Quotas**. If the key leaks, delete it in **Keys** and create a new
+   one; shared sheets keep working because the email does not change.
+
+Both `backend` and `worker-general` (which runs the `sheets_sync.run` task on the `maintenance`
+queue) read this value; the `scheduler` only needs `SHEETS_SYNC_INTERVAL_SECONDS`. Rebuild and
+restart those three after changing `.env`.
+
 ---
 
 ## Part 6 — Create the `.env` file
@@ -491,6 +516,10 @@ TRANSACTIONAL_EMAIL_FROM="Outly <invites@notify.YOURDOMAIN>"
 TRANSACTIONAL_EMAIL_REPLY_TO=""
 # Invitations (create + resend) per workspace per rolling 24 hours.
 INVITATIONS_DAILY_LIMIT_PER_WORKSPACE=20
+
+# Google Sheets sync (docs/adr/0024, Part 5.8). Optional: empty = "not configured".
+GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON=""
+SHEETS_SYNC_INTERVAL_SECONDS=900
 ```
 
 Save with `Ctrl+O`, `Enter`, `Ctrl+X`, then:
