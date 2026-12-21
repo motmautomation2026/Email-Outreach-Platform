@@ -126,6 +126,17 @@ function SignupForm() {
             </>
           )}
         </Button>
+        <p className="text-center text-xs leading-5 text-slate-500">
+          By signing up, you agree to the{" "}
+          <Link href="/terms" className="font-medium text-brand-700 hover:underline">
+            Terms of Service
+          </Link>{" "}
+          and acknowledge the{" "}
+          <Link href="/privacy" className="font-medium text-brand-700 hover:underline">
+            Privacy Policy
+          </Link>
+          .
+        </p>
       </form>
       <p className="mt-6 text-center text-sm text-slate-500">
         Already have an account?{" "}
