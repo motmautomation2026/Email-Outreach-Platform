@@ -149,6 +149,11 @@ _BLOCK_TAGS = {
     "blockquote", "table", "ul", "ol",
 }  # fmt: skip
 _SKIP_TAGS = {"script", "style", "head", "title"}
+# A paragraph holding only <br> or &nbsp; is a blank line the author typed.
+_BLANK_PARAGRAPH_RE = re.compile(
+    r"<p(?:\s[^>]*)?>\s*(?:<br\s*/?>|&nbsp;|\xa0)\s*</p>", re.IGNORECASE
+)
+_BLANK_LINE_MARK = "\x00"  # cannot occur in stored text
 
 
 class _TextExtractor(HTMLParser):
@@ -191,11 +196,17 @@ class _TextExtractor(HTMLParser):
 
 def html_to_text(html: str) -> str:
     """A readable plain-text alternative for an HTML body. Spam filters score a
-    message with a missing or placeholder text part, and some clients show it."""
+    message with a missing or placeholder text part, and some clients show it.
+    Each blank paragraph adds one blank line; other runs of newlines collapse."""
     extractor = _TextExtractor()
-    extractor.feed(html)
+    extractor.feed(_BLANK_PARAGRAPH_RE.sub(f"<p>{_BLANK_LINE_MARK}</p>", html))
     extractor.close()
     text = "".join(extractor.parts).replace("\xa0", " ")
     lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.splitlines()]
     collapsed = re.sub(r"\n{3,}", "\n\n", "\n".join(lines))
-    return collapsed.strip()
+    spaced = re.sub(
+        rf"\n*(?:{_BLANK_LINE_MARK}\n*)+",
+        lambda m: "\n" * (2 + m.group().count(_BLANK_LINE_MARK)),
+        collapsed,
+    )
+    return spaced.strip()

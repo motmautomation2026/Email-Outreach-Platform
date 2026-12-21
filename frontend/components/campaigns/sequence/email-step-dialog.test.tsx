@@ -162,6 +162,29 @@ describe("EmailStepDialog", () => {
     expect(screen.getByTitle("Email preview")).toHaveAttribute("sandbox", "");
   });
 
+  it("keeps blank lines from the editor in the preview (I-83)", async () => {
+    // The server fills empty paragraphs so they take up a line.
+    templatesApi.previewTemplate.mockResolvedValue({
+      subject: "s",
+      body_html: "<p>A</p><p><br></p><p><br></p><p>B</p>",
+      preheader: "",
+      detected_variables: [],
+      missing_variables: [],
+    });
+    const body = "<p>A</p><p></p><p></p><p>B</p>";
+    setup({ step: makeStep({ email_body_html: body }) });
+
+    await waitFor(() =>
+      expect(screen.getByTitle("Email preview").getAttribute("srcdoc")).toContain(
+        "<p>A</p><p><br></p><p><br></p><p>B</p>",
+      ),
+    );
+    expect(templatesApi.previewTemplate).toHaveBeenLastCalledWith(
+      "ws-1",
+      expect.objectContaining({ body_html: body }),
+    );
+  });
+
   it("re-renders the preview as the subject and pre-header change", async () => {
     const user = userEvent.setup();
     setup();

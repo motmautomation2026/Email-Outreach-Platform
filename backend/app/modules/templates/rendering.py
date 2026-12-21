@@ -88,6 +88,8 @@ def resolve_variable_value(
     return ""
 
 
+_EMPTY_PARAGRAPH_RE = re.compile(r"(<p(?:\s[^>]*)?>)[ \t\r\n]*(</p>)", re.IGNORECASE)
+
 _PREHEADER_STYLE = (
     "display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;"
     "font-size:1px;line-height:1px;color:transparent"
@@ -131,6 +133,8 @@ def render_template_content(
     In subject, placeholders are replaced with raw string values.
     In body_html, placeholders are replaced with HTML-escaped string values
     to ensure lead variables cannot inject arbitrary HTML tags into the email body.
+    Empty paragraphs (the editor's blank lines) get a <br>, because mail clients
+    draw an empty <p> at zero height.
     """
 
     def _replace_subject(m: re.Match[str]) -> str:
@@ -145,6 +149,8 @@ def render_template_content(
         return html.escape(resolved, quote=True)
 
     rendered_subject = _PLACEHOLDER_RE.sub(_replace_subject, subject)
+    # Before substitution, so a paragraph emptied by a missing value stays hidden.
+    body_html = _EMPTY_PARAGRAPH_RE.sub(r"\1<br>\2", body_html)
     rendered_body = _PLACEHOLDER_RE.sub(_replace_body, body_html)
 
     return rendered_subject, rendered_body

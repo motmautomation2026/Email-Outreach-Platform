@@ -16,8 +16,12 @@ from app.modules.campaigns.message_rendering import (
 from app.modules.campaigns.preflight import _has_visible_content
 from app.modules.campaigns.schemas import SequenceStepCreateIn, SequenceStepUpdateIn
 from app.modules.campaigns.sequence_service import SequenceService
-from app.modules.templates.sanitizer import sanitize_email_html
+from app.modules.templates.sanitizer import (
+    sanitize_email_html,
+    sanitize_html_preview,
+)
 from app.modules.templates.variables import validate_template_content
+from app.modules.unsubscribe.compliance import html_to_text
 from pydantic import ValidationError
 
 # ---------------------------------------------------------------------------
@@ -177,6 +181,44 @@ class TestPreheaderRendering:
             preheader="   ",
         )
         assert rendered.body_html == "<p>b</p>"
+
+
+class TestBlankLines:
+    """I-83: a blank line typed in the editor is saved as an empty <p></p>, which
+    preview and mail clients draw at zero height."""
+
+    BODY = "<p>A</p><p></p><p></p><p>B</p>"
+
+    @staticmethod
+    def _render(body_html: str, **variables: str) -> str:
+        return render_step_content(
+            subject="s",
+            body_html=sanitize_email_html(body_html),
+            frozen_variables=variables,
+            renderer_version=1,
+        ).body_html
+
+    def test_blank_lines_survive_in_sent_html_and_text(self) -> None:
+        html = self._render(self.BODY)
+        assert html == "<p>A</p><p><br></p><p><br></p><p>B</p>"
+        assert html_to_text(html) == "A\n\n\n\nB"
+
+    def test_preview_sanitizer_keeps_them(self) -> None:
+        html = self._render(self.BODY)
+        assert sanitize_html_preview(html) == html
+
+    def test_paragraph_style_is_kept(self) -> None:
+        assert (
+            self._render('<p style="text-align: center"> </p>')
+            == '<p style="text-align: center"><br></p>'
+        )
+
+    def test_already_filled_paragraphs_are_unchanged(self) -> None:
+        for body in ("<p><br></p>", "<p>\xa0</p>", "<pre></pre>"):
+            assert self._render(body) == body
+
+    def test_a_missing_variable_does_not_become_a_blank_line(self) -> None:
+        assert self._render("<p>{{first_name}}</p><p>B</p>") == "<p></p><p>B</p>"
 
 
 class TestSequenceDigest:

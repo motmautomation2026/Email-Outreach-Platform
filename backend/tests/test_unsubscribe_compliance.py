@@ -191,6 +191,12 @@ class TestHtmlToText:
     def test_output_never_has_runs_of_blank_lines(self) -> None:
         assert "\n\n\n" not in html_to_text("<p>a</p><p></p><p></p><p>b</p>")
 
+    @pytest.mark.parametrize("blank", ["<p><br></p>", "<p>&nbsp;</p>", "<p>\xa0</p>"])
+    def test_each_visible_blank_paragraph_is_one_blank_line(self, blank: str) -> None:
+        assert html_to_text(f"<p>a</p>{blank}<p>b</p>") == "a\n\n\nb"
+        assert html_to_text(f"<p>a</p>{blank * 2}<p>b</p>") == "a\n\n\n\nb"
+        assert html_to_text(f"{blank}<p>a</p>{blank}") == "a"
+
 
 class TestMimeAssembly:
     BASE = dict(
