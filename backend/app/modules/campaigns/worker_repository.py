@@ -754,15 +754,7 @@ class CampaignWorkerRepository:
         if not mark_planning_ready:
             # A supplement joins a campaign whose planning is already READY.
             return
-        self.session.execute(
-            text(
-                """
-                UPDATE campaigns SET planning_status = 'READY'
-                WHERE workspace_id = :workspace_id AND id = :campaign_id
-                """
-            ),
-            {"workspace_id": str(workspace_id), "campaign_id": str(campaign_id)},
-        )
+        self._mark_planning_ready(workspace_id=workspace_id, campaign_id=campaign_id)
 
     def fetch_planned_messages_chunk(
         self,
@@ -1704,6 +1696,88 @@ class CampaignWorkerRepository:
                 "job_id": str(job_id),
                 "processed_count": processed_count,
             },
+        )
+
+    def settle_superseded_planning_jobs(
+        self, *, workspace_id: UUID, campaign_id: UUID, job_id: UUID
+    ) -> list[str]:
+        """Close older unfinished ENROLL/RENDER jobs whose work the run that just
+        finished (`job_id`, a supplement's RENDER) has done: someone added the same
+        leads again instead of retrying the failed job (I-85). READY is terminal, so
+        a closed job neither blocks resume nor can be claimed.
+
+        Newer is not enough: a supplement may hold other leads. A job is closed only
+        when every accepted, unsuppressed lead of its audience is enrolled with a
+        planned email (due_at is set both when rendered and when a personalized email
+        is queued for writing); otherwise it stays, and the retry finishes it.
+        Closing the activation's own ENROLL also sets planning_status, as finishing
+        it would: nothing is ever sent while that is PENDING. Returns phases closed."""
+        _safe_set_role(self.session, "app_worker_general")
+        rows = self.session.execute(
+            text(
+                """
+                UPDATE campaign_planning_jobs j
+                SET state = 'READY', next_due_at = NULL,
+                    lease_owner = NULL, lease_expires_at = NULL
+                FROM campaign_planning_jobs n
+                JOIN campaigns c ON c.workspace_id = n.workspace_id
+                                AND c.id = n.campaign_id
+                                AND c.activation_id = n.activation_id
+                WHERE n.workspace_id = :workspace_id AND n.campaign_id = :campaign_id
+                  AND n.id = :job_id AND n.state = 'READY'
+                  AND j.workspace_id = n.workspace_id
+                  AND j.campaign_id = n.campaign_id
+                  AND j.activation_id = n.activation_id
+                  AND j.phase IN ('ENROLL', 'RENDER')
+                  AND j.state IN ('PENDING', 'FAILED')
+                  AND j.created_at < n.created_at
+                  AND NOT EXISTS (
+                      SELECT 1 FROM campaign_audience_members am
+                      WHERE am.workspace_id = j.workspace_id
+                        AND am.audience_id =
+                            COALESCE(j.audience_id, c.activated_audience_id)
+                        AND am.eligibility_status = 'ACCEPTED'
+                        AND NOT EXISTS (
+                            SELECT 1 FROM suppressions s
+                            WHERE s.workspace_id = am.workspace_id
+                              AND s.address_id = am.address_id
+                              AND s.status = 'ACTIVE'
+                        )
+                        AND NOT EXISTS (
+                            SELECT 1 FROM campaign_enrollments e
+                            JOIN messages m ON m.workspace_id = e.workspace_id
+                                           AND m.enrollment_id = e.id
+                            WHERE e.workspace_id = am.workspace_id
+                              AND e.campaign_id = j.campaign_id
+                              AND (e.lead_id = am.lead_id
+                                   OR e.address_id = am.address_id)
+                              AND m.due_at IS NOT NULL
+                        )
+                  )
+                RETURNING j.phase, j.audience_id
+                """
+            ),
+            {
+                "workspace_id": str(workspace_id),
+                "campaign_id": str(campaign_id),
+                "job_id": str(job_id),
+            },
+        ).all()
+        if any(phase == "ENROLL" and audience is None for phase, audience in rows):
+            self._mark_planning_ready(
+                workspace_id=workspace_id, campaign_id=campaign_id
+            )
+        return sorted(phase for phase, _ in rows)
+
+    def _mark_planning_ready(self, *, workspace_id: UUID, campaign_id: UUID) -> None:
+        self.session.execute(
+            text(
+                """
+                UPDATE campaigns SET planning_status = 'READY'
+                WHERE workspace_id = :workspace_id AND id = :campaign_id
+                """
+            ),
+            {"workspace_id": str(workspace_id), "campaign_id": str(campaign_id)},
         )
 
     def reset_failed_planning_jobs(

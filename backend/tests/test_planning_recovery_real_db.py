@@ -38,6 +38,7 @@ from tests.test_campaign_supplement_real_db import (  # fixtures + helpers
     start_enroll,
     su,
     supplements,
+    suppress,
     uri,
     workers,
 )
@@ -447,3 +448,132 @@ def test_the_scheduler_role_is_read_only_on_planning_jobs(su) -> None:
     assert not su.execute(
         "SELECT has_any_column_privilege('app_scheduler', 'public.campaign_planning_jobs', 'UPDATE')"
     ).fetchone()[0]
+
+
+# ---------------------------------------------------------------------------
+# I-85: the activation's own planning failed and the same leads were added again
+# ---------------------------------------------------------------------------
+
+
+def own_jobs(su, w) -> dict:
+    return dict(
+        su.execute(
+            "SELECT phase, state FROM public.campaign_planning_jobs "
+            "WHERE campaign_id=%s AND audience_id IS NULL",
+            [w.campaign_id],
+        ).fetchall()
+    )
+
+
+def planning_status(su, w) -> str:
+    return su.execute(
+        "SELECT planning_status FROM public.campaigns WHERE id=%s", [w.campaign_id]
+    ).fetchone()[0]
+
+
+def messages(su, w) -> list:
+    return su.execute(
+        "SELECT id, status, due_at, version FROM public.messages WHERE campaign_id=%s ORDER BY id",
+        [w.campaign_id],
+    ).fetchall()
+
+
+def never_planned(su, *, enroll_state: str = "FAILED"):
+    """A paused campaign whose own ENROLL never finished: 3 leads, none enrolled."""
+    w = paused(su)
+    su.execute("SET session_replication_role = replica")
+    su.execute(
+        "UPDATE public.campaign_planning_jobs SET processed_count=0, "
+        "state = CASE phase WHEN 'ENROLL' THEN %s ELSE 'PENDING' END, "
+        "next_due_at = now() - interval '5 minutes' WHERE campaign_id=%s",
+        [enroll_state, w.campaign_id],
+    )
+    su.execute(
+        "UPDATE public.campaigns SET planning_status='PENDING' WHERE id=%s",
+        [w.campaign_id],
+    )
+    su.execute("SET session_replication_role = origin")
+    return w
+
+
+def add_leads(session_factory, su, w, producer, workers, leads) -> dict:
+    """Add leads while paused and run the real tasks; returns the activation's own
+    task arguments (no audience_id)."""
+    out = select(session_factory, w, leads)
+    run_capture(workers, session_factory, w, out.id)
+    start_enroll(session_factory, w, out.id)
+    kwargs = next(
+        k for n, k, _ in producer.sent if n == "campaigns.enroll_activation_chunk"
+    )
+    workers.enroll_activation_chunk.apply(kwargs=kwargs).get()
+    workers.render_messages_chunk.apply(kwargs=kwargs).get()
+    assert _job(su, out.id, "RENDER")["state"] == "READY"
+    return {k: v for k, v in kwargs.items() if k != "audience_id"}
+
+
+@pytest.mark.parametrize("enroll_state", ["FAILED", "PENDING"])
+def test_unfinished_planning_superseded_by_a_full_newer_run_no_longer_matters(
+    session_factory, su, producer, workers, enroll_state
+) -> None:
+    w = never_planned(su, enroll_state=enroll_state)
+    own = add_leads(session_factory, su, w, producer, workers, w.lead_ids)
+
+    assert own_jobs(su, w) == {"ENROLL": "READY", "RENDER": "READY"}
+    # Without this the campaign would resume and then never send anything.
+    assert planning_status(su, w) == "READY"
+
+    # A late or redelivered task of the old jobs does nothing, and none is offered.
+    before = messages(su, w)
+    assert len(before) == 3 and {m[1] for m in before} == {"SCHEDULED"}
+    assert mine(stuck(session_factory), w) == []
+    workers.enroll_activation_chunk.apply(kwargs=own).get()
+    workers.render_messages_chunk.apply(kwargs=own).get()
+    assert messages(su, w) == before
+
+    resume(session_factory, su, w)
+    assert camp(su, w)["status"] == "RUNNING"
+
+
+def test_a_newer_run_that_misses_leads_does_not_hide_the_failure(
+    session_factory, su, producer, workers
+) -> None:
+    w = never_planned(su)
+    own = add_leads(session_factory, su, w, producer, workers, w.lead_ids[:1])
+
+    assert own_jobs(su, w) == {"ENROLL": "FAILED", "RENDER": "PENDING"}
+    assert planning_status(su, w) == "PENDING"
+    with pytest.raises(AppError) as info:
+        resume(session_factory, su, w)
+    assert {e["code"] for e in info.value.details["errors"]} == {"planning_failed"}
+
+    # The retry reuses the failed row, adds only the missing leads and unblocks.
+    first = messages(su, w)
+    workers.retry_planning_job.apply(kwargs=own).get()
+    workers.enroll_activation_chunk.apply(kwargs=own).get()
+    workers.render_messages_chunk.apply(kwargs=own).get()
+    after = messages(su, w)
+    assert len(after) == 3 and set(first) <= set(after)
+    assert planning_status(su, w) == "READY"
+    resume(session_factory, su, w)
+
+
+def test_a_failure_with_no_newer_run_still_blocks_resume(
+    session_factory, su, producer
+) -> None:
+    w = never_planned(su)
+    with pytest.raises(AppError) as info:
+        resume(session_factory, su, w)
+    assert {e["code"] for e in info.value.details["errors"]} == {"planning_failed"}
+
+
+def test_a_lead_suppressed_since_does_not_keep_the_failure_alive(
+    session_factory, su, producer, workers
+) -> None:
+    w = never_planned(su)
+    # The last lead in capture order: an excluded lead before an accepted one makes
+    # ENROLL violate campaign_planning_jobs_progress_check (separate, open defect).
+    last = max(range(3), key=lambda i: str(w.lead_ids[i]))
+    suppress(su, w, w.address_ids[last])
+    add_leads(session_factory, su, w, producer, workers, w.lead_ids)
+    assert own_jobs(su, w) == {"ENROLL": "READY", "RENDER": "READY"}
+    assert len(messages(su, w)) == 2

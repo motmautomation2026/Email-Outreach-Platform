@@ -731,6 +731,20 @@ def render_messages_chunk(
                     job_id=UUID(str(job["id"])),
                     processed_count=new_processed_count,
                 )
+                if supplement_uuid is not None:
+                    settled = repo.settle_superseded_planning_jobs(
+                        workspace_id=ws_uuid,
+                        campaign_id=campaign_uuid,
+                        job_id=UUID(str(job["id"])),
+                    )
+                    if settled:
+                        logger.info(
+                            "CAMPAIGN_PLANNING_SUPERSEDED workspace=%s campaign=%s "
+                            "phases=%s",
+                            workspace_id,
+                            campaign_id,
+                            ",".join(settled),
+                        )
             else:
                 repo.update_job_progress(
                     workspace_id=ws_uuid,
