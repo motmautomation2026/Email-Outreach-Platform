@@ -196,9 +196,23 @@ class SheetSyncRepository:
     def claim(
         self, workspace_id: UUID, sync_id: UUID, owner: str, lease_seconds: int
     ) -> RowMapping | None:
+        """None when nothing is due, or while another campaign's run is writing the
+        same tab: both would pick the same empty rows. It stays due, so the scheduler
+        offers it again within a minute."""
+        self.session.execute(
+            text(  # Serializes the check below between claims for one spreadsheet.
+                """
+                SELECT pg_catalog.pg_advisory_xact_lock(
+                    pg_catalog.hashtextextended('sheet_sync:' || spreadsheet_id, 0))
+                FROM public.campaign_sheet_syncs
+                WHERE workspace_id = :ws AND id = :sid
+                """
+            ),
+            {"ws": str(workspace_id), "sid": str(sync_id)},
+        )
         return self._one(
             f"""
-            UPDATE public.campaign_sheet_syncs
+            UPDATE public.campaign_sheet_syncs AS s
             SET lease_owner = :owner,
                 lease_expires_at = pg_catalog.transaction_timestamp()
                                    + pg_catalog.make_interval(secs => :ttl)
@@ -207,6 +221,12 @@ class SheetSyncRepository:
               AND next_sync_at <= pg_catalog.transaction_timestamp()
               AND (lease_expires_at IS NULL
                    OR lease_expires_at < pg_catalog.transaction_timestamp())
+              AND NOT EXISTS (
+                  SELECT 1 FROM public.campaign_sheet_syncs other
+                  WHERE other.workspace_id = s.workspace_id AND other.id <> s.id
+                    AND other.spreadsheet_id = s.spreadsheet_id
+                    AND other.tab_name = s.tab_name
+                    AND other.lease_expires_at >= pg_catalog.transaction_timestamp())
             RETURNING {_CONFIG_COLUMNS}
             """,
             {

@@ -18,7 +18,6 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
-from urllib.parse import quote
 
 import httpx
 from google.auth import exceptions as google_exceptions
@@ -33,6 +32,7 @@ SCOPES = ("https://www.googleapis.com/auth/spreadsheets",)
 _API = "https://sheets.googleapis.com/v4/spreadsheets"
 MAX_ATTEMPTS = 4
 _TIMEOUT_SECONDS = 30.0
+DATE_PATTERN = "dd-mmm-yyyy"  # 17-Dec-2026
 
 
 class SheetsError(Exception):
@@ -49,21 +49,26 @@ class SheetsClient(Protocol):
     def sheet_titles(self, spreadsheet_id: str) -> list[str]: ...
 
     def get_ranges(
-        self, spreadsheet_id: str, ranges: list[str], *, columns: bool
+        self,
+        spreadsheet_id: str,
+        ranges: list[str],
+        *,
+        columns: bool,
+        unformatted: bool = False,
     ) -> list[list[list[str]]]: ...
 
     def update_ranges(
-        self, spreadsheet_id: str, data: list[tuple[str, list[list[str]]]]
+        self, spreadsheet_id: str, data: list[tuple[str, list[list[str | None]]]]
     ) -> None: ...
 
-    def append_rows(
-        self, spreadsheet_id: str, range_: str, rows: list[list[str]]
+    def write_dates(
+        self, spreadsheet_id: str, sheet_id: int, cells: list[tuple[int, int, int]]
     ) -> None: ...
 
     def grid(self, spreadsheet_id: str, tab_name: str) -> tuple[int, int, int]: ...
 
-    def append_columns(
-        self, spreadsheet_id: str, sheet_id: int, count: int
+    def grow(
+        self, spreadsheet_id: str, sheet_id: int, dimension: str, size: int, count: int
     ) -> None: ...
 
 
@@ -250,11 +255,21 @@ class HttpSheetsClient:
         return [str(s["properties"]["title"]) for s in data.get("sheets", [])]
 
     def get_ranges(
-        self, spreadsheet_id: str, ranges: list[str], *, columns: bool
+        self,
+        spreadsheet_id: str,
+        ranges: list[str],
+        *,
+        columns: bool,
+        unformatted: bool = False,
     ) -> list[list[list[str]]]:
+        """Cell texts. `unformatted` gives a date as its serial number, whatever the
+        sheet's locale or the cell's format."""
         params = [("ranges", r) for r in ranges] + [
             ("majorDimension", "COLUMNS" if columns else "ROWS"),
-            ("valueRenderOption", "FORMATTED_VALUE"),
+            (
+                "valueRenderOption",
+                "UNFORMATTED_VALUE" if unformatted else "FORMATTED_VALUE",
+            ),
         ]
         data = self._call(
             "GET", f"{_API}/{spreadsheet_id}/values:batchGet", params=params
@@ -265,8 +280,9 @@ class HttpSheetsClient:
         ]
 
     def update_ranges(
-        self, spreadsheet_id: str, data: list[tuple[str, list[list[str]]]]
+        self, spreadsheet_id: str, data: list[tuple[str, list[list[str | None]]]]
     ) -> None:
+        """Values only: formatting is never touched. Google skips a None cell."""
         self._call(
             "POST",
             f"{_API}/{spreadsheet_id}/values:batchUpdate",
@@ -277,14 +293,44 @@ class HttpSheetsClient:
             },
         )
 
-    def append_rows(
-        self, spreadsheet_id: str, range_: str, rows: list[list[str]]
+    def write_dates(
+        self, spreadsheet_id: str, sheet_id: int, cells: list[tuple[int, int, int]]
     ) -> None:
+        """Write (sheet row, 0-based column, serial) as real dates. The field mask
+        limits the change to the value and its number format."""
         self._call(
             "POST",
-            f"{_API}/{spreadsheet_id}/values/{quote(range_, safe='')}:append",
-            params=[("valueInputOption", "RAW"), ("insertDataOption", "INSERT_ROWS")],
-            body={"values": rows},
+            f"{_API}/{spreadsheet_id}:batchUpdate",
+            body={
+                "requests": [
+                    {
+                        "updateCells": {
+                            "start": {
+                                "sheetId": sheet_id,
+                                "rowIndex": row - 1,
+                                "columnIndex": col,
+                            },
+                            "rows": [
+                                {
+                                    "values": [
+                                        {
+                                            "userEnteredValue": {"numberValue": serial},
+                                            "userEnteredFormat": {
+                                                "numberFormat": {
+                                                    "type": "DATE",
+                                                    "pattern": DATE_PATTERN,
+                                                }
+                                            },
+                                        }
+                                    ]
+                                }
+                            ],
+                            "fields": "userEnteredValue,userEnteredFormat.numberFormat",
+                        }
+                    }
+                    for row, col, serial in cells
+                ]
+            },
         )
 
     def grid(self, spreadsheet_id: str, tab_name: str) -> tuple[int, int, int]:
@@ -307,17 +353,24 @@ class HttpSheetsClient:
             "tab_missing", f'The tab "{tab_name}" was not found in the spreadsheet.'
         )
 
-    def append_columns(self, spreadsheet_id: str, sheet_id: int, count: int) -> None:
+    def grow(
+        self, spreadsheet_id: str, sheet_id: int, dimension: str, size: int, count: int
+    ) -> None:
+        """Add `count` ROWS or COLUMNS after the last of `size`, formatted like it."""
         self._call(
             "POST",
             f"{_API}/{spreadsheet_id}:batchUpdate",
             body={
                 "requests": [
                     {
-                        "appendDimension": {
-                            "sheetId": sheet_id,
-                            "dimension": "COLUMNS",
-                            "length": count,
+                        "insertDimension": {
+                            "range": {
+                                "sheetId": sheet_id,
+                                "dimension": dimension,
+                                "startIndex": size,
+                                "endIndex": size + count,
+                            },
+                            "inheritFromBefore": True,
                         }
                     }
                 ]

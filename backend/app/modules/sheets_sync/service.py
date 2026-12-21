@@ -39,6 +39,7 @@ from app.modules.sheets_sync.catalogue import (
 from app.modules.sheets_sync.differ import (
     Plan,
     build_layout,
+    date_columns,
     diff,
     missing_headers,
     needed_columns,
@@ -135,13 +136,19 @@ def sync_tab(
             f'The "{campaign_header}" column Outly uses to find its rows is missing.',
         )
     tab = quote_tab(tab_name)
-    cols = needed_columns(layout)
-    data = client.get_ranges(
-        spreadsheet_id,
-        [f"{tab}!{column_letter(c)}2:{column_letter(c)}" for c in cols],
-        columns=True,
-    )
-    columns = {c: (vr[0] if vr else []) for c, vr in zip(cols, data, strict=False)}
+    dates = date_columns(layout)
+    columns: dict[int, list[str]] = {}
+    for unformatted in (False, True):
+        cols = [c for c in needed_columns(layout) if (c in dates) == unformatted]
+        if not cols:
+            continue
+        data = client.get_ranges(
+            spreadsheet_id,
+            [f"{tab}!{column_letter(c)}2:{column_letter(c)}" for c in cols],
+            columns=True,
+            unformatted=unformatted,
+        )
+        columns |= {c: (vr[0] if vr else []) for c, vr in zip(cols, data, strict=False)}
     plan = diff(
         layout,
         columns,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -12,6 +12,17 @@ from zoneinfo import ZoneInfo
 STATUS_ORDER = ("Sent", "Opened", "Bounced", "Unsubscribed", "Replied")
 _STATUS_RANK = {s.lower(): i for i, s in enumerate(STATUS_ORDER)}
 REPLY_EXCERPT_CHARS = 300
+#: Fields written as real date cells. Lead custom fields are untyped, so always text.
+DATE_FIELDS = frozenset({"first_sent_at", "last_activity_at"})
+_SHEETS_EPOCH = date(1899, 12, 30)
+
+#: A cell value: text (written RAW) or a real date.
+CellValue = str | date
+
+
+def date_serial(value: date) -> int:
+    """Google Sheets' serial number: days since 1899-12-30."""
+    return (value - _SHEETS_EPOCH).days
 
 
 def status_rank(value: str) -> int | None:
@@ -58,16 +69,16 @@ def _join(*parts: str | None) -> str:
     return ", ".join(p.strip() for p in parts if p and p.strip())
 
 
-def _date(value: datetime | None, tz: ZoneInfo) -> str:
-    return value.astimezone(tz).strftime("%Y-%m-%d %H:%M") if value else ""
+def _date(value: datetime | None, tz: ZoneInfo) -> CellValue:
+    return value.astimezone(tz).date() if value else ""
 
 
 def _text(value: Any) -> str:
     return "" if value is None else str(value).strip()
 
 
-def field_value(f: LeadFacts, target: str, tz: ZoneInfo) -> str:
-    """The cell text for one catalogue field id or `custom:<key>`."""
+def field_value(f: LeadFacts, target: str, tz: ZoneInfo) -> CellValue:
+    """The cell value for one catalogue field id or `custom:<key>`."""
     if target.startswith("custom:"):
         return _text(f.custom_fields.get(target[len("custom:") :]))
     match target:
@@ -99,5 +110,7 @@ def field_value(f: LeadFacts, target: str, tz: ZoneInfo) -> str:
             return _text(getattr(f, target))
 
 
-def build_row(f: LeadFacts, targets: Iterable[str], tz: ZoneInfo) -> dict[str, str]:
+def build_row(
+    f: LeadFacts, targets: Iterable[str], tz: ZoneInfo
+) -> dict[str, CellValue]:
     return {t: field_value(f, t, tz) for t in targets}

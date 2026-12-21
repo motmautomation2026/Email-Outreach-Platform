@@ -367,9 +367,7 @@ def test_worker_run_writes_rows_then_converges(session_factory, su, settings) ->
     assert fake.cell("Leads", 2, "OPENED") == "Yes"
     assert fake.cell("Leads", 2, "REPLY SUMMARY") == "Sounds good, let's talk"
     assert fake.cell("Leads", 2, "SUBJECT LINE") == "Quick idea for Target0"
-    assert (
-        fake.cell("Leads", 2, "EMAIL SENT DATE") == "2026-12-19 10:00"
-    )  # campaign tz UTC
+    assert fake.cell("Leads", 2, "EMAIL SENT DATE") == "19-Dec-2026"  # campaign tz UTC
     cfg = config(su, w)
     assert (
         cfg["last_row_count"] == 1
@@ -520,6 +518,36 @@ def test_scheduler_discovers_due_configs_read_only(
         session.close()
 
 
+def test_one_run_at_a_time_per_tab(session_factory, su, settings) -> None:
+    """Two campaigns writing one tab at once would pick the same empty rows."""
+    w = sent_world(su)
+    fake = fake_tab()
+    save(session_factory, settings, w, fake)
+    sync_id = config(su, w)["id"]
+    su.execute("SET session_replication_role = replica")
+    _insert(
+        su,
+        "campaign_sheet_syncs",
+        id=uuid.uuid4(),
+        workspace_id=w.ws,
+        campaign_id=uuid.uuid4(),
+        spreadsheet_id=SHEET,
+        tab_name="Leads",
+        column_mapping=MAPPING,
+        created_by=w.member,
+        lease_owner="other",
+        lease_expires_at=datetime.now(UTC) + timedelta(minutes=5),
+    )
+    su.execute("SET session_replication_role = origin")
+    assert run(session_factory, settings, w, fake, sync_id).status == "SKIPPED"
+    assert fake.tabs["Leads"] == [HEADERS]
+    su.execute(
+        "UPDATE public.campaign_sheet_syncs SET lease_owner=NULL, lease_expires_at=NULL "
+        "WHERE lease_owner='other'"
+    )
+    assert run(session_factory, settings, w, fake, sync_id).status == "ACTIVE"
+
+
 def test_archived_campaign_stops_and_cannot_restart(
     session_factory, su, settings
 ) -> None:
@@ -553,14 +581,14 @@ def test_stop_during_a_run_is_not_overwritten(session_factory, su, settings) -> 
     sync_id = config(su, w)["id"]
 
     class StopMidRun(FakeSheets):
-        def append_rows(self, *a, **k):
+        def write_dates(self, *a, **k):
             session, ctx = api(session_factory, w, w.member, "MEMBER")
             try:
                 service(session, settings, self).stop(ctx, w.campaign_id)
                 session.commit()
             finally:
                 session.close()
-            super().append_rows(*a, **k)
+            super().write_dates(*a, **k)
 
     racing = StopMidRun(tabs=fake.tabs)
     run(session_factory, settings, w, racing, sync_id)

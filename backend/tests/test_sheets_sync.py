@@ -12,7 +12,7 @@ import json
 import logging
 import random
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -37,7 +37,12 @@ from app.modules.sheets_sync.google_client import (
     SheetsError,
     load_service_account,
 )
-from app.modules.sheets_sync.rows import LeadFacts, build_row, field_value
+from app.modules.sheets_sync.rows import (
+    LeadFacts,
+    build_row,
+    date_serial,
+    field_value,
+)
 from app.modules.sheets_sync.service import NeedsMapping, sync_tab
 from tests.support.fake_sheets import FakeSheets
 
@@ -218,13 +223,13 @@ def test_row_builder_every_field_in_campaign_timezone() -> None:
         "city": "Austin",
         "action_type": "Email Sent",
         "source": "Email Outreach",
-        "first_sent_at": "2026-12-19 15:30",
+        "first_sent_at": date(2026, 12, 19),
         "subject": "Quick idea for Acme",
         "opened": "Yes",
         "clicked": "",
         "replied": "No",
         "reply_excerpt": "x" * 300,
-        "last_activity_at": "2026-12-21 05:15",
+        "last_activity_at": date(2026, 12, 21),
         "custom:company_size": "250",
         "custom:missing": "",
     }
@@ -261,9 +266,11 @@ def run(
     name="Outbound",
     mapping=None,
     has_written=False,
+    client=None,
+    tz=UTC_TZ,
 ):
     return sync_tab(
-        fake,
+        client or fake,
         spreadsheet_id=SHEET,
         tab_name="Leads",
         mapping=mapping or suggest_mapping(fake.tabs["Leads"][0]),
@@ -271,7 +278,7 @@ def run(
         has_written=has_written,
         campaign_id=campaign,
         campaign_name=name,
-        tz=UTC_TZ,
+        tz=tz,
         leads=leads,
     )
 
@@ -418,7 +425,7 @@ def test_tab_missing_and_header_removed() -> None:
         exc2.value.code == "mapped_header_missing"
         and "SUBJECT LINE" in exc2.value.message
     )
-    assert "append" not in fake.calls and "update" not in fake.calls
+    assert set(fake.calls) == {"titles", "get"}  # nothing written
 
 
 def test_campaign_column_removed_after_writing_needs_mapping() -> None:
@@ -451,7 +458,7 @@ def test_full_32_column_tab_grows_one_column_then_writes_header() -> None:
     fake.grids["Leads"] = [1000, 32]
     run(fake, [lead(1)])
     assert fake.grids["Leads"] == [1000, 33] and fake.grids.get("Other") is None
-    assert fake.calls.index("append_columns") < fake.calls.index("update")
+    assert fake.calls.index("grow_columns") < fake.calls.index("update")
     assert fake.tabs["Leads"][0][32] == "OUTLY CAMPAIGN"
     assert fake.cell("Leads", 2, "OUTLY CAMPAIGN") == "Outbound [abcd1234]"
 
@@ -461,7 +468,7 @@ def test_grid_error_leaves_no_half_written_header() -> None:
     fake.grids["Leads"] = [1000, 32]
 
     class Refuses(FakeSheets):
-        def append_columns(self, *a, **k):
+        def grow(self, *a, **k):
             raise SheetsError("sheets_request_rejected", "nope")
 
     refusing = Refuses(tabs=fake.tabs, grids=fake.grids)
@@ -485,7 +492,7 @@ def test_existing_campaign_column_needs_no_expansion() -> None:
     run(fake, [lead(1)])
     fake.calls.clear()
     run(fake, [lead(1), lead(2)], has_written=True)
-    assert "append_columns" not in fake.calls and fake.grids["Leads"][1] == 33
+    assert "grow_columns" not in fake.calls and fake.grids["Leads"][1] == 33
     assert len(fake.tabs["Leads"]) == 3
 
 
@@ -572,20 +579,14 @@ def client_for(key_info: dict, responses: list[httpx.Response]):
 
 
 def test_writes_use_raw_input_and_bearer_token(key_info: dict) -> None:
-    client, rec, _ = client_for(
-        key_info, [httpx.Response(200, json={}), httpx.Response(200, json={})]
-    )
+    client, rec, _ = client_for(key_info, [httpx.Response(200, json={})])
     formula = '=HYPERLINK("http://e.vil","click")'
     client.update_ranges(SHEET, [("'Leads'!C2", [[formula]])])
-    client.append_rows(SHEET, "'Leads'!A1", [["a@b.test", formula]])
-    update, append = rec.requests
+    (update,) = rec.requests
     assert json.loads(update.content) == {
         "valueInputOption": "RAW",
         "data": [{"range": "'Leads'!C2", "values": [[formula]]}],
     }
-    assert append.url.params["valueInputOption"] == "RAW"
-    assert append.url.params["insertDataOption"] == "INSERT_ROWS"
-    assert json.loads(append.content)["values"] == [["a@b.test", formula]]
     assert update.headers["Authorization"] == "Bearer tok"
 
 
@@ -638,7 +639,7 @@ def test_batch_get_columns(key_info: dict) -> None:
     ]
 
 
-def test_grid_and_append_columns_requests(key_info: dict) -> None:
+def test_grid_and_grow_requests(key_info: dict) -> None:
     props = {
         "sheets": [
             {"properties": {"sheetId": 0, "title": "Other"}},
@@ -655,7 +656,7 @@ def test_grid_and_append_columns_requests(key_info: dict) -> None:
         key_info, [httpx.Response(200, json=props), httpx.Response(200, json={})]
     )
     assert client.grid(SHEET, "Leads") == (7, 1000, 32)
-    client.append_columns(SHEET, 7, 1)
+    client.grow(SHEET, 7, "COLUMNS", 32, 1)
     get, grow = rec.requests
     assert get.url.params["fields"] == (
         "sheets(properties(sheetId,title,gridProperties))"
@@ -663,6 +664,184 @@ def test_grid_and_append_columns_requests(key_info: dict) -> None:
     assert grow.url.path.endswith(f"{SHEET}:batchUpdate")
     assert json.loads(grow.content) == {
         "requests": [
-            {"appendDimension": {"sheetId": 7, "dimension": "COLUMNS", "length": 1}}
+            {
+                "insertDimension": {
+                    "range": {
+                        "sheetId": 7,
+                        "dimension": "COLUMNS",
+                        "startIndex": 32,
+                        "endIndex": 33,
+                    },
+                    "inheritFromBefore": True,
+                }
+            }
         ]
     }
+
+
+# -- real dates, and formatting never changed: the real client over FakeSheets.handle ----
+
+
+def rest(key_info: dict, fake: FakeSheets) -> HttpSheetsClient:
+    from app.modules.sheets_sync.google_client import ServiceAccount
+
+    return HttpSheetsClient(
+        ServiceAccount(key_info["client_email"], key_info),
+        http=httpx.Client(transport=httpx.MockTransport(fake.handle)),
+        sleep=lambda _s: None,
+    )
+
+
+def paint(fake: FakeSheets, rows: int, cols: int) -> None:
+    """Pre-format rows 2..`rows` of Leads, a distinct style per row and column."""
+    for r in range(1, rows):
+        for c in range(cols):
+            fake.styles[("Leads", r, c)] = f"r{r}c{c}"
+
+
+def operations(fake: FakeSheets) -> list[dict]:
+    """Every spreadsheets.batchUpdate operation sent."""
+    return [
+        op
+        for _, path, body in fake.requests
+        if path.endswith(":batchUpdate") and "/values:" not in path
+        for op in body["requests"]
+    ]
+
+
+def test_date_serial() -> None:
+    assert date_serial(date(1899, 12, 31)) == 1
+    assert date_serial(date(2026, 12, 17)) == 46373
+
+
+def test_dates_are_real_values_in_campaign_timezone(key_info: dict) -> None:
+    fake = sample_sheet()
+    late = LeadFacts(
+        email="a@b.test",
+        first_sent_at=datetime(2026, 12, 16, 20, 0, tzinfo=UTC),  # 01:30 on 17 Dec IST
+        last_activity_at=datetime(2026, 12, 17, 18, 29, tzinfo=UTC),  # 23:59 IST
+    )
+    kolkata = ZoneInfo("Asia/Kolkata")
+    run(fake, [late], client=rest(key_info, fake), tz=kolkata)
+    for header in ("EMAIL SENT DATE", "LAST ACTIVITY DATE"):
+        assert fake.tabs["Leads"][1][SAMPLE.index(header)] == 46373
+        assert fake.cell("Leads", 2, header) == "17-Dec-2026"
+    assert operations(fake)[-1] == {
+        "updateCells": {
+            "start": {
+                "sheetId": 0,
+                "rowIndex": 1,
+                "columnIndex": SAMPLE.index("LAST ACTIVITY DATE"),
+            },
+            "rows": [
+                {
+                    "values": [
+                        {
+                            "userEnteredValue": {"numberValue": 46373},
+                            "userEnteredFormat": {
+                                "numberFormat": {
+                                    "type": "DATE",
+                                    "pattern": "dd-mmm-yyyy",
+                                }
+                            },
+                        }
+                    ]
+                }
+            ],
+            "fields": "userEnteredValue,userEnteredFormat.numberFormat",
+        }
+    }
+    again = run(fake, [late], client=rest(key_info, fake), tz=kolkata, has_written=True)
+    assert (again.updates, again.appends) == ([], [])  # converged
+
+
+def test_old_text_dates_become_real_dates(key_info: dict) -> None:
+    fake = sample_sheet()
+    run(fake, [lead(1)])
+    col = SAMPLE.index("EMAIL SENT DATE")
+    fake.tabs["Leads"][1][col] = "2026-12-19 10:00"
+    plan = run(fake, [lead(1)], client=rest(key_info, fake), has_written=True)
+    assert plan.updates == [(2, col, date(2026, 12, 19))]
+    assert fake.tabs["Leads"][1][col] == date_serial(date(2026, 12, 19))
+
+
+def test_date_like_custom_field_stays_text() -> None:
+    fake = FakeSheets(tabs={"Leads": [["EMAIL", "RENEWAL"]]})
+    run(
+        fake,
+        [lead(1, custom_fields={"renewal": "2026-12-17"})],
+        mapping={"EMAIL": "email", "RENEWAL": "custom:renewal"},
+    )
+    assert fake.tabs["Leads"][1][1] == "2026-12-17" and "dates" not in fake.calls
+
+
+def test_new_rows_fill_preformatted_rows_and_change_no_formatting(
+    key_info: dict,
+) -> None:
+    fake = sample_sheet()
+    fake.grids["Leads"] = [50, 40]
+    paint(fake, 50, 40)
+    team = SAMPLE.index("QUAL STATUS")
+    fake.tabs["Leads"] += [["Sent", "hand@typed.test"], [], ["", "last@typed.test"]]
+    fake.tabs["Leads"].append([""] * team + ["Cold"])  # a prefilled team default
+    styles = dict(fake.styles)
+    client = rest(key_info, fake)
+    plan = run(fake, [lead(1), lead(2)], client=client)
+    assert plan.append_rows == [5, 6]  # below the last EMAIL, not in the row 3 gap
+    assert fake.cell("Leads", 5, "EMAIL") == "Lead1@Target.test"
+    assert fake.cell("Leads", 6, "EMAIL") == "Lead2@Target.test"
+    assert fake.cell("Leads", 5, "QUAL STATUS") == "Cold"
+    run(fake, [lead(1, replied=True), lead(3)], client=client, has_written=True)
+    assert fake.cell("Leads", 7, "EMAIL") == "Lead3@Target.test"
+
+    assert fake.styles == styles and fake.grids["Leads"] == [50, 40]
+    date_cols = {SAMPLE.index("EMAIL SENT DATE"), SAMPLE.index("LAST ACTIVITY DATE")}
+    assert operations(fake)
+    for op in operations(fake):  # the only formatting ever sent is a date's format
+        cells = op["updateCells"]
+        assert cells["fields"] == "userEnteredValue,userEnteredFormat.numberFormat"
+        assert cells["start"]["sheetId"] == 0
+        assert cells["start"]["columnIndex"] in date_cols
+        (value,) = cells["rows"][0]["values"]
+        assert set(value) == {"userEnteredValue", "userEnteredFormat"}
+        assert set(value["userEnteredFormat"]) == {"numberFormat"}
+    assert not any(":append" in path for _, path, _ in fake.requests)
+    assert "INSERT_ROWS" not in json.dumps(fake.requests)
+    assert fake.tabs["Other"] == [["x"]]
+
+
+def test_rows_with_other_content_below_the_data_are_not_overwritten() -> None:
+    fake = sample_sheet()
+    checkbox = [""] * len(SAMPLE)
+    checkbox[SAMPLE.index("OPENED")] = "FALSE"  # unticked: still an empty row
+    fake.tabs["Leads"] += [["Sent", "hand@typed.test"], ["TOTAL"], checkbox]
+    plan = run(fake, [lead(1)])
+    assert plan.append_rows == [4] and fake.tabs["Leads"][2] == ["TOTAL"]
+    assert fake.cell("Leads", 4, "OPENED") == "No"
+
+
+def test_full_grid_grows_at_the_end_with_inherited_formatting(key_info: dict) -> None:
+    fake = sample_sheet()
+    fake.tabs["Leads"] += [["Sent", "a@b.test"], ["Sent", "c@d.test"]]
+    fake.grids["Leads"] = [3, 32]
+    paint(fake, 3, 32)
+    before = dict(fake.styles)
+    run(fake, [lead(1), lead(2)], client=rest(key_info, fake))
+    inserts = [o["insertDimension"] for o in operations(fake) if "insertDimension" in o]
+    assert inserts == [
+        {
+            "range": {
+                "sheetId": 0,
+                "dimension": dimension,
+                "startIndex": start,
+                "endIndex": end,
+            },
+            "inheritFromBefore": True,
+        }
+        for dimension, start, end in (("COLUMNS", 32, 33), ("ROWS", 3, 5))
+    ]
+    assert fake.grids["Leads"] == [5, 33]
+    assert before.items() <= fake.styles.items()
+    assert fake.styles[("Leads", 4, 0)] == "r2c0"  # like the row above
+    assert fake.styles[("Leads", 1, 32)] == "r1c31"  # like the column to its left
+    assert fake.cell("Leads", 5, "OUTLY CAMPAIGN") == "Outbound [abcd1234]"
