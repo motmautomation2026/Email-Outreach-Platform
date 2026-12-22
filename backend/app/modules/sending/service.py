@@ -3,9 +3,10 @@ from __future__ import annotations
 import hashlib
 import logging
 import random
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, TypeVar
 from uuid import UUID, uuid4
 
 from sqlalchemy.orm import Session
@@ -73,6 +74,7 @@ from app.modules.unsubscribe.compliance import (
 )
 
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 CAPACITY_UNIT = "MESSAGE"
 AUTHORIZATION_WINDOW_SECONDS = 30
@@ -486,59 +488,68 @@ class SendingService:
     ) -> SendOutcome:
         provider = ProviderRegistry.get(ctx.mailbox_provider)
 
+        # Everything up to the provider call runs after the authorization commit.
+        # An error escaping here would leave the attempt PREPARED, and recovery
+        # would mark a never-sent message UNKNOWN_OUTCOME (I-90): record it as
+        # not invoked instead, so it is retried.
         try:
             credential, credential_generation = self._load_and_refresh_credential(
                 ctx, provider, credential_generation
             )
-        except _CredentialFailure as exc:
-            applied = self._finalize_not_invoked(ctx, attempt_id, exc)
-            self.session.commit()
-            return SendOutcome(
-                message_id=ctx.message_id,
-                outcome=exc.message_status if applied else "NOOP",
-                reason=exc.error_category if applied else "late_provider_result",
-                attempt_id=attempt_id,
-            )
 
-        # Files are fetched now, outside any DB transaction, and verified against
-        # the digests recorded when they were uploaded. A problem here means the
-        # provider was never invoked, so the message can be failed or retried
-        # without any ambiguity about whether it was sent.
-        try:
+            # Files are fetched now, outside any DB transaction, and verified against
+            # the digests recorded when they were uploaded. A problem here means the
+            # provider was never invoked, so the message can be failed or retried
+            # without any ambiguity about whether it was sent.
             attachments = self._load_attachments(ctx)
-        except _CredentialFailure as exc:
-            applied = self._finalize_not_invoked(ctx, attempt_id, exc)
-            self.session.commit()
+
+            from_address = ctx.frozen_sender_address or ctx.mailbox_original_address
+            # Replies and bounces quote the Message-ID, so every campaign message
+            # must carry one we know. It is stored only together with the result
+            # (finalize): the commit-retry loop below reuses this value, and a later
+            # attempt reuses it only if an earlier result was stored with it (e.g.
+            # UNKNOWN_OUTCOME). Before the provider call it is not persisted
+            # (PROVIDER_ARCHITECTURE.md asks for that; not done yet).
+            rfc_message_id = ctx.rfc_message_id or generate_message_id(from_address)
+            body_html, body_text, extra_headers = self._compose_outbound(
+                ctx, compliance
+            )
+            reply_headers, provider_thread_id, _ = self._thread_context(ctx)
+            envelope = OutboundMessageEnvelope(
+                to_address=ctx.frozen_destination or "",
+                from_address=from_address,
+                from_name=ctx.frozen_sender_name or ctx.mailbox_sender_display_name,
+                subject=ctx.content_subject or "",
+                body_html=body_html,
+                body_text=body_text,
+                rfc_message_id=rfc_message_id,
+                attachments=attachments,
+                extra_headers=extra_headers + reply_headers,
+                provider_thread_id=provider_thread_id,
+                in_reply_to=ctx.thread_in_reply_to if reply_headers else None,
+            )
+        except Exception as exc:  # noqa: BLE001 -- the provider was not called
+            failure = exc
+            if not isinstance(failure, _CredentialFailure):
+                logger.exception(
+                    "Send failed before the provider call; retrying later",
+                    extra={"message_id": str(ctx.message_id)},
+                )
+                self.session.rollback()
+                failure = _CredentialFailure(
+                    error_category="NETWORK_ERROR",
+                    error_code="pre_send_error",
+                    message_status="RETRY_SCHEDULED",
+                )
+            applied = self._persist(
+                ctx, lambda: self._finalize_not_invoked(ctx, attempt_id, failure)
+            )
             return SendOutcome(
                 message_id=ctx.message_id,
-                outcome=exc.message_status if applied else "NOOP",
-                reason=exc.error_category if applied else "late_provider_result",
+                outcome=failure.message_status if applied else "NOOP",
+                reason=failure.error_category if applied else "late_provider_result",
                 attempt_id=attempt_id,
             )
-
-        from_address = ctx.frozen_sender_address or ctx.mailbox_original_address
-        # Replies and bounces quote the Message-ID, so every campaign message
-        # must carry one we know. It is stored only together with the result
-        # (finalize): the commit-retry loop below reuses this value, and a later
-        # attempt reuses it only if an earlier result was stored with it (e.g.
-        # UNKNOWN_OUTCOME). Before the provider call it is not persisted
-        # (PROVIDER_ARCHITECTURE.md asks for that; not done yet).
-        rfc_message_id = ctx.rfc_message_id or generate_message_id(from_address)
-        body_html, body_text, extra_headers = self._compose_outbound(ctx, compliance)
-        reply_headers, provider_thread_id, _ = self._thread_context(ctx)
-        envelope = OutboundMessageEnvelope(
-            to_address=ctx.frozen_destination or "",
-            from_address=from_address,
-            from_name=ctx.frozen_sender_name or ctx.mailbox_sender_display_name,
-            subject=ctx.content_subject or "",
-            body_html=body_html,
-            body_text=body_text,
-            rfc_message_id=rfc_message_id,
-            attachments=attachments,
-            extra_headers=extra_headers + reply_headers,
-            provider_thread_id=provider_thread_id,
-            in_reply_to=ctx.thread_in_reply_to if reply_headers else None,
-        )
 
         try:
             # The deadline lets an adapter refuse to start a send that could still
@@ -568,33 +579,39 @@ class SendingService:
                 error_code=type(exc).__name__,
             )
 
-        outcome = self._finalize_send_result(
-            ctx, attempt_id, send_result, rfc_message_id, credential_generation
+        return self._persist(
+            ctx,
+            lambda: self._finalize_send_result(
+                ctx, attempt_id, send_result, rfc_message_id, credential_generation
+            ),
         )
-        # Commit with retry on transient DB error: if provider accepted but
-        # DB finalization commit experiences a transient glitch, retry commit.
-        # If DB fails permanently, rollback and raise without re-calling provider;
-        # stale execution recovery + reconciliation will safely recover the send.
-        for commit_attempt in range(3):
+
+    def _persist(self, ctx: LoadedSendContext, write: Callable[[], T]) -> T:
+        """Run a result write and commit it, retrying a transient DB error (I-90).
+
+        Workers open a new pooler connection per transaction, so the write itself
+        can fail, not only the commit. Unpersisted, the attempt stays PREPARED and
+        recovery marks the message UNKNOWN_OUTCOME even if it was sent. The write
+        is guarded and idempotent, so redoing it is safe. After the last try the
+        error is raised and recovery + reconciliation take over; the provider is
+        never called again.
+        """
+        for try_number in range(3):
             try:
+                result = write()
                 self.session.commit()
-                break
-            except Exception as commit_err:
+                return result
+            except Exception as err:
                 self.session.rollback()
-                if commit_attempt == 2:
+                if try_number == 2:
                     logger.error(
-                        "Failed to commit attempt finalization after provider call; "
-                        "rolling back to allow recovery/reconciliation safely",
-                        extra={
-                            "message_id": str(ctx.message_id),
-                            "error": str(commit_err),
-                        },
+                        "Failed to persist the send result; leaving it to "
+                        "recovery/reconciliation",
+                        extra={"message_id": str(ctx.message_id), "error": str(err)},
                     )
                     raise
-                self._finalize_send_result(
-                    ctx, attempt_id, send_result, rfc_message_id, credential_generation
-                )
-        return outcome
+                time.sleep(try_number + 1)
+        raise AssertionError("unreachable")
 
     def _load_attachments(
         self, ctx: LoadedSendContext

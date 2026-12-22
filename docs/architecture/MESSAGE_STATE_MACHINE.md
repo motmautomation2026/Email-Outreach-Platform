@@ -66,7 +66,7 @@ Pause, reply, suppression and platform restriction commands use the same gates. 
 
 ## Attempt evidence and reconciliation
 
-Each attempt records PREPARED at authorization, then ACCEPTED, REJECTED, UNKNOWN or NOT_INVOKED evidence. PREPARED does not prove a provider call occurred. Process death between commit and call is indistinguishable from death after acceptance unless additional evidence exists; treat it as unknown. At most one unresolved attempt is permitted per message.
+Each attempt records PREPARED at authorization, then ACCEPTED, REJECTED, UNKNOWN or NOT_INVOKED evidence. PREPARED does not prove a provider call occurred. Process death between commit and call is indistinguishable from death after acceptance unless additional evidence exists; treat it as unknown. A live owner that fails before the call (credential, attachment, compose or database error) records NOT_INVOKED and schedules a retry rather than leaving PREPARED for recovery to mark unknown; a result write is retried before it is abandoned (I-90). At most one unresolved attempt is permitted per message.
 
 Positive evidence may be a successful provider response or a uniquely matched sent-item/message lookup. Store provider request/message/thread identifiers separately from RFC Message-ID; providers may not return all of them. Native idempotency is used only if its exact scope/expiry/content behavior is verified by adapter tests. A reused RFC Message-ID alone is not an idempotency guarantee.
 
