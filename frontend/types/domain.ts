@@ -1156,7 +1156,12 @@ export type CampaignLeadStatus =
   | "BOUNCED"
   | "UNSUBSCRIBED"
   | "EXCLUDED"
-  | "REMOVED";
+  | "REMOVED"
+  | "DELETED";
+
+// current: still in the campaign; removed: removed or deleted since; excluded: not
+// added at capture (I-93).
+export type CampaignLeadsSheetView = "current" | "removed" | "excluded" | "all";
 
 export type CampaignLeadsSheetSort =
   | "added_at"
@@ -1185,6 +1190,8 @@ export type CampaignLeadsSheetRow = {
   last_activity_at: string | null;
   removed_at: string | null;
   removed_by: string | null;
+  // REMOVED/DELETED only: removed from this campaign, archived after capture, or erased.
+  removal_reason?: "removed" | "archived" | "deleted" | null;
   erased: boolean;
 };
 
@@ -1204,6 +1211,7 @@ export type CampaignLeadsSheet = {
     unsubscribed: number;
     excluded: number;
     removed: number;
+    deleted: number;
   };
   total: number;
   limit: number;

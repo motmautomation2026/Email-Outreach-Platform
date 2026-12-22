@@ -392,7 +392,7 @@ def test_sheet_statuses_counts_search_and_columns(session_factory, su, producer)
     su.execute("SET session_replication_role = origin")
     enroll(su, w, 2)
 
-    out = sheet(session_factory, w)
+    out = sheet(session_factory, w, view="all")
     by_lead = {r.lead_id: r for r in out.rows}
     assert by_lead[w.lead_ids[0]].status == "SENT"
     assert by_lead[w.lead_ids[1]].status == "REPLIED"
@@ -457,3 +457,71 @@ def test_sheet_runs_as_app_api_with_rls(session_factory, su) -> None:
     session.rollback()
     session.close()
     assert exc.value.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# views and live statuses (I-93: production feedback on the sheet)
+# ---------------------------------------------------------------------------
+
+
+def _erase(session_factory, su, w: World, i: int) -> None:
+    from app.modules.erasure.service import ErasureService
+
+    address = su.execute("SELECT original_address FROM public.leads WHERE id=%s", [w.lead_ids[i]]).fetchone()[0]
+    session, ctx = api(session_factory, w, "OWNER")
+    try:
+        ErasureService(session).erase_lead(ctx, w.lead_ids[i], address)
+    finally:
+        session.close()
+
+
+def test_default_view_shows_current_leads_and_hides_removed_deleted_and_excluded(session_factory, su, producer) -> None:
+    w = world(su, members=6)
+    for i in range(5):
+        enroll(su, w, i)
+    su.execute("SET session_replication_role = replica")
+    su.execute("UPDATE public.campaign_audience_members SET eligibility_status='EXCLUDED', exclusion_reason='suppressed' WHERE id=%s", [w.member_ids[5]])
+    su.execute("SET session_replication_role = origin")
+    pause(session_factory, su, w)
+    remove(session_factory, w, [w.lead_ids[0]])
+    run_remove_task(session_factory, w, [w.lead_ids[0]])
+    _erase(session_factory, su, w, 1)
+
+    current = sheet(session_factory, w, "OWNER")
+    assert {r.lead_id for r in current.rows} == set(w.lead_ids[2:5])
+    assert current.total == 3 and {r.status for r in current.rows} == {"WILL_SEND"}
+
+    gone = sheet(session_factory, w, "OWNER", view="removed")
+    by_lead = {r.lead_id: r for r in gone.rows}
+    assert set(by_lead) == {w.lead_ids[0], w.lead_ids[1]}
+    removed, deleted = by_lead[w.lead_ids[0]], by_lead[w.lead_ids[1]]
+    assert (removed.status, removed.removal_reason, removed.removed_by) == ("REMOVED", "removed", w.manager)
+    assert (deleted.status, deleted.removal_reason, deleted.removed_by) == ("DELETED", "deleted", w.owner)
+    assert deleted.removed_at is not None and deleted.erased
+
+    assert [r.lead_id for r in sheet(session_factory, w, view="excluded").rows] == [w.lead_ids[5]]
+    counts = current.counts
+    assert (counts.total, counts.will_send, counts.removed, counts.deleted, counts.excluded) == (6, 3, 1, 1, 1)
+
+
+def test_leads_skipped_at_enroll_are_not_shown_as_will_send(session_factory, su, producer) -> None:
+    """Accepted at capture, then archived or unsubscribed, so never enrolled."""
+    w = world(su, members=3)
+    enroll(su, w, 0)
+    su.execute("SET session_replication_role = replica")
+    su.execute("UPDATE public.leads SET status='ARCHIVED', archived_at=now() WHERE id=%s", [w.lead_ids[1]])
+    _insert(su, "suppressions", workspace_id=w.ws, address_id=w.address_ids[2], reason="MANUAL", status="ACTIVE")
+    su.execute("SET session_replication_role = origin")
+
+    by_lead = {r.lead_id: r for r in sheet(session_factory, w, view="all").rows}
+    assert by_lead[w.lead_ids[0]].status == "WILL_SEND"
+    assert (by_lead[w.lead_ids[1]].status, by_lead[w.lead_ids[1]].removal_reason) == ("REMOVED", "archived")
+    assert by_lead[w.lead_ids[2]].status == "UNSUBSCRIBED"
+
+
+def test_an_explicit_status_filter_wins_over_the_view(session_factory, su, producer) -> None:
+    w = world(su, members=2)
+    enroll(su, w, 0)
+    pause(session_factory, su, w)
+    _erase(session_factory, su, w, 1)
+    assert [r.status for r in sheet(session_factory, w, status="DELETED").rows] == ["DELETED"]

@@ -24,8 +24,23 @@ from app.modules.templates.variables import (
 from app.schemas.leads import LeadOut, LeadUpdateIn
 
 SheetStatus = Literal[
-    "WILL_SEND", "SENT", "REPLIED", "BOUNCED", "UNSUBSCRIBED", "EXCLUDED", "REMOVED"
+    "WILL_SEND",
+    "SENT",
+    "REPLIED",
+    "BOUNCED",
+    "UNSUBSCRIBED",
+    "EXCLUDED",
+    "REMOVED",
+    "DELETED",
 ]
+# current: still in the campaign (the default); removed: removed from it or deleted
+# (erased) since; excluded: not added at capture; all: everything (I-93).
+SheetView = Literal["current", "removed", "excluded", "all"]
+_VIEW_STATUSES: dict[str, tuple[str, ...]] = {
+    "current": ("WILL_SEND", "SENT", "REPLIED", "BOUNCED", "UNSUBSCRIBED"),
+    "removed": ("REMOVED", "DELETED"),
+    "excluded": ("EXCLUDED",),
+}
 SheetSort = Literal[
     "added_at", "email", "first_name", "last_name", "company", "status", "last_activity"
 ]
@@ -65,6 +80,7 @@ class SheetCounts(BaseModel):
     unsubscribed: int = 0
     excluded: int = 0
     removed: int = 0
+    deleted: int = 0
 
 
 class SheetRow(BaseModel):
@@ -84,6 +100,9 @@ class SheetRow(BaseModel):
     last_activity_at: datetime | None
     removed_at: datetime | None
     removed_by: UUID | None
+    # REMOVED/DELETED only: removed (from this campaign), archived (after capture,
+    # so never enrolled) or deleted (erased everywhere).
+    removal_reason: Literal["removed", "archived", "deleted"] | None = None
     erased: bool
 
 
@@ -148,7 +167,8 @@ auds AS (
 ),
 members AS (
     SELECT DISTINCT ON (am.lead_id)
-           am.id AS member_id, am.lead_id, am.audience_id, am.capture_ordinal,
+           am.id AS member_id, am.lead_id, am.address_id, am.audience_id,
+           am.capture_ordinal,
            am.eligibility_status, am.exclusion_reason, am.created_at AS added_at
     FROM campaign_audience_members am
     JOIN auds ON auds.id = am.audience_id
@@ -177,14 +197,29 @@ rows AS (
     SELECT m.*, l.version AS lead_version, l.original_address AS email,
            l.first_name, l.last_name, l.company, l.phone, l.title,
            {profile_columns}, l.custom_fields,
-           l.erased_at IS NOT NULL AS erased,
+           l.erased_at IS NOT NULL AS erased, l.erased_at,
+           l.archived_at AS lead_archived_at,
            e.updated_at AS enrollment_updated_at,
            GREATEST(s.last_sent_at, oc.last_outcome_at) AS last_activity_at,
            CASE
-               WHEN l.erased_at IS NOT NULL
-                    OR e.stop_reason IN ('REMOVED', 'ERASED') THEN 'REMOVED'
+               WHEN l.erased_at IS NOT NULL OR e.stop_reason = 'ERASED' THEN 'deleted'
+               WHEN e.stop_reason = 'REMOVED' THEN 'removed'
+               -- Archived after capture: planning skips it (I-92).
+               WHEN e.id IS NULL AND m.eligibility_status = 'ACCEPTED'
+                    AND l.status = 'ARCHIVED' THEN 'archived'
+           END AS removal_reason,
+           CASE
+               WHEN l.erased_at IS NOT NULL OR e.stop_reason = 'ERASED' THEN 'DELETED'
+               WHEN e.stop_reason = 'REMOVED' THEN 'REMOVED'
                WHEN m.eligibility_status <> 'ACCEPTED' THEN 'EXCLUDED'
-               WHEN oc.unsubscribed THEN 'UNSUBSCRIBED'
+               WHEN e.id IS NULL AND l.status = 'ARCHIVED' THEN 'REMOVED'
+               -- Unsubscribed by reply/complaint, or suppressed after capture
+               -- (then never sent to, and skipped at enroll if not yet enrolled).
+               WHEN oc.unsubscribed OR EXISTS (
+                   SELECT 1 FROM suppressions sp
+                   WHERE sp.workspace_id = :ws AND sp.address_id = m.address_id
+                     AND sp.status = 'ACTIVE'
+               ) THEN 'UNSUBSCRIBED'
                WHEN oc.bounced THEN 'BOUNCED'
                WHEN oc.replied THEN 'REPLIED'
                WHEN s.sent_count > 0 THEN 'SENT'
@@ -201,7 +236,8 @@ rows AS (
 ranked AS (
     SELECT rows.*,
            array_position(ARRAY['WILL_SEND','SENT','REPLIED','BOUNCED',
-                                'UNSUBSCRIBED','EXCLUDED','REMOVED'], status)
+                                'UNSUBSCRIBED','EXCLUDED','REMOVED','DELETED'],
+                          status)
                AS status_rank
     FROM rows
 )
@@ -221,6 +257,7 @@ class CampaignLeadsSheetService:
         *,
         q: str | None = None,
         status: SheetStatus | None = None,
+        view: SheetView = "current",
         source_id: UUID | None = None,
         sort: SheetSort = "added_at",
         direction: Literal["asc", "desc"] = "asc",
@@ -257,9 +294,12 @@ class CampaignLeadsSheetService:
                 q.strip().replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
             )
             params["q"] = f"%{escaped}%"
-        if status:
+        if status:  # an explicit status wins over the view
             where.append("r.status = :status")
             params["status"] = status
+        elif view != "all":
+            where.append("r.status = ANY(CAST(:view_statuses AS text[]))")
+            params["view_statuses"] = list(_VIEW_STATUSES[view])
         if source_id:
             where.append(
                 "EXISTS (SELECT 1 FROM lead_list_memberships lm"
@@ -293,8 +333,9 @@ class CampaignLeadsSheetService:
                     WHERE cs.workspace_id = :ws AND cs.audience_id = p.audience_id
                    ) AS source,
                    rm.actor_id AS removed_by,
-                   CASE WHEN p.status = 'REMOVED'
-                        THEN COALESCE(rm.recorded_at, p.enrollment_updated_at)
+                   CASE WHEN p.status IN ('REMOVED', 'DELETED')
+                        THEN COALESCE(rm.recorded_at, p.erased_at,
+                                      p.enrollment_updated_at, p.lead_archived_at)
                    END AS removed_at
             FROM page p
             -- Who removed or deleted the lead. audit_events is readable only
@@ -310,7 +351,7 @@ class CampaignLeadsSheetService:
                            AND ae.action = 'lead.erase'))
                 ORDER BY ae.recorded_at DESC
                 LIMIT 1
-            ) rm ON p.status = 'REMOVED'
+            ) rm ON p.status IN ('REMOVED', 'DELETED')
             ORDER BY {order.replace("r.", "p.")}
             """  # noqa: S608 -- only whitelisted fragments are interpolated
         )
@@ -543,5 +584,6 @@ def _row(r: Any, columns: list[SheetColumn]) -> SheetRow:
         last_activity_at=r["last_activity_at"],
         removed_at=r["removed_at"],
         removed_by=r["removed_by"],
+        removal_reason=r["removal_reason"],
         erased=bool(r["erased"]),
     )

@@ -15,6 +15,7 @@ const api = vi.hoisted(() => ({
   listSupplements: vi.fn(),
   selectSupplement: vi.fn(),
   enrollSupplement: vi.fn(),
+  getCampaignLeadsSheet: vi.fn(),
 }));
 vi.mock("@/lib/campaigns-api", () => api);
 
@@ -53,6 +54,11 @@ function renderPage(status: string, role: string, audience: Record<string, unkno
     ...audience,
   });
   api.listSupplements.mockResolvedValue([]);
+  api.getCampaignLeadsSheet.mockResolvedValue({
+    campaign_status: status, editable: false, read_only_reason: null, can_remove: false,
+    columns: [], sources: [], total: 0, limit: 1, offset: 0, rows: [],
+    counts: { total: 96, will_send: 2, sent: 0, replied: 0, bounced: 0, unsubscribed: 0, excluded: 1, removed: 0, deleted: 94 },
+  });
   leadsApi.listLeadLists.mockResolvedValue({ items: [], next_cursor: null });
   leadsApi.listLeads.mockResolvedValue({ items: [], next_cursor: null });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -101,5 +107,19 @@ describe("Audience tab", () => {
     renderPage("PAUSED", "MEMBER");
     expect(await screen.findByText(/Only a manager can add leads to a paused campaign/i)).toBeVisible();
     expect(screen.queryByText("Add leads")).not.toBeInTheDocument();
+  });
+
+  it("shows live numbers on the audience card, counting leads deleted or removed since", async () => {
+    renderPage("PAUSED", "MANAGER", { accepted_count: 96, excluded_count: 1 });
+    expect(
+      await screen.findByText("2 leads will be emailed · 1 excluded · 94 removed, deleted or unsubscribed"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/96 eligible/)).not.toBeInTheDocument();
+  });
+
+  it("offers Upload CSV on the Add leads card of a paused campaign", async () => {
+    renderPage("PAUSED", "MANAGER");
+    expect(await screen.findByText("Add leads")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Upload CSV" })).toBeInTheDocument();
   });
 });

@@ -1,22 +1,27 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { CheckCircle2, Loader2 } from "lucide-react";
 
 import { NewImportPageClient } from "@/app/app/leads/imports/new/new-import-page-client";
+import { REASON_LABELS } from "@/components/campaigns/add-leads-panel";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { ApiError } from "@/lib/api-client";
 import {
   commitAudience,
+  enrollSupplement,
   getAudienceCaptureStatus,
   getCommittedAudience,
+  listSupplements,
   selectAudience,
+  selectSupplement,
 } from "@/lib/campaigns-api";
 import { getImport } from "@/lib/imports-api";
 import { createLeadList } from "@/lib/leads-api";
-import type { CampaignAudience, ImportJob } from "@/types/domain";
+import type { CampaignAudience, CampaignSupplement, ImportJob } from "@/types/domain";
 
 const POLL_MS = 1500;
 const MAX_WAIT_MS = 15 * 60 * 1000;
@@ -30,6 +35,9 @@ type AudienceCsvImportDialogProps = {
   workspaceId: string;
   campaignId: string;
   campaignName: string;
+  // "audience": a draft's audience becomes "what it was, plus this file".
+  // "supplement": a paused campaign takes the file's leads as added leads (I-93).
+  mode?: "audience" | "supplement";
   // Called whenever the audience or the lead lists may have changed.
   onChanged: () => void;
 };
@@ -68,13 +76,15 @@ export function AudienceCsvImportDialog({
   workspaceId,
   campaignId,
   campaignName,
+  mode = "audience",
   onChanged,
 }: AudienceCsvImportDialogProps) {
   const [phase, setPhase] = useState<Phase>("wizard");
   const [attempt, setAttempt] = useState(0);
   const [progress, setProgress] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<string | null>(null);
+  const [result, setResult] = useState<string[]>([]);
+  const [importId, setImportId] = useState<string | null>(null);
   const alive = useRef(true);
   const wasOpen = useRef(false);
 
@@ -96,7 +106,8 @@ export function AudienceCsvImportDialog({
     setAttempt((n) => n + 1);
     setProgress("");
     setError(null);
-    setResult(null);
+    setResult([]);
+    setImportId(null);
   }
 
   function fail(err: unknown, leadsSaved: boolean) {
@@ -143,6 +154,63 @@ export function AudienceCsvImportDialog({
     throw new Error("Capturing the audience is taking longer than expected.");
   }
 
+  async function waitForSupplement(
+    id: string,
+    done: (item: CampaignSupplement) => boolean,
+  ): Promise<CampaignSupplement> {
+    const deadline = Date.now() + MAX_WAIT_MS;
+    while (alive.current && Date.now() < deadline) {
+      const item = (await listSupplements(workspaceId, campaignId)).find((s) => s.id === id);
+      if (!item) throw new Error("The added leads could not be found.");
+      if (done(item)) return item;
+      setProgress(
+        item.status === "CAPTURING"
+          ? `Checking the leads... (${item.processed_count} of ${item.total_candidates ?? "?"})`
+          : `Adding leads to the campaign... (${item.enrolled_count + item.skipped_count} of ${item.accepted_count ?? "?"})`,
+      );
+      await sleep(POLL_MS);
+    }
+    throw new Error("Adding the leads is taking longer than expected.");
+  }
+
+  // Same steps as "Add leads" from a list: check, then enroll and prepare (ADR-0020).
+  async function addAsSupplement(listId: string): Promise<string[]> {
+    setPhase("capturing");
+    setProgress("Checking the leads...");
+    const started = await selectSupplement(workspaceId, campaignId, {
+      list_ids: [listId],
+      lead_ids: [],
+    });
+    onChanged();
+    let item = await waitForSupplement(started.id, (s) => s.status !== "CAPTURING");
+    if (item.status !== "READY") {
+      throw new Error(item.error_reason ?? `Checking the leads ${item.status.toLowerCase()}.`);
+    }
+    const settled = (s: CampaignSupplement) =>
+      s.enroll_state === "FAILED" ||
+      s.render_state === "FAILED" ||
+      (s.enroll_state === "READY" && s.render_state === "READY");
+    if ((item.accepted_count ?? 0) > 0) {
+      setProgress("Adding leads to the campaign...");
+      await enrollSupplement(workspaceId, campaignId, item.id);
+      onChanged();
+      item = await waitForSupplement(item.id, settled);
+      if (item.enroll_state === "FAILED" || item.render_state === "FAILED") {
+        throw new Error(item.error_reason ?? "Adding the leads failed. Retry from Add leads.");
+      }
+    }
+    const reasons = Object.entries(item.exclusions)
+      .filter(([, n]) => n > 0)
+      .map(([reason, n]) => `${n} ${REASON_LABELS[reason] ?? reason.replace(/_/g, " ")}`);
+    return [
+      `${item.enrolled_count} lead${item.enrolled_count === 1 ? "" : "s"} added to the campaign.`,
+      ...(reasons.length > 0 ? [`Not added: ${reasons.join(", ")}.`] : []),
+      ...(item.skipped_count > 0
+        ? [`${item.skipped_count} deleted, archived or unsubscribed after they were checked.`]
+        : []),
+    ];
+  }
+
   async function handleImported(job: ImportJob) {
     const listId = job.list_id;
     let leadsSaved = false;
@@ -159,6 +227,24 @@ export function AudienceCsvImportDialog({
         throw new Error("No valid leads were found in that file, so nothing was added.");
       }
       leadsSaved = true;
+      // Only linked when there are skipped rows to explain.
+      setImportId(finished.rejected_rows > 0 ? finished.id : null);
+      const imported =
+        `Imported ${finished.accepted_rows} new lead${finished.accepted_rows === 1 ? "" : "s"}` +
+        (finished.duplicate_rows > 0 ? ` (${finished.duplicate_rows} already existed)` : "") +
+        (finished.rejected_rows > 0
+          ? `, ${finished.rejected_rows} row${finished.rejected_rows === 1 ? "" : "s"} skipped`
+          : "") +
+        ".";
+
+      if (mode === "supplement") {
+        const added = await addAsSupplement(listId);
+        onChanged();
+        if (!alive.current) return;
+        setResult([imported, ...added]);
+        setPhase("done");
+        return;
+      }
 
       // Read the audience as it is now: it may have changed since this page loaded.
       setPhase("capturing");
@@ -179,12 +265,9 @@ export function AudienceCsvImportDialog({
       await commitAudience(workspaceId, campaignId, settled.id);
       onChanged();
       if (!alive.current) return;
-      setResult(
-        `Imported ${finished.accepted_rows} new lead${finished.accepted_rows === 1 ? "" : "s"}` +
-          (finished.duplicate_rows > 0 ? ` (${finished.duplicate_rows} already existed)` : "") +
-          (finished.rejected_rows > 0 ? `, ${finished.rejected_rows} rows skipped` : "") +
-          `. The campaign audience now has ${settled.accepted_count ?? 0} eligible lead${settled.accepted_count === 1 ? "" : "s"}.`,
-      );
+      setResult([
+        `${imported} The campaign audience now has ${settled.accepted_count ?? 0} eligible lead${settled.accepted_count === 1 ? "" : "s"}.`,
+      ]);
       setPhase("done");
     } catch (err) {
       fail(err, leadsSaved);
@@ -206,8 +289,9 @@ export function AudienceCsvImportDialog({
         {phase === "wizard" && (
           <>
             <p className="px-1 text-sm text-slate-500">
-              The leads in your file are added to this campaign&apos;s audience, on top of
-              whatever is already selected. You can import as many files as you like.
+              {mode === "supplement"
+                ? "The leads in your file are saved as a new lead list and added to this campaign. Leads already in it, unsubscribed or without a valid address are left out."
+                : "The leads in your file are added to this campaign's audience, on top of whatever is already selected. You can import as many files as you like."}
             </p>
             <NewImportPageClient
               key={attempt}
@@ -237,7 +321,19 @@ export function AudienceCsvImportDialog({
           <div className="space-y-4">
             <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-              <p>{result}</p>
+              <div className="space-y-1">
+                {result.map((line) => (
+                  <p key={line}>{line}</p>
+                ))}
+                {importId ? (
+                  <Link
+                    href={`/app/leads/imports/${importId}`}
+                    className="font-medium underline"
+                  >
+                    See why rows were skipped
+                  </Link>
+                ) : null}
+              </div>
             </div>
             <div className="flex justify-end gap-2">
               <Button type="button" variant="outline" onClick={startOver}>

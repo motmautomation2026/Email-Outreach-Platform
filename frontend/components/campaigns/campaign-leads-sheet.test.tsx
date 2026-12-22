@@ -53,7 +53,7 @@ function sheet(overrides: Partial<Sheet> = {}): Sheet {
     can_remove: true,
     columns: [{ key: "custom.industry", label: "industry" }],
     sources: [{ id: "list-1", name: "Q4 list" }],
-    counts: { total: 1, will_send: 1, sent: 0, replied: 0, bounced: 0, unsubscribed: 0, excluded: 0, removed: 0 },
+    counts: { total: 1, will_send: 1, sent: 0, replied: 0, bounced: 0, unsubscribed: 0, excluded: 0, removed: 0, deleted: 0 },
     total: 1,
     limit: 50,
     offset: 0,
@@ -101,6 +101,8 @@ describe("CampaignLeadsSheet", () => {
     api.updateCampaignLead.mockResolvedValue({ id: "lead-1", version: 4 });
     renderSheet();
 
+    await user.click(await screen.findByRole("button", { name: "Columns" }));
+    await user.click(screen.getByRole("checkbox", { name: "industry" }));
     await user.click(await screen.findByRole("button", { name: "Edit industry for sarah@acme.test" }));
     const input = screen.getByRole("textbox", { name: "industry for sarah@acme.test" });
     await user.clear(input);
@@ -166,8 +168,12 @@ describe("CampaignLeadsSheet", () => {
     renderSheet();
 
     await user.click(await screen.findByRole("checkbox", { name: "Select sarah@acme.test" }));
-    await user.click(screen.getByRole("button", { name: "Delete lead" }));
+    await user.click(screen.getByRole("button", { name: "More actions for selected leads" }));
+    await user.click(screen.getByRole("menuitem", { name: "Delete permanently" }));
     const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(
+      "This erases the lead from Outly everywhere, including other campaigns and lists. It can't be undone.",
+    );
     const confirm = within(dialog).getByRole("button", { name: "Delete permanently" });
     await user.type(within(dialog).getByRole("textbox"), "DELETE");
     expect(confirm).toBeDisabled();
@@ -176,20 +182,101 @@ describe("CampaignLeadsSheet", () => {
     expect(confirm).toBeEnabled();
   });
 
-  it("asks the server for the filtered page when a status tile is clicked", async () => {
+  it("shows current leads by default and the removed and deleted ones behind their own tab", async () => {
     const user = userEvent.setup();
-    api.getCampaignLeadsSheet.mockResolvedValue(sheet());
+    api.getCampaignLeadsSheet.mockImplementation((_ws: string, _c: string, params: { view?: string }) =>
+      Promise.resolve(
+        params.view === "removed"
+          ? sheet({
+              rows: [
+                {
+                  ...ROW,
+                  status: "DELETED",
+                  erased: true,
+                  removal_reason: "deleted",
+                  removed_at: "2026-12-22T09:49:00Z",
+                },
+              ],
+            })
+          : sheet(),
+      ),
+    );
     renderSheet();
 
     await screen.findByText("sarah@acme.test");
-    await user.click(screen.getByRole("button", { name: /Removed/ }));
+    expect(api.getCampaignLeadsSheet).toHaveBeenLastCalledWith(
+      "ws-1", "camp-1", expect.objectContaining({ view: "current" }),
+    );
+    expect(screen.getByRole("button", { name: /In campaign/ })).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(screen.getByRole("button", { name: /Removed & deleted/ }));
     await waitFor(() =>
       expect(api.getCampaignLeadsSheet).toHaveBeenLastCalledWith(
-        "ws-1",
-        "camp-1",
-        expect.objectContaining({ status: "REMOVED", offset: 0 }),
+        "ws-1", "camp-1", expect.objectContaining({ view: "removed", offset: 0 }),
       ),
     );
-    expect(await screen.findByText("Removed by")).toBeInTheDocument();
+    expect(await screen.findByText("Deleted from Outly")).toBeInTheDocument();
+    expect(screen.getByText("Removed by")).toBeInTheDocument();
+    expect(screen.getByText("When")).toBeInTheDocument();
+  });
+
+  it("uses plain status labels with a short explanation", async () => {
+    api.getCampaignLeadsSheet.mockResolvedValue(sheet());
+    renderSheet();
+    const badge = await screen.findByTitle(/next email/i);
+    expect(badge).toHaveTextContent("Will send");
+  });
+
+  it("shows email, name, company, status, source and added by default; the rest via Columns", async () => {
+    api.getCampaignLeadsSheet.mockResolvedValue(sheet());
+    renderSheet();
+    await screen.findByText("sarah@acme.test");
+    const headers = screen.getAllByRole("columnheader").map((h) => h.textContent?.trim());
+    expect(headers).toEqual(["", "Email", "First name", "Last name", "Company", "Status", "Source", "Added"]);
+  });
+
+  it("makes Remove from campaign the main action and keeps Delete permanently in More", async () => {
+    const user = userEvent.setup();
+    api.getCampaignLeadsSheet.mockResolvedValue(sheet());
+    renderSheet();
+    await user.click(await screen.findByRole("checkbox", { name: "Select sarah@acme.test" }));
+    expect(screen.getByRole("button", { name: "Remove from campaign" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Delete/ })).not.toBeInTheDocument();
+  });
+
+  it("explains an empty campaign", async () => {
+    api.getCampaignLeadsSheet.mockResolvedValue(
+      sheet({ rows: [], total: 0, counts: { ...sheet().counts, total: 0, will_send: 0 } }),
+    );
+    renderSheet();
+    expect(await screen.findByText("No leads in this campaign yet")).toBeInTheDocument();
+  });
+
+  it("offers to clear a search that matches nothing", async () => {
+    const user = userEvent.setup();
+    api.getCampaignLeadsSheet.mockImplementation((_ws: string, _c: string, params: { q?: string }) =>
+      Promise.resolve(params.q ? sheet({ rows: [], total: 0 }) : sheet()),
+    );
+    renderSheet();
+    await screen.findByText("sarah@acme.test");
+    await user.type(screen.getByRole("textbox", { name: "Search leads" }), "zzz");
+    expect(await screen.findByText("No leads match your search or filters.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(await screen.findByText("sarah@acme.test")).toBeInTheDocument();
+  });
+
+  it("points to the removed and deleted leads when most of the campaign is gone", async () => {
+    const user = userEvent.setup();
+    api.getCampaignLeadsSheet.mockResolvedValue(
+      sheet({ counts: { ...sheet().counts, total: 96, will_send: 2, deleted: 94 } }),
+    );
+    renderSheet();
+    expect(await screen.findByText(/94 leads were removed or deleted from this campaign/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Show them" }));
+    await waitFor(() =>
+      expect(api.getCampaignLeadsSheet).toHaveBeenLastCalledWith(
+        "ws-1", "camp-1", expect.objectContaining({ view: "removed" }),
+      ),
+    );
   });
 });

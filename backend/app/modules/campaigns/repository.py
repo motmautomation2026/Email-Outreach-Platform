@@ -2304,7 +2304,8 @@ class CampaignRepository:
         self, *, workspace_id: UUID, campaign_id: UUID, activation_id: UUID
     ) -> list[RowMapping]:
         """FAILED ENROLL/RENDER jobs of the current activation, its own (audience_id
-        NULL) and its supplements', oldest first: what "Retry preparation" re-runs."""
+        NULL) and its supplements': what "Retry preparation" re-runs. Most recently
+        failed first, so the banner shows the current reason, not an older one."""
         return list(
             self.session.execute(
                 text(
@@ -2314,7 +2315,7 @@ class CampaignRepository:
                     WHERE workspace_id = :workspace_id AND campaign_id = :campaign_id
                       AND activation_id = :activation_id
                       AND phase IN ('ENROLL', 'RENDER') AND state = 'FAILED'
-                    ORDER BY created_at, id
+                    ORDER BY updated_at DESC, id
                     """
                 ),
                 {

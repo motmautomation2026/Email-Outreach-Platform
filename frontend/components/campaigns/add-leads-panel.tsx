@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Loader2, UserPlus, XCircle } from "lucide-react";
+import { CheckCircle2, FileUp, Loader2, UserPlus, XCircle } from "lucide-react";
 
 import { AudiencePicker } from "@/components/campaigns/audience-picker";
 import { Alert } from "@/components/ui/alert";
@@ -17,7 +17,7 @@ import {
 import { errorMessage } from "@/lib/errors";
 import type { CampaignSupplement } from "@/types/domain";
 
-const REASON_LABELS: Record<string, string> = {
+export const REASON_LABELS: Record<string, string> = {
   already_enrolled: "already in this campaign",
   suppressed: "suppressed (unsubscribed, bounced or blocked)",
   archived_lead: "archived",
@@ -156,9 +156,12 @@ function SupplementCard({
 export function AddLeadsPanel({
   workspaceId,
   campaignId,
+  onUploadCsv,
 }: {
   workspaceId: string;
   campaignId: string;
+  // Opens the CSV import, whose leads are then added like a list (I-93).
+  onUploadCsv?: () => void;
 }) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -230,10 +233,18 @@ export function AddLeadsPanel({
 
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-card">
-      <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-        <UserPlus className="h-4 w-4 text-slate-500" aria-hidden="true" />
-        Add leads
-      </h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+          <UserPlus className="h-4 w-4 text-slate-500" aria-hidden="true" />
+          Add leads
+        </h3>
+        {onUploadCsv ? (
+          <Button type="button" size="sm" variant="outline" onClick={onUploadCsv}>
+            <FileUp className="mr-1.5 h-4 w-4" aria-hidden="true" />
+            Upload CSV
+          </Button>
+        ) : null}
+      </div>
       <p className="mt-1 text-xs text-slate-500">
         New leads join the leads already in this campaign; nothing about them changes. Anyone
         already in the campaign, suppressed or archived is skipped. Added leads are sent after

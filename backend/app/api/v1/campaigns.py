@@ -32,6 +32,7 @@ from app.modules.campaigns.leads_sheet import (
     CampaignLeadUpdateIn,
     SheetSort,
     SheetStatus,
+    SheetView,
 )
 from app.modules.campaigns.mailbox_service import CampaignMailboxService
 from app.modules.campaigns.preflight import PreflightService
@@ -707,6 +708,7 @@ def get_campaign_leads_sheet(
     campaign_id: UUID,
     q: str | None = Query(default=None, max_length=200),
     status_filter: SheetStatus | None = Query(default=None, alias="status"),
+    view: SheetView = "current",
     source_id: UUID | None = None,
     sort: SheetSort = "added_at",
     direction: Literal["asc", "desc"] = "asc",
@@ -720,6 +722,7 @@ def get_campaign_leads_sheet(
         campaign_id,
         q=q,
         status=status_filter,
+        view=view,
         source_id=source_id,
         sort=sort,
         direction=direction,

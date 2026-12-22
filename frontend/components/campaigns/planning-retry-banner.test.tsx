@@ -62,6 +62,23 @@ describe("PlanningRetryBanner", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: /Retrying/ })).toBeDisabled());
   });
 
+  it("clears the old reason on retry and shows the new one if it fails again", async () => {
+    const user = userEvent.setup();
+    api.getCampaignPlanning.mockResolvedValue(FAILED);
+    api.retryCampaignPlanning.mockResolvedValue(FAILED);
+    renderBanner();
+
+    await user.click(await screen.findByRole("button", { name: /Retry preparation/ }));
+    await waitFor(() =>
+      expect(screen.queryByText("Database busy, retried 3 times")).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText(/previous error is cleared/i)).toBeInTheDocument();
+
+    api.getCampaignPlanning.mockResolvedValue({ ...FAILED, failure_reason: "Lead list was deleted" });
+    expect(await screen.findByText("Lead list was deleted", {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Retry preparation/ })).toBeEnabled();
+  }, 10000);
+
   it("reports a failed retry", async () => {
     const user = userEvent.setup();
     api.getCampaignPlanning.mockResolvedValue(FAILED);

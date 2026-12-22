@@ -1,19 +1,22 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   keepPreviousData,
   useMutation,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Columns3 } from "lucide-react";
+import { ArrowDown, ArrowUp, Columns3, Users } from "lucide-react";
 
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { DropdownMenu } from "@/components/ui/dropdown-menu";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { SelectionBar } from "@/components/ui/selection-bar";
 import { StatusBadge, type Tone } from "@/components/ui/status-badge";
 import { useToast } from "@/components/ui/toast";
@@ -35,41 +38,92 @@ import type {
   CampaignLeadsSheet,
   CampaignLeadsSheetRow,
   CampaignLeadsSheetSort,
+  CampaignLeadsSheetView,
   LeadBulkDeleteResult,
 } from "@/types/domain";
 
 const PAGE_SIZE = 50;
 
-const STATUS: Record<CampaignLeadStatus, { label: string; tone: Tone }> = {
-  WILL_SEND: { label: "Will send", tone: "brand" },
-  SENT: { label: "Sent", tone: "success" },
-  REPLIED: { label: "Replied", tone: "success" },
-  BOUNCED: { label: "Bounced", tone: "danger" },
-  UNSUBSCRIBED: { label: "Unsubscribed", tone: "warning" },
-  EXCLUDED: { label: "Excluded", tone: "muted" },
-  REMOVED: { label: "Removed", tone: "neutral" },
+// Plain words, each with a one-line explanation shown on hover (I-93).
+const STATUS: Record<CampaignLeadStatus, { label: string; tone: Tone; hint: string }> = {
+  WILL_SEND: {
+    label: "Will send",
+    tone: "brand",
+    hint: "Gets the next email when the campaign runs.",
+  },
+  SENT: {
+    label: "Sent",
+    tone: "success",
+    hint: "Has been emailed. Follow-ups continue unless they reply.",
+  },
+  REPLIED: { label: "Replied", tone: "success", hint: "Replied, so gets no more emails." },
+  BOUNCED: {
+    label: "Bounced",
+    tone: "danger",
+    hint: "The email could not be delivered, so no more are sent.",
+  },
+  UNSUBSCRIBED: {
+    label: "Unsubscribed",
+    tone: "warning",
+    hint: "Unsubscribed or blocked. Never emailed again.",
+  },
+  EXCLUDED: {
+    label: "Not added",
+    tone: "muted",
+    hint: "Left out when the leads were checked, for the reason shown.",
+  },
+  REMOVED: {
+    label: "Removed",
+    tone: "neutral",
+    hint: "No longer in this campaign. The lead stays in your workspace.",
+  },
+  DELETED: {
+    label: "Deleted",
+    tone: "neutral",
+    hint: "Erased from Outly everywhere. Nothing is sent.",
+  },
 };
 
-const COUNT_TILES: {
-  key: keyof CampaignLeadsSheet["counts"];
-  label: string;
-  status?: CampaignLeadStatus;
-}[] = [
-  { key: "total", label: "Total" },
-  { key: "will_send", label: "Will send", status: "WILL_SEND" },
-  { key: "sent", label: "Sent", status: "SENT" },
-  { key: "replied", label: "Replied", status: "REPLIED" },
-  { key: "excluded", label: "Excluded", status: "EXCLUDED" },
-  { key: "removed", label: "Removed", status: "REMOVED" },
-];
+const VIEW_STATUSES: Record<Exclude<CampaignLeadsSheetView, "all">, CampaignLeadStatus[]> = {
+  current: ["WILL_SEND", "SENT", "REPLIED", "BOUNCED", "UNSUBSCRIBED"],
+  removed: ["REMOVED", "DELETED"],
+  excluded: ["EXCLUDED"],
+};
+
+const REMOVAL_REASON: Record<string, string> = {
+  removed: "Removed from this campaign",
+  archived: "Archived after it was added",
+  deleted: "Deleted from Outly",
+};
+
+type View = Exclude<CampaignLeadsSheetView, "all">;
 
 type Column = {
   key: string;
   label: string;
   sort?: CampaignLeadsSheetSort;
   editable?: boolean;
+  // Off until turned on in Columns (default: email, name, company, status, source, added).
+  hiddenByDefault?: boolean;
   get: (row: CampaignLeadsSheetRow) => unknown;
+  render?: (row: CampaignLeadsSheetRow) => ReactNode;
 };
+
+function StatusCell({ row }: { row: CampaignLeadsSheetRow }) {
+  const meta = STATUS[row.status];
+  return (
+    <span className="whitespace-nowrap">
+      <span title={meta.hint}>
+        <StatusBadge tone={meta.tone}>{meta.label}</StatusBadge>
+      </span>
+      {row.exclusion_reason ? (
+        <span className="ml-1.5 text-xs text-slate-500">
+          {row.exclusion_reason.replace(/_/g, " ")}
+        </span>
+      ) : null}
+    </span>
+  );
+}
 
 const BASE_COLUMNS: Column[] = [
   {
@@ -93,7 +147,20 @@ const BASE_COLUMNS: Column[] = [
     editable: true,
     get: (r) => r.company,
   },
-  { key: "phone", label: "Phone", editable: true, get: (r) => r.phone },
+  {
+    key: "status",
+    label: "Status",
+    sort: "status",
+    get: (r) => STATUS[r.status].label,
+    render: (r) => <StatusCell row={r} />,
+  },
+  {
+    key: "phone",
+    label: "Phone",
+    editable: true,
+    hiddenByDefault: true,
+    get: (r) => r.phone,
+  },
 ];
 
 function errorMessage(error: unknown) {
@@ -210,12 +277,14 @@ export function CampaignLeadsSheet({
 
   const [search, setSearch] = useState("");
   const [q, setQ] = useState("");
+  const [view, setView] = useState<View>("current");
   const [status, setStatus] = useState<CampaignLeadStatus | "">("");
   const [sourceId, setSourceId] = useState("");
   const [sort, setSort] = useState<CampaignLeadsSheetSort>("added_at");
   const [direction, setDirection] = useState<"asc" | "desc">("asc");
   const [offset, setOffset] = useState(0);
-  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+  // Columns the user turned on or off, over each column's default.
+  const [shown, setShown] = useState<Record<string, boolean>>({});
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [deletePreview, setDeletePreview] =
@@ -231,10 +300,13 @@ export function CampaignLeadsSheet({
   useEffect(() => {
     setOffset(0);
     clear();
-  }, [q, status, sourceId, sort, direction, clear]);
+  }, [q, view, status, sourceId, sort, direction, clear]);
+  // A status from another view would match nothing.
+  useEffect(() => setStatus(""), [view]);
 
   const params = {
     q,
+    view,
     status: status || undefined,
     source_id: sourceId || undefined,
     sort,
@@ -256,7 +328,7 @@ export function CampaignLeadsSheet({
     placeholderData: keepPreviousData,
   });
   const sheet = sheetQuery.data;
-  const removedView = status === "REMOVED";
+  const removedView = view === "removed";
   const membersQuery = useQuery({
     queryKey: ["workspace", workspaceId, "team", "members"],
     queryFn: () => listTeamMembers(workspaceId),
@@ -276,6 +348,7 @@ export function CampaignLeadsSheet({
         key: c.key,
         label: c.label,
         editable: true,
+        hiddenByDefault: true,
         get: (r: CampaignLeadsSheetRow) => r.values[c.key],
       })),
       {
@@ -293,6 +366,7 @@ export function CampaignLeadsSheet({
         key: "last_activity",
         label: "Last activity",
         sort: "last_activity",
+        hiddenByDefault: true,
         get: (r) => formatDate(r.last_activity_at),
       },
       ...(removedView
@@ -307,15 +381,22 @@ export function CampaignLeadsSheet({
             },
             {
               key: "removed_at",
-              label: "Removed",
+              label: "When",
               get: (r: CampaignLeadsSheetRow) => formatDate(r.removed_at),
+            },
+            {
+              key: "removal_reason",
+              label: "Why",
+              get: (r: CampaignLeadsSheetRow) =>
+                r.removal_reason ? REMOVAL_REASON[r.removal_reason] : "",
             },
           ]
         : []),
     ],
     [sheet?.columns, removedView, memberName],
   );
-  const visible = columns.filter((c) => !hidden.has(c.key));
+  const isShown = (c: Column) => shown[c.key] ?? !c.hiddenByDefault;
+  const visible = columns.filter(isShown);
 
   const editMutation = useMutation({
     mutationFn: ({
@@ -433,6 +514,18 @@ export function CampaignLeadsSheet({
     },
   });
 
+  const counts = sheet?.counts;
+  const inCampaign = counts
+    ? counts.will_send + counts.sent + counts.replied + counts.bounced + counts.unsubscribed
+    : 0;
+  const gone = counts ? counts.removed + counts.deleted : 0;
+  const clearFilters = () => {
+    setSearch("");
+    setQ("");
+    setStatus("");
+    setSourceId("");
+  };
+
   const rows = sheet?.rows ?? [];
   const selectable = rows.filter((r) => !r.erased);
   const pageSelected =
@@ -457,25 +550,33 @@ export function CampaignLeadsSheet({
             Every lead, what will happen to it, and its values in the emails.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          {COUNT_TILES.map((tile) => (
-            <button
-              key={tile.key}
-              type="button"
-              aria-pressed={
-                tile.status ? status === tile.status : status === ""
-              }
-              onClick={() => setStatus(tile.status ?? "")}
-              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-left text-xs shadow-card aria-pressed:border-brand-300 aria-pressed:bg-brand-50"
-            >
-              <span className="block text-slate-500">{tile.label}</span>
-              <span className="block text-sm font-semibold text-slate-900">
-                {sheet?.counts[tile.key] ?? "–"}
-              </span>
-            </button>
-          ))}
-        </div>
       </div>
+
+      <SegmentedControl<View>
+        label="Which leads"
+        variant="underline"
+        value={view}
+        onChange={setView}
+        options={[
+          { value: "current", label: "In campaign", count: sheet ? inCampaign : undefined },
+          { value: "removed", label: "Removed & deleted", count: sheet ? gone : undefined },
+          { value: "excluded", label: "Not added", count: sheet?.counts.excluded },
+        ]}
+      />
+
+      {view === "current" && sheet && gone > 0 && gone >= inCampaign ? (
+        <Alert variant="info">
+          <span className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {gone} lead{gone === 1 ? " was" : "s were"} removed or deleted from this
+              campaign, so {gone === 1 ? "it isn't" : "they aren't"} listed here.
+            </span>
+            <Button type="button" size="sm" variant="outline" onClick={() => setView("removed")}>
+              Show them
+            </Button>
+          </span>
+        </Alert>
+      ) : null}
 
       {sheet && !sheet.editable && sheet.read_only_reason ? (
         <Alert variant="info">{sheet.read_only_reason}</Alert>
@@ -498,7 +599,7 @@ export function CampaignLeadsSheet({
           }
         >
           <option value="">All statuses</option>
-          {(Object.keys(STATUS) as CampaignLeadStatus[]).map((key) => (
+          {VIEW_STATUSES[view].map((key) => (
             <option key={key} value={key}>
               {STATUS[key].label}
             </option>
@@ -537,13 +638,10 @@ export function CampaignLeadsSheet({
                 >
                   <input
                     type="checkbox"
-                    checked={!hidden.has(column.key)}
-                    onChange={() => {
-                      const next = new Set(hidden);
-                      if (next.has(column.key)) next.delete(column.key);
-                      else next.add(column.key);
-                      setHidden(next);
-                    }}
+                    checked={isShown(column)}
+                    onChange={() =>
+                      setShown({ ...shown, [column.key]: !isShown(column) })
+                    }
                   />
                   {column.label}
                 </label>
@@ -554,26 +652,25 @@ export function CampaignLeadsSheet({
       </div>
 
       <SelectionBar count={selection.count} onClear={selection.clear}>
-        {sheet?.can_remove ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => setConfirmRemove(true)}
-          >
+        {sheet?.can_remove && view === "current" ? (
+          <Button type="button" size="sm" onClick={() => setConfirmRemove(true)}>
             Remove from campaign
           </Button>
         ) : null}
         {mayDelete ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="danger"
-            loading={deletePreviewMutation.isPending}
-            onClick={() => deletePreviewMutation.mutate()}
-          >
-            Delete lead{selection.count === 1 ? "" : "s"}
-          </Button>
+          // Deleting erases the lead everywhere, so it is kept out of the way (I-93).
+          <DropdownMenu
+            label="More actions for selected leads"
+            trigger={<span className="px-2 text-sm font-medium">More</span>}
+            items={[
+              {
+                label: "Delete permanently",
+                tone: "danger",
+                disabled: deletePreviewMutation.isPending,
+                onSelect: () => deletePreviewMutation.mutate(),
+              },
+            ]}
+          />
         ) : null}
       </SelectionBar>
 
@@ -604,14 +701,6 @@ export function CampaignLeadsSheet({
                     onClick={() => toggleSort("email")}
                   />
                 </th>
-                <th className="border-b border-slate-200 px-3 py-2 text-left">
-                  <SortHeader
-                    label="Status"
-                    active={sort === "status"}
-                    direction={direction}
-                    onClick={() => toggleSort("status")}
-                  />
-                </th>
                 {visible.map((column) => (
                   <th
                     key={column.key}
@@ -634,13 +723,18 @@ export function CampaignLeadsSheet({
             <tbody>
               {rows.length === 0 ? (
                 <tr>
-                  <td
-                    colSpan={visible.length + 3}
-                    className="px-3 py-8 text-center text-slate-500"
-                  >
-                    {sheetQuery.isLoading
-                      ? "Loading leads…"
-                      : "No leads match."}
+                  <td colSpan={visible.length + 2} className="p-3">
+                    {sheetQuery.isLoading ? (
+                      <p className="py-8 text-center text-slate-500">Loading leads…</p>
+                    ) : (
+                      <SheetEmpty
+                        view={view}
+                        filtered={Boolean(q || status || sourceId)}
+                        counts={sheet?.counts}
+                        onClear={clearFilters}
+                        onShowRemoved={() => setView("removed")}
+                      />
+                    )}
                   </td>
                 </tr>
               ) : (
@@ -648,7 +742,8 @@ export function CampaignLeadsSheet({
                   const rowEditable =
                     Boolean(sheet?.editable) &&
                     !row.erased &&
-                    row.status !== "REMOVED";
+                    row.status !== "REMOVED" &&
+                    row.status !== "DELETED";
                   return (
                     <tr key={row.lead_id} className="group">
                       <td className="sticky left-0 border-b border-slate-100 bg-white px-3 py-1.5 group-hover:bg-slate-50">
@@ -663,33 +758,27 @@ export function CampaignLeadsSheet({
                       <td className="sticky left-10 max-w-[16rem] truncate border-b border-slate-100 bg-white px-3 py-1.5 font-medium text-slate-900 group-hover:bg-slate-50">
                         {row.erased ? "Deleted lead" : row.email}
                       </td>
-                      <td className="whitespace-nowrap border-b border-slate-100 px-3 py-1.5">
-                        <StatusBadge tone={STATUS[row.status].tone}>
-                          {STATUS[row.status].label}
-                        </StatusBadge>
-                        {row.exclusion_reason ? (
-                          <span className="ml-1.5 text-xs text-slate-500">
-                            {row.exclusion_reason.replace(/_/g, " ")}
-                          </span>
-                        ) : null}
-                      </td>
                       {visible.map((column) => (
                         <td
                           key={column.key}
                           className="max-w-[14rem] border-b border-slate-100 px-3 py-1.5 text-slate-700"
                         >
-                          <EditableCell
-                            value={column.get(row)}
-                            label={`${column.label} for ${row.email}`}
-                            editable={rowEditable && Boolean(column.editable)}
-                            onSave={(value) =>
-                              editMutation.mutate({
-                                row,
-                                key: column.key,
-                                value,
-                              })
-                            }
-                          />
+                          {column.render ? (
+                            column.render(row)
+                          ) : (
+                            <EditableCell
+                              value={column.get(row)}
+                              label={`${column.label} for ${row.email}`}
+                              editable={rowEditable && Boolean(column.editable)}
+                              onSave={(value) =>
+                                editMutation.mutate({
+                                  row,
+                                  key: column.key,
+                                  value,
+                                })
+                              }
+                            />
+                          )}
                         </td>
                       ))}
                     </tr>
@@ -751,8 +840,8 @@ export function CampaignLeadsSheet({
                 active campaigns; their unsent emails will be cancelled.
               </span>
             ) : null}
-            Everything personal about these people is erased in every campaign,
-            list and conversation. This can&apos;t be undone.
+            This erases the lead from Outly everywhere, including other campaigns
+            and lists. It can&apos;t be undone.
           </>
         }
         phrase={leadDeletePhrase(deletePreview?.matched ?? 0)}
@@ -762,6 +851,77 @@ export function CampaignLeadsSheet({
         onConfirm={() => deleteMutation.mutate()}
       />
     </section>
+  );
+}
+
+function SheetEmpty({
+  view,
+  filtered,
+  counts,
+  onClear,
+  onShowRemoved,
+}: {
+  view: View;
+  filtered: boolean;
+  counts: CampaignLeadsSheet["counts"] | undefined;
+  onClear: () => void;
+  onShowRemoved: () => void;
+}) {
+  if (filtered) {
+    return (
+      <EmptyState
+        className="min-h-0 border-0"
+        title="No leads match your search or filters."
+        action={
+          <Button type="button" size="sm" variant="outline" onClick={onClear}>
+            Clear filters
+          </Button>
+        }
+      />
+    );
+  }
+  if (view === "removed") {
+    return (
+      <EmptyState
+        className="min-h-0 border-0"
+        title="No one has been removed or deleted"
+        description="Leads you remove from this campaign, or delete from Outly, are listed here with who did it and when."
+      />
+    );
+  }
+  if (view === "excluded") {
+    return (
+      <EmptyState
+        className="min-h-0 border-0"
+        title="Everyone was added"
+        description="No lead was left out when the leads were checked."
+      />
+    );
+  }
+  const gone = counts ? counts.removed + counts.deleted : 0;
+  if (!counts || counts.total === 0) {
+    return (
+      <EmptyState
+        className="min-h-0 border-0"
+        icon={<Users aria-hidden="true" />}
+        title="No leads in this campaign yet"
+        description="Choose a list or leads, or upload a CSV, on this page. They appear here once they are checked."
+      />
+    );
+  }
+  return (
+    <EmptyState
+      className="min-h-0 border-0"
+      title="No one in this campaign will be emailed"
+      description={`All ${counts.total} leads were removed, deleted or not added.`}
+      action={
+        gone > 0 ? (
+          <Button type="button" size="sm" variant="outline" onClick={onShowRemoved}>
+            Show removed & deleted
+          </Button>
+        ) : undefined
+      }
+    />
   );
 }
 

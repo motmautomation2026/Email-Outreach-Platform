@@ -9,6 +9,9 @@ const api = vi.hoisted(() => ({
   selectAudience: vi.fn(),
   getImport: vi.fn(),
   createLeadList: vi.fn(),
+  selectSupplement: vi.fn(),
+  listSupplements: vi.fn(),
+  enrollSupplement: vi.fn(),
 }));
 
 vi.mock("@/lib/campaigns-api", () => ({
@@ -16,6 +19,9 @@ vi.mock("@/lib/campaigns-api", () => ({
   getAudienceCaptureStatus: api.getAudienceCaptureStatus,
   getCommittedAudience: api.getCommittedAudience,
   selectAudience: api.selectAudience,
+  selectSupplement: api.selectSupplement,
+  listSupplements: api.listSupplements,
+  enrollSupplement: api.enrollSupplement,
 }));
 vi.mock("@/lib/imports-api", () => ({ getImport: api.getImport }));
 vi.mock("@/lib/leads-api", () => ({ createLeadList: api.createLeadList }));
@@ -41,7 +47,7 @@ vi.mock("@/app/app/leads/imports/new/new-import-page-client", () => ({
           total_rows: 3,
           accepted_rows: 2,
           duplicate_rows: 1,
-          rejected_rows: 0,
+          rejected_rows: 1,
           failure_summary: null,
         });
       }}
@@ -141,5 +147,61 @@ describe("AudienceCsvImportDialog", () => {
     await screen.findByText(/already in progress/i);
     expect(screen.getByText(/saved in a new lead list/i)).toBeTruthy();
     expect(api.commitAudience).not.toHaveBeenCalled();
+  });
+
+  it("adds the file's leads to a paused campaign as added leads and shows what happened", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      api.createLeadList.mockResolvedValue({ id: "new-list" });
+      api.selectSupplement.mockResolvedValue({ id: "sup-1", status: "CAPTURING" });
+      const base = {
+        id: "sup-1",
+        status: "READY",
+        accepted_count: 2,
+        excluded_count: 1,
+        exclusions: { already_enrolled: 1 },
+        enrolled_count: 0,
+        skipped_count: 0,
+        enroll_state: "NOT_STARTED",
+        render_state: "NOT_STARTED",
+      };
+      api.listSupplements
+        .mockResolvedValueOnce([base])
+        .mockResolvedValue([
+          { ...base, enroll_state: "READY", render_state: "READY", enrolled_count: 1, skipped_count: 1 },
+        ]);
+      api.enrollSupplement.mockResolvedValue({ ...base, enroll_state: "PENDING" });
+      render(
+        <AudienceCsvImportDialog
+          open
+          mode="supplement"
+          onOpenChange={vi.fn()}
+          workspaceId="ws-1"
+          campaignId="camp-1"
+          campaignName="Spring outreach"
+          onChanged={vi.fn()}
+        />,
+      );
+      await userEvent
+        .setup({ advanceTimers: vi.advanceTimersByTime })
+        .click(screen.getByRole("button", { name: "finish import" }));
+
+      expect(await screen.findByText(/Imported 2 new leads \(1 already existed\), 1 row skipped/)).toBeTruthy();
+      expect(screen.getByText("1 lead added to the campaign.")).toBeTruthy();
+      expect(screen.getByText(/Not added: 1 already in this campaign/)).toBeTruthy();
+      expect(screen.getByText(/1 deleted, archived or unsubscribed after they were checked/)).toBeTruthy();
+      expect(screen.getByRole("link", { name: /see why rows were skipped/i })).toHaveAttribute(
+        "href",
+        "/app/leads/imports/import-1",
+      );
+      expect(api.selectSupplement).toHaveBeenCalledWith("ws-1", "camp-1", {
+        list_ids: ["new-list"],
+        lead_ids: [],
+      });
+      expect(api.enrollSupplement).toHaveBeenCalledWith("ws-1", "camp-1", "sup-1");
+      expect(api.selectAudience).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

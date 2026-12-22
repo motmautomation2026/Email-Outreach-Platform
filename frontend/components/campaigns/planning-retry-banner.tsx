@@ -26,7 +26,8 @@ export function PlanningRetryBanner({ campaign }: Props) {
   const mayExecute = canExecuteCampaign(activeWorkspace?.role_code);
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const [waiting, setWaiting] = useState(false);
+  // The reason shown when Retry was pressed; hidden until the retry's own outcome.
+  const [waiting, setWaiting] = useState<string | null | false>(false);
   const activated = campaign.status !== "DRAFT" && campaign.status !== "ARCHIVED";
 
   const planningKey = ["workspace", activeWorkspaceId, "campaigns", campaign.id, "planning"];
@@ -35,16 +36,21 @@ export function PlanningRetryBanner({ campaign }: Props) {
     queryFn: () => getCampaignPlanning(activeWorkspaceId!, campaign.id),
     enabled: Boolean(activeWorkspaceId && activated),
     // After a retry, follow the worker until the failed steps are picked up.
-    refetchInterval: waiting ? 3000 : false,
+    refetchInterval: waiting !== false ? 3000 : false,
   });
 
   const failedJobs = planningQuery.data?.failed_jobs ?? 0;
-  if (waiting && planningQuery.data && failedJobs === 0) setWaiting(false);
+  const reason = planningQuery.data?.failure_reason ?? null;
+  // Done once nothing has failed, or a different (newer) failure is reported.
+  // shortcut: the same error recurring keeps "Retrying…" until a reload; add a failed_at to the API if that bites.
+  if (waiting !== false && planningQuery.data && (failedJobs === 0 || reason !== waiting)) {
+    setWaiting(false);
+  }
 
   const retryMutation = useMutation({
     mutationFn: () => retryCampaignPlanning(activeWorkspaceId!, campaign.id),
     onSuccess: () => {
-      setWaiting(true);
+      setWaiting(reason);
       toast("Retrying preparation. This page updates when it finishes.");
       queryClient.invalidateQueries({ queryKey: planningKey });
       queryClient.invalidateQueries({
@@ -61,8 +67,13 @@ export function PlanningRetryBanner({ campaign }: Props) {
       <span className="flex flex-wrap items-start justify-between gap-3">
         <span className="block min-w-0 space-y-1">
           <span className="block font-semibold">Preparing leads for this campaign failed.</span>
-          {planningQuery.data?.failure_reason ? (
-            <span className="block break-words text-sm">{planningQuery.data.failure_reason}</span>
+          {waiting !== false ? (
+            <span className="block text-sm">
+              Retrying… the previous error is cleared. If preparation fails again, the new
+              reason appears here.
+            </span>
+          ) : reason ? (
+            <span className="block break-words text-sm">{reason}</span>
           ) : null}
           <span className="block text-sm">
             Nothing is sent to the leads that are not prepared. Retrying continues where
@@ -76,11 +87,11 @@ export function PlanningRetryBanner({ campaign }: Props) {
             size="sm"
             variant="outline"
             loading={retryMutation.isPending}
-            disabled={retryMutation.isPending || waiting}
+            disabled={retryMutation.isPending || waiting !== false}
             onClick={() => retryMutation.mutate()}
           >
             <RotateCcw className="h-4 w-4" aria-hidden="true" />
-            {waiting ? "Retrying…" : "Retry preparation"}
+            {waiting !== false ? "Retrying…" : "Retry preparation"}
           </Button>
         ) : null}
       </span>

@@ -9,6 +9,7 @@ import type {
   CampaignLeadStatus,
   CampaignLeadsSheet,
   CampaignLeadsSheetSort,
+  CampaignLeadsSheetView,
   CampaignSort,
   CampaignType,
   CampaignMailbox,
@@ -632,6 +633,7 @@ export async function getCampaignLeadsSheet(
   params: {
     q?: string;
     status?: CampaignLeadStatus;
+    view?: CampaignLeadsSheetView;
     source_id?: string;
     sort?: CampaignLeadsSheetSort;
     direction?: "asc" | "desc";
@@ -642,6 +644,7 @@ export async function getCampaignLeadsSheet(
   const path = appendSearch(workspacePath(workspaceId, `/campaigns/${campaignId}/leads-sheet`), {
     q: params.q?.trim() || undefined,
     status: params.status,
+    view: params.view,
     source_id: params.source_id,
     sort: params.sort,
     direction: params.direction,

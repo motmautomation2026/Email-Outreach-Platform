@@ -18,12 +18,13 @@ import {
   commitAudience,
   getAudienceExclusions,
   getCampaign,
+  getCampaignLeadsSheet,
   getCommittedAudience,
   selectAudience,
 } from "@/lib/campaigns-api";
 import { canDraftCampaign, canExecuteCampaign } from "@/lib/permissions";
 import { useWorkspace } from "@/lib/workspace-context";
-import type { CampaignAudience } from "@/types/domain";
+import type { CampaignAudience, CampaignLeadsSheet as LeadsSheet } from "@/types/domain";
 import { LoadingBlock } from "@/components/ui/skeleton";
 
 function errorMessage(error: unknown) {
@@ -109,10 +110,25 @@ function AudienceExclusionDetails({
   );
 }
 
+// "X will be emailed · Y excluded · Z removed, deleted or unsubscribed", from the
+// leads sheet's live counts: it includes added leads and anyone removed, erased or
+// unsubscribed after the capture (I-93). The capture's own numbers never change.
+function liveSummary(counts: LeadsSheet["counts"]) {
+  const gone = counts.removed + counts.deleted + counts.unsubscribed;
+  const emailed = counts.sent + counts.replied + counts.bounced;
+  return [
+    `${counts.will_send} lead${counts.will_send === 1 ? "" : "s"} will be emailed`,
+    ...(emailed > 0 ? [`${emailed} already emailed`] : []),
+    `${counts.excluded} excluded`,
+    `${gone} removed, deleted or unsubscribed`,
+  ].join(" · ");
+}
+
 function AudienceStatusPanel({
   workspaceId,
   campaignId,
   audience,
+  live,
   onCommit,
   onAbandon,
   canManage,
@@ -122,6 +138,7 @@ function AudienceStatusPanel({
   workspaceId: string;
   campaignId: string;
   audience: CampaignAudience;
+  live?: LeadsSheet["counts"];
   onCommit: () => void;
   onAbandon: () => void;
   canManage: boolean;
@@ -167,11 +184,17 @@ function AudienceStatusPanel({
       <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4">
         <div className="flex items-center gap-2 text-sm font-medium text-emerald-900">
           <CheckCircle2 className="h-4 w-4" />
-          Audience ready: {audience.accepted_count ?? 0} eligible
-          {excludedCount > 0 && (
-            <span className="font-normal text-emerald-700">
-              ({excludedCount} excluded)
-            </span>
+          {live ? (
+            <span>{liveSummary(live)}</span>
+          ) : (
+            <>
+              Audience ready: {audience.accepted_count ?? 0} eligible
+              {excludedCount > 0 && (
+                <span className="font-normal text-emerald-700">
+                  ({excludedCount} excluded)
+                </span>
+              )}
+            </>
           )}
         </div>
         {excludedCount > 0 ? (
@@ -328,6 +351,23 @@ export default function CampaignAudiencePage() {
 
   const audience = audienceQuery.data;
   const status = campaignQuery.data?.status;
+  // Counts only; under the sheet's key, so every sheet refresh updates the card too.
+  const liveQuery = useQuery({
+    queryKey: [
+      "workspace",
+      activeWorkspaceId,
+      "campaigns",
+      campaignId,
+      "leads-sheet",
+      "summary",
+    ],
+    queryFn: () =>
+      getCampaignLeadsSheet(activeWorkspaceId as string, campaignId, {
+        view: "all",
+        limit: 1,
+      }),
+    enabled: Boolean(activeWorkspaceId && audience?.status === "READY"),
+  });
   // The audience is chosen while the campaign is a draft. Once it is activated it is
   // frozen, except that a manager can add leads while it is paused (ADR-0020).
   const isDraft = status === "DRAFT";
@@ -382,6 +422,7 @@ export default function CampaignAudiencePage() {
             workspaceId={activeWorkspaceId}
             campaignId={campaignId}
             audience={audience}
+            live={liveQuery.data?.counts}
             onCommit={() => commitMutation.mutate()}
             onAbandon={() => abandonMutation.mutate()}
             canManage={mayDraft && isDraft}
@@ -442,6 +483,7 @@ export default function CampaignAudiencePage() {
           <AddLeadsPanel
             workspaceId={activeWorkspaceId}
             campaignId={campaignId}
+            onUploadCsv={() => setImportOpen(true)}
           />
         ) : null}
 
@@ -452,6 +494,8 @@ export default function CampaignAudiencePage() {
             workspaceId={activeWorkspaceId}
             campaignId={campaignId}
             campaignName={campaignQuery.data.name}
+            // A paused campaign takes the file's leads as added leads (ADR-0020).
+            mode={status === "PAUSED" ? "supplement" : "audience"}
             onChanged={refreshAfterImport}
           />
         ) : null}

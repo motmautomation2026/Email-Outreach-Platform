@@ -577,3 +577,31 @@ def test_a_lead_suppressed_since_does_not_keep_the_failure_alive(
     add_leads(session_factory, su, w, producer, workers, w.lead_ids)
     assert own_jobs(su, w) == {"ENROLL": "READY", "RENDER": "READY"}
     assert len(messages(su, w)) == 2
+
+
+def test_planning_status_reports_the_most_recent_failure_not_an_old_one(
+    session_factory, su, producer, workers
+) -> None:
+    """I-93: the banner showed the oldest failed job's text."""
+    w, out = enrolled(session_factory, su, producer, workers)
+    su.execute("SET session_replication_role = replica")
+    su.execute(
+        "UPDATE public.campaign_planning_jobs SET state='FAILED', error_reason='old reason', "
+        "updated_at=now() - interval '1 day' WHERE campaign_id=%s AND audience_id IS NULL AND phase='ENROLL'",
+        [w.campaign_id],
+    )
+    su.execute(
+        "UPDATE public.campaign_planning_jobs SET state='FAILED', error_reason='current reason', "
+        "updated_at=now() WHERE audience_id=%s AND phase='ENROLL'",
+        [out.id],
+    )
+    su.execute("SET session_replication_role = origin")
+
+    session, ctx = api(session_factory, w)
+    try:
+        shown = CampaignActivationService(session).get_planning_status(
+            ctx, w.campaign_id
+        )
+    finally:
+        session.close()
+    assert (shown.failed_jobs, shown.failure_reason) == (2, "current reason")
