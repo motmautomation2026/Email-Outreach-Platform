@@ -47,8 +47,8 @@ vi.mock("@/lib/leads-api", async (importOriginal) => ({
   updateLead,
 }));
 
-const { bulkEraseLeads } = vi.hoisted(() => ({ bulkEraseLeads: vi.fn() }));
-vi.mock("@/lib/erasure-api", () => ({ bulkEraseLeads, BULK_DELETE_PHRASE: "DELETE" }));
+const { bulkDeleteLeads } = vi.hoisted(() => ({ bulkDeleteLeads: vi.fn() }));
+vi.mock("@/lib/erasure-api", () => ({ bulkDeleteLeads, BULK_DELETE_PHRASE: "DELETE" }));
 
 const { useWorkspace } = vi.hoisted(() => ({ useWorkspace: vi.fn() }));
 
@@ -385,33 +385,80 @@ describe("LeadsPageClient", () => {
       );
     });
 
-    it("deletes selected archived leads after typing DELETE, skipping erased and active ones", async () => {
+    it("deletes the selected leads after a count, a warning and typing DELETE", async () => {
       mockWorkspace("ADMIN");
       listLeadLists.mockResolvedValue({ items: [], next_cursor: null });
       listLeads.mockResolvedValue({
         items: [
           lead("l1", "a@x.test", true),
-          lead("l2", "b@x.test", true),
           lead("l3", "erased-1@erased.invalid", true, true),
           lead("l4", "d@x.test"),
         ],
         next_cursor: null,
       });
-      bulkEraseLeads.mockResolvedValue({ results: [], succeeded: 2, failed: 0 });
+      bulkDeleteLeads
+        .mockResolvedValueOnce({
+          dry_run: true, matched: 2, in_active_campaigns: 1, deleted: 0, skipped: 0, skipped_reasons: {},
+        })
+        .mockResolvedValueOnce({
+          dry_run: false, matched: 2, in_active_campaigns: 1, deleted: 1, skipped: 1,
+          skipped_reasons: { send_in_flight: 1 },
+        });
       const user = userEvent.setup();
       renderWithClient(<LeadsPageClient />);
 
       await user.click(await screen.findByRole("checkbox", { name: "Select all leads on this page" }));
       await user.click(screen.getByRole("button", { name: "Delete selected" }));
+      // Erased leads are left out; active and archived ones are both deleted.
+      expect(bulkDeleteLeads).toHaveBeenCalledWith("ws-1", { ids: ["l1", "l4"] }, { dryRun: true });
       const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByText("Delete 2 leads permanently?")).toBeInTheDocument();
+      expect(
+        within(dialog).getByText(/1 lead is in active campaigns; their unsent emails will be cancelled/),
+      ).toBeInTheDocument();
       const confirm = within(dialog).getByRole("button", { name: "Delete permanently" });
       expect(confirm).toBeDisabled();
       await user.type(within(dialog).getByRole("textbox"), "DELETE");
       await user.click(confirm);
 
       await waitFor(() =>
-        expect(bulkEraseLeads).toHaveBeenCalledWith("ws-1", ["l1", "l2"], "DELETE"),
+        expect(bulkDeleteLeads).toHaveBeenLastCalledWith(
+          "ws-1",
+          { ids: ["l1", "l4"] },
+          { confirm: "DELETE" },
+        ),
       );
+      await waitFor(() =>
+        expect(listLeads).toHaveBeenCalledTimes(2), // the list refreshes
+      );
+    });
+
+    it("selects every lead matching the filter and deletes by filter", async () => {
+      mockWorkspace("OWNER");
+      nav.search = "q=acme&status=ALL";
+      listLeadLists.mockResolvedValue({ items: [], next_cursor: null });
+      listLeads.mockResolvedValue({
+        items: [lead("l1", "a@x.test"), lead("l2", "b@x.test")],
+        next_cursor: "next",
+      });
+      bulkDeleteLeads.mockResolvedValue({
+        dry_run: true, matched: 120, in_active_campaigns: 0, deleted: 0, skipped: 0, skipped_reasons: {},
+      });
+      const user = userEvent.setup();
+      renderWithClient(<LeadsPageClient />);
+
+      await user.click(await screen.findByRole("checkbox", { name: "Select all leads on this page" }));
+      await user.click(screen.getByRole("button", { name: "Select all leads matching this filter" }));
+      const filter = { filter: { q: "acme", status: "ALL", list_id: null } };
+      await waitFor(() =>
+        expect(bulkDeleteLeads).toHaveBeenCalledWith("ws-1", filter, { dryRun: true }),
+      );
+      expect(await screen.findByText("120 selected")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Archive selected" })).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Delete selected" }));
+      expect(await screen.findByText("Delete 120 leads permanently?")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Clear selection" }));
+      expect(screen.queryByText("120 selected")).not.toBeInTheDocument();
     });
 
     it("offers no permanent delete to a manager", async () => {

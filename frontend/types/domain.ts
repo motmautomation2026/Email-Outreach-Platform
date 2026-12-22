@@ -1128,3 +1128,18 @@ export type WorkspaceUsage = {
   as_of: string;
 };
 
+// POST /leads/bulk-delete (I-86, ADR-0026): either ids or the Leads page filter.
+export type LeadDeleteFilter = {
+  q?: string | null;
+  status?: "ACTIVE" | "ARCHIVED" | "ALL";
+  list_id?: string | null;
+};
+
+export type LeadBulkDeleteResult = {
+  dry_run: boolean;
+  matched: number;
+  in_active_campaigns: number;
+  deleted: number;
+  skipped: number;
+  skipped_reasons: Record<string, number>;
+};

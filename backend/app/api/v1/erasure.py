@@ -9,7 +9,13 @@ from app.api.deps import WorkspaceContext, get_db
 from app.core.permissions import require_permission
 from app.modules.erasure.service import ErasureService
 from app.schemas.bulk import BulkActionOut
-from app.schemas.erasure import ErasureBulkIn, ErasureConfirmIn, ErasureOut
+from app.schemas.erasure import (
+    ErasureBulkIn,
+    ErasureConfirmIn,
+    ErasureOut,
+    LeadBulkDeleteIn,
+    LeadBulkDeleteOut,
+)
 
 router = APIRouter()
 
@@ -61,6 +67,17 @@ def bulk_erase_leads(
     db: Session = Depends(get_db),
 ) -> BulkActionOut:
     return ErasureService(db).bulk_erase_leads(context, payload.ids, payload.confirm)
+
+
+@router.post("/leads/bulk-delete", response_model=LeadBulkDeleteOut)
+def bulk_delete_leads(
+    payload: LeadBulkDeleteIn,
+    context: WorkspaceContext = _Admin,
+    db: Session = Depends(get_db),
+) -> LeadBulkDeleteOut:
+    """Delete up to 1,000 leads (by id or by the Leads page filter) with the
+    single-delete semantics (I-86); `dry_run` counts them for the confirm dialog."""
+    return ErasureService(db).bulk_delete_leads(context, payload)
 
 
 @router.post("/templates/{template_id}/purge", response_model=ErasureOut)

@@ -12,11 +12,18 @@ from sqlalchemy.orm import Session
 from app.api.deps import WorkspaceContext
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.core.permissions import has_permission
 from app.modules.campaigns.attachment_service import default_storage_client
 from app.modules.campaigns.repository import CampaignRepository
 from app.modules.imports.storage import StorageError, SupabaseStorageClient
+from app.modules.leads.repository import LeadRepository
 from app.schemas.bulk import BulkActionOut, BulkItemResult
-from app.schemas.erasure import ErasureOut
+from app.schemas.erasure import (
+    MAX_BULK_DELETE_IDS,
+    ErasureOut,
+    LeadBulkDeleteIn,
+    LeadBulkDeleteOut,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +33,10 @@ StorageFactory = Callable[[], SupabaseStorageClient]
 IMPORT_CONFIRMATION = "DELETE"
 #: Same idea for a bulk request: there is no single name to type.
 BULK_CONFIRMATION = "DELETE"
+#: Most leads one bulk delete may match through a filter (I-86).
+MAX_BULK_DELETE = MAX_BULK_DELETE_IDS
+#: Refusal code of app_erase_lead -> the reason a bulk delete reports per lead.
+_SKIP_REASON = {"in_flight": "send_in_flight", "not_found": "not_found"}
 
 # Message prefix the SQL commands (migration 0033) raise for expected refusals.
 _SQL_PREFIX = "erasure:"
@@ -213,6 +224,101 @@ class ErasureService:
             command="app_erase_lead",
             table="leads",
             label="lead",
+        )
+
+    def bulk_delete_leads(
+        self, context: WorkspaceContext, payload: LeadBulkDeleteIn
+    ) -> LeadBulkDeleteOut:
+        """Delete many leads with the single-delete command (I-86, ADR-0026 §5): no
+        archive step, each lead in its own savepoint so one refusal undoes only that
+        lead. An id outside the workspace is `not_found`; an already deleted lead is
+        `already_deleted`, so a repeat call changes nothing. A dry run only counts."""
+        if not has_permission(context.role_code, "workspace.manage"):
+            raise AppError(
+                "forbidden", "Only an admin or owner can delete leads", status_code=403
+            )
+        if not payload.dry_run and (payload.confirm or "").strip() != BULK_CONFIRMATION:
+            raise self._mismatch()
+
+        if payload.filter is not None:
+            status = payload.filter.status
+            rows = LeadRepository(self.session).list_leads(
+                workspace_id=context.workspace_id,
+                limit=MAX_BULK_DELETE + 1,
+                after_id=None,
+                status=None if status == "ALL" else status,
+                query=(payload.filter.q or "").strip() or None,
+                list_id=payload.filter.list_id,
+            )
+            if len(rows) > MAX_BULK_DELETE:
+                raise AppError(
+                    "validation_error",
+                    f"More than {MAX_BULK_DELETE} leads match. Narrow the filter "
+                    "and delete in parts.",
+                    status_code=422,
+                )
+            ids = [UUID(str(row["id"])) for row in rows]
+        else:
+            ids = list(payload.ids or [])
+
+        found = {
+            UUID(str(lead_id)): erased_at is not None
+            for lead_id, erased_at in self.session.execute(
+                text(
+                    "SELECT id, erased_at FROM leads "
+                    "WHERE workspace_id = :ws AND id = ANY(:ids)"
+                ),
+                {"ws": str(context.workspace_id), "ids": [str(i) for i in ids]},
+            ).all()
+        }
+        live = [i for i in ids if i in found and not found[i]]
+        in_active = self.session.execute(
+            text(
+                """
+                SELECT count(DISTINCT e.lead_id) FROM campaign_enrollments e
+                JOIN campaigns c ON c.workspace_id = e.workspace_id
+                                AND c.id = e.campaign_id
+                WHERE e.workspace_id = :ws AND e.lead_id = ANY(:ids)
+                  AND e.state = 'ACTIVE'
+                  AND c.status IN ('RUNNING', 'PAUSED', 'SCHEDULED')
+                """
+            ),
+            {"ws": str(context.workspace_id), "ids": [str(i) for i in live]},
+        ).scalar()
+
+        reasons: dict[str, int] = {}
+
+        def skip(reason: str) -> None:
+            reasons[reason] = reasons.get(reason, 0) + 1
+
+        deleted = 0
+        for lead_id in ids:
+            if lead_id not in found:
+                skip("not_found")
+            elif found[lead_id]:
+                skip("already_deleted")
+            elif not payload.dry_run:
+                try:
+                    self._run("app_erase_lead", context, lead_id)
+                    deleted += 1
+                except AppError as exc:
+                    skip(_SKIP_REASON.get(exc.code, exc.code))
+        if not payload.dry_run:
+            # Counts only: never names or addresses.
+            logger.info(
+                "LEADS_BULK_DELETED workspace=%s matched=%d deleted=%d skipped=%s",
+                context.workspace_id,
+                len(ids),
+                deleted,
+                reasons,
+            )
+        return LeadBulkDeleteOut(
+            dry_run=payload.dry_run,
+            matched=len(ids),
+            in_active_campaigns=int(in_active or 0),
+            deleted=deleted,
+            skipped=sum(reasons.values()),
+            skipped_reasons=reasons,
         )
 
     def purge_import(

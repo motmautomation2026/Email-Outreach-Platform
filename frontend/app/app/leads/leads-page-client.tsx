@@ -34,8 +34,8 @@ import { CreateListDialog } from "@/components/leads/create-list-dialog";
 import { CreateListFromFilterDialog } from "@/components/leads/create-list-from-filter-dialog";
 import { ImportLeadsDialog } from "@/components/leads/import-leads-dialog";
 import { formatLocation } from "@/lib/lead-fields";
-import { summarizeBulk } from "@/lib/bulk-summary";
-import { BULK_DELETE_PHRASE, bulkEraseLeads } from "@/lib/erasure-api";
+import { summarizeBulk, summarizeLeadDelete } from "@/lib/bulk-summary";
+import { BULK_DELETE_PHRASE, bulkDeleteLeads } from "@/lib/erasure-api";
 import { errorMessage } from "@/lib/errors";
 import {
   LEAD_SORTS,
@@ -49,7 +49,7 @@ import { canEraseData, canManageContacts } from "@/lib/permissions";
 import { useDebouncedValue } from "@/lib/use-debounced-value";
 import { useSelection } from "@/lib/use-selection";
 import { useWorkspace } from "@/lib/workspace-context";
-import type { LeadListItem } from "@/types/domain";
+import type { LeadBulkDeleteResult, LeadListItem } from "@/types/domain";
 
 const PAGE_SIZE = 25;
 // Newest first; left out of the URL like the other defaults.
@@ -123,6 +123,9 @@ export function LeadsPageClient() {
   const [confirmBulkArchive, setConfirmBulkArchive] = useState(false);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [bulkDeleteError, setBulkDeleteError] = useState<string | null>(null);
+  // "Select all N matching": the server resolves the filter, not this page (I-86).
+  const [matchAll, setMatchAll] = useState(false);
+  const [deletePreview, setDeletePreview] = useState<LeadBulkDeleteResult | null>(null);
 
   useEffect(() => {
     const next = new URLSearchParams(params.toString());
@@ -168,15 +171,36 @@ export function LeadsPageClient() {
     (lead) => selection.selected.has(lead.id) && lead.archived_at,
   );
 
-  // Already-erased leads are archived too, but there is nothing left to delete.
-  const deletableSelected = archivedSelected.filter((lead) => !lead.erased_at);
+  // Already-erased leads have nothing left to delete.
+  const deletableSelected = leads.filter(
+    (lead) => selection.selected.has(lead.id) && !lead.erased_at,
+  );
+  const pageFullySelected = leads.length > 0 && selection.count === leads.length;
+  const morePages = Boolean(cursor || leadsQuery.data?.next_cursor);
+  const deleteFilter = { q: params.get("q"), status, list_id: listId };
+  const deleteTarget = matchAll
+    ? { filter: deleteFilter }
+    : { ids: deletableSelected.map((lead) => lead.id) };
 
   // A different list (filter, search, page) must never leave hidden rows selected.
   const paramsKey = params.toString();
   const { clear: clearSelection } = selection;
   useEffect(() => {
     clearSelection();
+    setMatchAll(false);
   }, [status, cursor, listId, paramsKey, clearSelection]);
+
+  const clearAll = () => {
+    selection.clear();
+    setMatchAll(false);
+  };
+
+  const matchCountQuery = useQuery({
+    queryKey: ["workspace", activeWorkspaceId, "leads", "delete-count", deleteFilter],
+    queryFn: () =>
+      bulkDeleteLeads(activeWorkspaceId!, { filter: deleteFilter }, { dryRun: true }),
+    enabled: Boolean(activeWorkspaceId && matchAll),
+  });
 
   const bulkMutation = useMutation({
     mutationFn: ({ restore }: { restore: boolean }) => {
@@ -207,21 +231,28 @@ export function LeadsPageClient() {
     },
   });
 
+  // Count first (and how many are in active campaigns), then confirm.
+  const deletePreviewMutation = useMutation({
+    mutationFn: () => bulkDeleteLeads(activeWorkspaceId!, deleteTarget, { dryRun: true }),
+    onSuccess: (preview) => {
+      setDeletePreview(preview);
+      setBulkDeleteError(null);
+      setBulkDeleteOpen(true);
+    },
+    onError: (error) => toast(errorMessage(error), "error"),
+  });
+
   const bulkDeleteMutation = useMutation({
     mutationFn: () =>
-      bulkEraseLeads(
-        activeWorkspaceId!,
-        deletableSelected.map((lead) => lead.id),
-        BULK_DELETE_PHRASE,
-      ),
+      bulkDeleteLeads(activeWorkspaceId!, deleteTarget, { confirm: BULK_DELETE_PHRASE }),
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ["workspace", activeWorkspaceId, "leads"] });
       queryClient.invalidateQueries({
         queryKey: ["workspace", activeWorkspaceId, "lead-lists"],
       });
       setBulkDeleteOpen(false);
-      selection.clear();
-      toast(summarizeBulk(result, "Deleted"), result.failed > 0 ? "error" : undefined);
+      clearAll();
+      toast(summarizeLeadDelete(result), result.skipped > 0 ? "error" : undefined);
     },
     onError: (error) => {
       queryClient.invalidateQueries({ queryKey: ["workspace", activeWorkspaceId, "leads"] });
@@ -337,8 +368,23 @@ export function LeadsPageClient() {
       </section>
 
       {mayManage ? (
-        <SelectionBar count={selection.count} onClear={selection.clear}>
-          {activeSelected.length > 0 ? (
+        <SelectionBar
+          count={matchAll ? (matchCountQuery.data?.matched ?? selection.count) : selection.count}
+          onClear={clearAll}
+        >
+          {mayErase && pageFullySelected && morePages && !matchAll ? (
+            <Button type="button" variant="ghost" size="sm" onClick={() => setMatchAll(true)}>
+              Select all leads matching this filter
+            </Button>
+          ) : null}
+          {matchAll ? (
+            <span className="text-brand-900">
+              {matchCountQuery.isLoading
+                ? "Counting matching leads…"
+                : `All ${matchCountQuery.data?.matched ?? ""} leads matching this filter are selected.`}
+            </span>
+          ) : null}
+          {!matchAll && activeSelected.length > 0 ? (
             <Button
               type="button"
               variant="outline"
@@ -349,7 +395,7 @@ export function LeadsPageClient() {
               Create list from selected
             </Button>
           ) : null}
-          {activeSelected.length > 0 ? (
+          {!matchAll && activeSelected.length > 0 ? (
             <Button
               type="button"
               variant="outline"
@@ -360,7 +406,7 @@ export function LeadsPageClient() {
               Archive selected
             </Button>
           ) : null}
-          {archivedSelected.length > 0 ? (
+          {!matchAll && archivedSelected.length > 0 ? (
             <Button
               type="button"
               variant="outline"
@@ -372,16 +418,14 @@ export function LeadsPageClient() {
               Restore selected
             </Button>
           ) : null}
-          {deletableSelected.length > 0 && mayErase ? (
+          {mayErase && (matchAll || deletableSelected.length > 0) ? (
             <Button
               type="button"
               variant="outline"
               size="sm"
               className="text-red-600 hover:text-red-700"
-              onClick={() => {
-                setBulkDeleteError(null);
-                setBulkDeleteOpen(true);
-              }}
+              loading={deletePreviewMutation.isPending}
+              onClick={() => deletePreviewMutation.mutate()}
             >
               <Trash2 className="h-4 w-4" aria-hidden="true" />
               Delete selected
@@ -559,8 +603,22 @@ export function LeadsPageClient() {
       />
       <TypeToConfirmDialog
         open={bulkDeleteOpen}
-        title={`Delete ${deletableSelected.length} archived lead${deletableSelected.length === 1 ? "" : "s"} permanently?`}
-        description="Everything personal about these people is erased in every campaign, list and conversation, and they are removed from all lists. An empty record remains so campaign statistics still add up, and anyone who unsubscribed stays blocked from future emails. Selected leads that aren't archived are left alone. This can't be undone."
+        title={`Delete ${deletePreview?.matched ?? 0} lead${deletePreview?.matched === 1 ? "" : "s"} permanently?`}
+        description={
+          <>
+            {deletePreview && deletePreview.in_active_campaigns > 0 ? (
+              <span className="mb-2 block font-semibold text-red-700">
+                {deletePreview.in_active_campaigns} lead
+                {deletePreview.in_active_campaigns === 1 ? " is" : "s are"} in active
+                campaigns; their unsent emails will be cancelled.
+              </span>
+            ) : null}
+            Everything personal about these people is erased in every campaign, list and
+            conversation, and they are removed from all lists. An empty record remains so
+            campaign statistics still add up, and anyone who unsubscribed stays blocked from
+            future emails. This can&apos;t be undone.
+          </>
+        }
         phrase={BULK_DELETE_PHRASE}
         confirmLabel="Delete permanently"
         loading={bulkDeleteMutation.isPending}
