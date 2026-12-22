@@ -1607,6 +1607,22 @@ class CampaignRepository:
         )
         return {"accepted": int(row["accepted"]), "excluded": int(row["excluded"])}
 
+    def count_audience_enrollments(
+        self, *, workspace_id: UUID, audience_id: UUID
+    ) -> int:
+        """Leads ENROLL actually enrolled from this audience. Its processed_count
+        also counts members it skipped (erased, archived or suppressed since)."""
+        return int(
+            self.session.execute(
+                text(
+                    "SELECT count(*) FROM campaign_enrollments "
+                    "WHERE workspace_id = :workspace_id AND audience_id = :audience_id"
+                ),
+                {"workspace_id": str(workspace_id), "audience_id": str(audience_id)},
+            ).scalar()
+            or 0
+        )
+
     def get_audience_exclusion_reason_counts(
         self, *, workspace_id: UUID, audience_id: UUID
     ) -> dict[str, int]:

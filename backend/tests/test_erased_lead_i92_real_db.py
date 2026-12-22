@@ -142,8 +142,8 @@ def test_retry_after_erasure_never_enrolls_or_renders_the_erased_lead(session_fa
     assert enrollments_of(su, gone) == [] and messages_of(su, gone) == []
     assert [m["status"] for m in messages_of(su, kept)] == ["SCHEDULED"]
     (result,) = supplements(session_factory, w)
-    # enrolled_count is members handled (I-91), skipped ones included, as for suppression.
     assert (result.enroll_state, result.render_state) == ("READY", "READY")
+    assert (result.enrolled_count, result.skipped_count) == (1, 1)
 
 
 def test_reopen_never_appends_an_email_for_an_erased_lead(session_factory, su) -> None:
@@ -264,3 +264,17 @@ def test_repair_dry_run_changes_nothing_then_apply_cancels_and_redacts(session_f
 
     again = run_repair(session_factory, apply=False)
     assert w.campaign_id not in again.campaigns or again.campaigns[w.campaign_id].enrollments == 1  # only the in-flight one
+
+
+def test_planning_status_shows_members_skipped_by_enroll(session_factory, su) -> None:
+    from app.modules.campaigns.activation_service import CampaignActivationService
+
+    w = paused(su)  # its ENROLL job handled 3 members
+    enroll(su, w, 0)  # ...but only one was enrolled
+    session, ctx = api(session_factory, w)
+    try:
+        out = CampaignActivationService(session).get_planning_status(ctx, w.campaign_id)
+    finally:
+        session.close()
+    assert (out.enroll.processed_count, out.enroll.skipped_count) == (3, 2)
+    assert out.render.skipped_count is None

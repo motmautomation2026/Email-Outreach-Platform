@@ -377,6 +377,8 @@ class SupplementOut(BaseModel):
     enroll_state: str = "NOT_STARTED"
     render_state: str = "NOT_STARTED"
     enrolled_count: int = 0
+    # Accepted at capture, then not enrolled: erased, archived or suppressed since.
+    skipped_count: int = 0
     error_reason: str | None = None
 
 
@@ -453,6 +455,8 @@ class PlanningJobStatusOut(BaseModel):
     state: str
     processed_count: int
     total_count: int | None = None
+    # ENROLL only: processed members that were not enrolled (see SupplementOut).
+    skipped_count: int | None = None
     error_reason: str | None = None
 
 

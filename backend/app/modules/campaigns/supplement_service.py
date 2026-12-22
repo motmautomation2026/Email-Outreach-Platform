@@ -287,6 +287,13 @@ class SupplementService:
             )
         enroll = jobs.get("ENROLL")
         render = jobs.get("RENDER")
+        enrolled = (
+            self.repo.count_audience_enrollments(
+                workspace_id=context.workspace_id, audience_id=audience_id
+            )
+            if enroll
+            else 0
+        )
         return SupplementOut(
             id=audience_id,
             campaign_id=audience["campaign_id"],
@@ -303,7 +310,10 @@ class SupplementService:
             exclusions={str(k): int(v) for k, v in exclusions.items() if k},
             enroll_state=enroll["state"] if enroll else "NOT_STARTED",
             render_state=render["state"] if render else "NOT_STARTED",
-            enrolled_count=int(enroll["processed_count"]) if enroll else 0,
+            enrolled_count=enrolled,
+            skipped_count=(
+                max(int(enroll["processed_count"]) - enrolled, 0) if enroll else 0
+            ),
             error_reason=(
                 (capture["error_reason"] if capture else None)
                 or (enroll["error_reason"] if enroll else None)

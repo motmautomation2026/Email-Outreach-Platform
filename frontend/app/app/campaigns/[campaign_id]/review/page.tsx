@@ -96,6 +96,7 @@ function PlanningStatusPanel({ planning }: { planning: CampaignPlanning }) {
           {job.state === "PROCESSING" || job.state === "PENDING"
             ? `${job.processed_count}${job.total_count != null ? `/${job.total_count}` : ""}`
             : job.state}
+          {job.skipped_count ? ` · ${job.skipped_count} skipped (deleted, archived or unsubscribed)` : ""}
         </span>
       </div>
     );

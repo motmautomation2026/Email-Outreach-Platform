@@ -5,6 +5,7 @@ import json
 import logging
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import RowMapping
@@ -416,7 +417,9 @@ class CampaignActivationService:
         return CampaignPlanningOut(
             campaign_id=campaign_id,
             planning_status=campaign["planning_status"],
-            enroll=self._job_out(by_phase.get("ENROLL")),
+            enroll=self._enroll_out(
+                context, by_phase.get("ENROLL"), campaign["activated_audience_id"]
+            ),
             render=self._job_out(by_phase.get("RENDER")),
             failed_jobs=len(failed),
             failure_reason=failed[0]["error_reason"] if failed else None,
@@ -618,6 +621,19 @@ class CampaignActivationService:
                 campaign_id,
             )
             MetricsRegistry.get().increment("campaign_reconcile_dispatch_failed_total")
+
+    def _enroll_out(
+        self, context: WorkspaceContext, row: RowMapping | None, audience_id: Any
+    ) -> PlanningJobStatusOut | None:
+        out = self._job_out(row)
+        if out is None or audience_id is None:
+            return out
+        enrolled = self.repo.count_audience_enrollments(
+            workspace_id=context.workspace_id, audience_id=UUID(str(audience_id))
+        )
+        return out.model_copy(
+            update={"skipped_count": max(out.processed_count - enrolled, 0)}
+        )
 
     def _job_out(self, row: RowMapping | None) -> PlanningJobStatusOut | None:
         if row is None:

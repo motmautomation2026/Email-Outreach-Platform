@@ -754,6 +754,8 @@ export type CampaignSupplement = {
   enroll_state: "NOT_STARTED" | "PENDING" | "PROCESSING" | "READY" | "FAILED";
   render_state: "NOT_STARTED" | "PENDING" | "PROCESSING" | "READY" | "FAILED";
   enrolled_count: number;
+  // Passed the checks, then not added: deleted, archived or unsubscribed since.
+  skipped_count: number;
   error_reason: string | null;
 };
 
@@ -789,6 +791,8 @@ export type PlanningJobStatus = {
   state: "PENDING" | "PROCESSING" | "READY" | "FAILED";
   processed_count: number;
   total_count: number | null;
+  // ENROLL only: handled but not enrolled (deleted, archived or unsubscribed since).
+  skipped_count?: number | null;
   error_reason: string | null;
 };
 

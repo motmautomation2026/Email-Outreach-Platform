@@ -37,6 +37,7 @@ function supplement(overrides: Record<string, unknown> = {}) {
     enroll_state: "NOT_STARTED",
     render_state: "NOT_STARTED",
     enrolled_count: 0,
+    skipped_count: 0,
     error_reason: null,
     ...overrides,
   };
@@ -112,6 +113,15 @@ describe("AddLeadsPanel", () => {
     ]);
     renderPanel();
     expect(await screen.findByText(/2 leads added\. They are sent when you resume\./)).toBeInTheDocument();
+  });
+
+  it("counts only leads really added and shows the ones skipped since the checks", async () => {
+    api.listSupplements.mockResolvedValue([
+      supplement({ enroll_state: "READY", render_state: "READY", enrolled_count: 1, skipped_count: 1 }),
+    ]);
+    renderPanel();
+    expect(await screen.findByText(/1 lead added\. They are sent when you resume\./)).toBeInTheDocument();
+    expect(screen.getByText(/Not added: 1 \(deleted, archived or unsubscribed/)).toBeInTheDocument();
   });
 
   it("reports a failed add instead of pretending it worked", async () => {

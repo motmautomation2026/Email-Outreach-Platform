@@ -111,10 +111,16 @@ function SupplementCard({
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
           )}
           {done
-            ? `${accepted} lead${accepted === 1 ? "" : "s"} added. They are sent when you resume.`
-            : `Adding leads... (${item.enrolled_count} of ${accepted})`}
+            ? `${item.enrolled_count} lead${item.enrolled_count === 1 ? "" : "s"} added. They are sent when you resume.`
+            : `Adding leads... (${item.enrolled_count + item.skipped_count} of ${accepted})`}
         </span>
         {skipped ? <p className="mt-1 text-xs">Skipped: {skipped}.</p> : null}
+        {item.skipped_count > 0 ? (
+          <p className="mt-1 text-xs">
+            Not added: {item.skipped_count} (deleted, archived or unsubscribed after they were
+            checked).
+          </p>
+        ) : null}
       </div>
     );
   }
