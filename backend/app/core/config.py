@@ -51,8 +51,8 @@ class Settings(BaseSettings):
     service_name: str = "backend"
 
     # 0 = keep no idle connections (NullPool); see app/db/session.py.
-    db_pool_size: int = Field(default=5, ge=0, le=50)
-    db_max_overflow: int = Field(default=5, ge=0, le=50)
+    db_pool_size: int = Field(default=3, ge=0, le=50)
+    db_max_overflow: int = Field(default=3, ge=0, le=50)
     # How long a request waits for a free pooled connection before failing. Long
     # enough to ride out a burst (page load + polling), short enough to fail
     # before the client gives up.

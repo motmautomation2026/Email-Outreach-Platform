@@ -59,3 +59,16 @@ def test_settings_accept_zero_pool_size_but_not_negative() -> None:
     assert Settings(**base, db_pool_size=0).db_pool_size == 0
     with pytest.raises(ValueError):
         Settings(**base, db_pool_size=-1)
+
+
+def test_queue_pool_recycles_idle_connections_and_pings() -> None:
+    # I-90: an idle API connection must not pin a Session-pooler slot for good.
+    engine = get_engine(URL, 3, 3, 15)
+    assert engine.pool._recycle == 300
+    assert engine.pool._pre_ping is True
+
+
+def test_api_pool_defaults_to_three_plus_three() -> None:
+    fields = Settings.model_fields
+    assert fields["db_pool_size"].default == 3
+    assert fields["db_max_overflow"].default == 3

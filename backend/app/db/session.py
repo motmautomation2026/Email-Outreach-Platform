@@ -37,6 +37,10 @@ def get_engine(
                     "pool_size": pool_size,
                     "max_overflow": max_overflow,
                     "pool_timeout": pool_timeout,
+                    # A connection older than 5 minutes is replaced at its next checkout,
+                    # so a stale or half-dead pooler connection does not live on. Idle
+                    # connections (up to pool_size) still hold their slots.
+                    "pool_recycle": 300,
                 }
             )
         kwargs["connect_args"] = {
