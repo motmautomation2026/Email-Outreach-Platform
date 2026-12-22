@@ -56,9 +56,12 @@ PDF = b"%PDF-1.7\n%test\n"
 
 def _ooxml(prefix: str) -> bytes:
     buffer = io.BytesIO()
+    # A fixed timestamp keeps the bytes, and so the parametrize ids, the same in
+    # every pytest-xdist worker (the clock-based default made collection differ).
+    stamp = (2026, 1, 1, 0, 0, 0)
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("[Content_Types].xml", "<Types/>")
-        archive.writestr(f"{prefix}document.xml", "<x/>")
+        archive.writestr(zipfile.ZipInfo("[Content_Types].xml", stamp), "<Types/>")
+        archive.writestr(zipfile.ZipInfo(f"{prefix}document.xml", stamp), "<x/>")
     return buffer.getvalue()
 
 

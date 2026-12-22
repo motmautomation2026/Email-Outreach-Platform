@@ -415,10 +415,14 @@ Test running gotchas (hard-won):
   `.env` and creates real auth users in the live Supabase project (this happened once,
   2026-10-12, and probably left an orphan user). Always `--ignore=tests/integration`.
 - With the local `.env`, run backend tests as
-  `PERSONALIZATION_ENABLED=false PERSONALIZATION_OPENAI_API_KEY= PERSONALIZATION_MODEL= python -m pytest --ignore=tests/integration`
-  (full suite ≈ 3.5 min+). Worker tests: from repo root with `PYTHONPATH=backend:.`.
+  `PERSONALIZATION_ENABLED=false PERSONALIZATION_OPENAI_API_KEY= PERSONALIZATION_MODEL= python -m pytest --ignore=tests/integration -n auto`
+  (pytest-xdist; full suite ≈ 3 min on 12 cores, ≈ 14.5 min serially before the harness change below). Worker tests: from repo root with `PYTHONPATH=backend:.`.
 - **Real-Postgres harness** (no Docker): `backend/tests/support/real_pg.py`
-  (`throwaway_database()` applies every migration to a throwaway `pgserver` Postgres) and
+  (`throwaway_database()` gives a fresh database: fully migrated ones are clones of a
+  template built once per process/xdist worker on that worker's own server; `up_to=N`
+  ones get a dedicated server, since later migrations and some tests change cluster-wide
+  roles. Servers run pgserver's binaries via `pg_ctl` directly, each on its own port and
+  temp data dir) and
   `real_seed.py` (`seed_world`). Tests are `backend/tests/test_*real_db.py`
   (e.g. `cd backend && python -m pytest tests/test_personalization_real_db.py`, ~20 s). Use it
   to verify RLS, grants, triggers and worker SQL **before** asking the user to apply anything.
