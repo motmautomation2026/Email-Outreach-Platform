@@ -147,6 +147,61 @@ class SchedulerRepository:
             for ws, cid, act, aud, phase in rows
         ]
 
+    def find_planning_jobs_needing_attention(
+        self, *, limit: int
+    ) -> list[dict[str, Any]]:
+        """Planning jobs of non-archived campaigns that are FAILED (not abandoned by
+        the user), or PENDING/PROCESSING untouched for 15 minutes with no live lease,
+        changed within the last day (older ones were alerted already). A RENDER
+        waiting on an unfinished ENROLL is left out: the ENROLL is reported. An
+        ENROLL/RENDER of a superseded activation is left out. Read-only (0045)."""
+        _safe_set_role(self.session, "app_scheduler")
+        _safe_set_workspace(self.session, None)
+        rows = (
+            self.session.execute(
+                text(
+                    """
+                    SELECT j.id AS job_id, j.workspace_id, j.campaign_id, j.phase,
+                           j.state, j.version, j.updated_at
+                    FROM campaign_planning_jobs j
+                    JOIN campaigns c ON c.workspace_id = j.workspace_id
+                                    AND c.id = j.campaign_id
+                    WHERE c.status <> 'ARCHIVED'
+                      AND j.updated_at > pg_catalog.transaction_timestamp()
+                          - interval '24 hours'
+                      AND (
+                          (j.state = 'FAILED'
+                           AND j.error_reason IS DISTINCT FROM 'abandoned_by_user')
+                          OR (j.state IN ('PENDING', 'PROCESSING')
+                              AND j.updated_at < pg_catalog.transaction_timestamp()
+                                  - interval '15 minutes'
+                              AND (j.lease_expires_at IS NULL
+                                   OR j.lease_expires_at
+                                      < pg_catalog.transaction_timestamp()))
+                      )
+                      AND (j.phase = 'CAPTURE' OR c.activation_id = j.activation_id)
+                      AND (
+                          j.phase <> 'RENDER'
+                          OR EXISTS (
+                              SELECT 1 FROM campaign_planning_jobs e
+                              WHERE e.workspace_id = j.workspace_id
+                                AND e.campaign_id = j.campaign_id
+                                AND e.activation_id = j.activation_id
+                                AND e.audience_id IS NOT DISTINCT FROM j.audience_id
+                                AND e.phase = 'ENROLL' AND e.state = 'READY'
+                          )
+                      )
+                    ORDER BY j.updated_at, j.id
+                    LIMIT :limit
+                    """
+                ),
+                {"limit": limit},
+            )
+            .mappings()
+            .all()
+        )
+        return [dict(row) for row in rows]
+
     def find_due_scheduled_campaigns(self, *, limit: int) -> list[tuple[UUID, UUID]]:
         """(workspace_id, campaign_id) of SCHEDULED campaigns whose start time has
         arrived by the database clock, oldest first. Uses campaigns_status_start_idx

@@ -461,3 +461,7 @@ class CampaignPlanningOut(BaseModel):
     planning_status: str
     enroll: PlanningJobStatusOut | None = None
     render: PlanningJobStatusOut | None = None
+    # Every FAILED enroll/render job of the current activation, supplements
+    # included, and the first one's reason: what "Retry preparation" re-runs.
+    failed_jobs: int = 0
+    failure_reason: str | None = None

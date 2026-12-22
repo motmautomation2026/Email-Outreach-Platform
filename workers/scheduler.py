@@ -19,6 +19,10 @@ _RECONCILE_SWEEP_INTERVAL_SECONDS = 60.0
 _RECONCILE_CAMPAIGNS_PER_RUN = 20
 _PLANNING_RECOVERY_INTERVAL_SECONDS = 60.0
 _PLANNING_RECOVERY_PER_RUN = 50
+# Stuck-planning alert (ADR-0026 §4): the notification itself is idempotent per
+# job state, so the cadence only bounds how late it arrives.
+_PLANNING_ALERT_INTERVAL_SECONDS = 300.0
+_PLANNING_ALERTS_PER_RUN = 50
 # Google Sheets sync (ADR-0024): each config's cadence is its next_sync_at; this only
 # bounds how often discovery runs (and so how late a lost "sync now" publish is).
 _SHEETS_DISCOVERY_INTERVAL_SECONDS = 60.0
@@ -41,6 +45,7 @@ class SchedulerRuntime:
         self._reconcile_cursor: UUID | None = None
         # Lost planning-task repair (ADR-0020 follow-up).
         self._planning_recovery_last_run = float("-inf")
+        self._planning_alert_last_run = float("-inf")
         self._sheets_last_run = float("-inf")
 
     def stop(self, signum: int | None = None, frame: object | None = None) -> None:
@@ -165,6 +170,12 @@ class SchedulerRuntime:
                 logger.info(f"Scheduler re-dispatched {redispatched} stuck planning job(s)")
         except Exception:
             logger.exception("Error during planning-job recovery")
+
+        # 7e'. Alert managers about planning that failed or stopped moving
+        try:
+            self._alert_stuck_planning()
+        except Exception:
+            logger.exception("Error during stuck-planning alert")
 
         # 7f. Dispatch due Google Sheets syncs
         try:
@@ -341,6 +352,45 @@ class SchedulerRuntime:
                 if phase == "ENROLL"
                 else "campaigns.render_messages_chunk",
                 kwargs=kwargs,
+                queue="campaigns",
+            )
+        return len(jobs)
+
+    def _alert_stuck_planning(self) -> int:
+        """Log and notify about planning jobs that FAILED or stopped moving for 15
+        minutes (ADR-0026 §4). The scheduler only reads; the notification is a
+        worker task, idempotent per job state."""
+        now = time.monotonic()
+        if now - self._planning_alert_last_run < _PLANNING_ALERT_INTERVAL_SECONDS:
+            return 0
+        self._planning_alert_last_run = now
+
+        from app.modules.scheduler.repository import SchedulerRepository
+
+        from workers.celery_app import celery_app
+
+        with session_scope(self.settings) as session:
+            jobs = SchedulerRepository(session).find_planning_jobs_needing_attention(
+                limit=_PLANNING_ALERTS_PER_RUN
+            )
+        for job in jobs:
+            logger.warning(
+                "CAMPAIGN_PLANNING_STUCK workspace=%s campaign=%s job=%s phase=%s "
+                "state=%s since=%s",
+                job["workspace_id"],
+                job["campaign_id"],
+                job["job_id"],
+                job["phase"],
+                job["state"],
+                job["updated_at"].isoformat(),
+            )
+            celery_app.send_task(
+                "campaigns.notify_planning_stuck",
+                kwargs={
+                    "workspace_id": str(job["workspace_id"]),
+                    "campaign_id": str(job["campaign_id"]),
+                    "job_id": str(job["job_id"]),
+                },
                 queue="campaigns",
             )
         return len(jobs)

@@ -243,20 +243,28 @@ class CampaignWorkerRepository:
         processed_count: int,
         lease_owner: str,
         ttl_seconds: int,
+        grow_total: bool = False,
     ) -> None:
+        """`grow_total`: raise total_count to processed_count when the job found more
+        work than it was sized for (RENDER, ADR-0026 §1)."""
         _safe_set_role(self.session, "app_worker_general")
+        total = (
+            "total_count = GREATEST(total_count, :processed_count),"
+            if grow_total
+            else ""
+        )
         self.session.execute(
             text(
-                """
+                f"""
                 UPDATE campaign_planning_jobs
                 SET cursor_data = :cursor_data,
-                    processed_count = :processed_count,
+                    processed_count = :processed_count, {total}
                     lease_owner = :lease_owner,
                     lease_expires_at = pg_catalog.transaction_timestamp()
                         + make_interval(secs => :ttl_seconds),
                     next_due_at = pg_catalog.transaction_timestamp()
                 WHERE workspace_id = :workspace_id AND id = :job_id
-                """
+                """  # noqa: S608 -- `total` is a fixed constant above
             ),
             {
                 "workspace_id": str(workspace_id),
@@ -609,6 +617,29 @@ class CampaignWorkerRepository:
             .all()
         )
         return list(rows)
+
+    def count_accepted_members_through(
+        self, *, workspace_id: UUID, audience_id: UUID, through_ordinal: int
+    ) -> int:
+        """ENROLL progress in the unit of its total_count: accepted members at or
+        before the cursor ordinal (excluded members leave gaps in the ordinals)."""
+        _safe_set_role(self.session, "app_worker_general")
+        value = self.session.execute(
+            text(
+                """
+                SELECT count(*) FROM campaign_audience_members
+                WHERE workspace_id = :workspace_id AND audience_id = :audience_id
+                  AND eligibility_status = 'ACCEPTED'
+                  AND capture_ordinal <= :through_ordinal
+                """
+            ),
+            {
+                "workspace_id": str(workspace_id),
+                "audience_id": str(audience_id),
+                "through_ordinal": through_ordinal,
+            },
+        ).scalar()
+        return int(value or 0)
 
     def insert_enrollments(
         self,
@@ -1687,6 +1718,7 @@ class CampaignWorkerRepository:
                 """
                 UPDATE campaign_planning_jobs
                 SET state = 'READY', processed_count = :processed_count,
+                    total_count = GREATEST(total_count, :processed_count),
                     next_due_at = NULL
                 WHERE workspace_id = :workspace_id AND id = :job_id
                 """

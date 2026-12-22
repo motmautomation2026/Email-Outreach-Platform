@@ -797,6 +797,10 @@ export type CampaignPlanning = {
   planning_status: "PENDING" | "READY";
   enroll: PlanningJobStatus | null;
   render: PlanningJobStatus | null;
+  // Every FAILED enroll/render job of the current activation (supplements too)
+  // and the first one's reason (ADR-0026). Absent from older servers.
+  failed_jobs?: number;
+  failure_reason?: string | null;
 };
 
 // --- Hyper-personalized campaigns ---

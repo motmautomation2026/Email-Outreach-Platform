@@ -602,6 +602,12 @@ export async function getCampaignPlanning(workspaceId: string, campaignId: strin
   return (await apiRequest<CampaignPlanning>(path)).data;
 }
 
+/** Re-run every failed preparation step of the campaign (ADR-0026). */
+export async function retryCampaignPlanning(workspaceId: string, campaignId: string) {
+  const path = workspacePath(workspaceId, `/campaigns/${campaignId}/planning/retry`);
+  return (await apiRequest<CampaignPlanning>(path, { method: "POST" })).data;
+}
+
 // --- Preflight / Review ---
 
 export async function getPreflight(workspaceId: string, campaignId: string) {

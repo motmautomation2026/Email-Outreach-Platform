@@ -16,6 +16,12 @@ from app.db.session import SessionLocal
 from app.modules.campaigns.mailbox_assignment import assign_mailbox_for_recipient
 from app.modules.campaigns.message_rendering import render_step_content
 from app.modules.campaigns.pacing import DuePlanner, MailboxPacing, pacing_from_policies
+from app.modules.campaigns.planning_failures import (
+    TRANSIENT_RETRIES,
+    failure_reason,
+    retry_countdown,
+    should_retry,
+)
 from app.modules.campaigns.progression import ProgressionService
 from app.modules.campaigns.reconcile import ReconcileService
 from app.modules.campaigns.reopen import ReopenService
@@ -46,6 +52,48 @@ def _classify_member(lead: dict[str, Any]) -> tuple[str, str | None]:
         # Supplement capture only (ADR-0020): already in this campaign.
         return "EXCLUDED", "already_enrolled"
     return "ACCEPTED", None
+
+
+def _handle_planning_error(
+    task: Any,
+    exc: Exception,
+    *,
+    session: Any,
+    reapply_context: Any,
+    phase: str,
+    attempt: int,
+    kwargs: dict[str, Any],
+    fail: Any,
+    label: str,
+) -> None:
+    """A transient database error is retried with backoff (the job keeps its lease
+    owner, which is the task id, so the retry re-claims it); anything else, or a
+    transient error after the last retry, fails the job with a safe reason
+    (ADR-0026 §2). `fail(reason)` is None when no job was claimed."""
+    if isinstance(exc, AppError):
+        logger.error("%s: %s", label, exc.message)
+    else:
+        logger.exception(label)
+    session.rollback()
+    if should_retry(exc, attempt):
+        logger.warning(
+            "CAMPAIGN_PLANNING_TRANSIENT phase=%s campaign=%s attempt=%d/%d error=%s",
+            phase,
+            kwargs.get("campaign_id"),
+            attempt + 1,
+            TRANSIENT_RETRIES,
+            type(exc).__name__,
+        )
+        raise task.retry(
+            kwargs={**kwargs, "transient_attempt": attempt + 1},
+            countdown=retry_countdown(attempt),
+            max_retries=task.request.retries + 1,
+        )
+    if fail is None:
+        return
+    reapply_context()
+    fail(failure_reason(exc, phase=phase, reference=task.request.id))
+    session.commit()
 
 
 def _build_due_planner(
@@ -100,6 +148,7 @@ def capture_audience_chunk(
     campaign_id: str,
     audience_id: str,
     abandon: bool = False,
+    transient_attempt: int = 0,
 ) -> None:
     """One bounded chunk of audience capture, claimed via a lease so a lost/
     duplicate delivery is safe to redeliver.
@@ -118,6 +167,12 @@ def capture_audience_chunk(
     Settings.current()
     lease_owner = self.request.id
     ws_uuid = UUID(workspace_id)
+    task_kwargs = {
+        "workspace_id": workspace_id,
+        "campaign_id": campaign_id,
+        "audience_id": audience_id,
+        "abandon": abandon,
+    }
 
     with SessionLocal() as session:
 
@@ -272,7 +327,11 @@ def capture_audience_chunk(
                     f"Audience {audience_id} capture chunk processed "
                     f"({new_offset}/{len(candidate_ids)}). Re-queuing."
                 )
-                self.retry(countdown=1, max_retries=self.request.retries + 1)
+                self.retry(
+                    kwargs={**task_kwargs, "transient_attempt": 0},
+                    countdown=1,
+                    max_retries=self.request.retries + 1,
+                )
             else:
                 logger.info(f"Audience {audience_id} capture completed.")
 
@@ -280,32 +339,27 @@ def capture_audience_chunk(
             # Celery's self.retry() raises this to schedule redelivery -- it
             # must propagate untouched, never be treated as a capture failure.
             raise
-        except AppError as exc:
-            logger.error(f"App error capturing audience {audience_id}: {exc.message}")
-            session.rollback()
-            _ctx()
-            if job is not None:
-                repo.fail_capture(
+        except Exception as exc:
+            claimed = job
+            _handle_planning_error(
+                self,
+                exc,
+                session=session,
+                reapply_context=_ctx,
+                phase="CAPTURE",
+                attempt=transient_attempt,
+                kwargs=task_kwargs,
+                fail=None
+                if claimed is None
+                else lambda reason: repo.fail_capture(
                     workspace_id=UUID(workspace_id),
                     campaign_id=UUID(campaign_id),
                     audience_id=UUID(audience_id),
-                    job_id=UUID(str(job["id"])),
-                    error_reason=exc.message,
-                )
-                session.commit()
-        except Exception:
-            logger.exception(f"Unexpected error capturing audience {audience_id}")
-            session.rollback()
-            _ctx()
-            if job is not None:
-                repo.fail_capture(
-                    workspace_id=UUID(workspace_id),
-                    campaign_id=UUID(campaign_id),
-                    audience_id=UUID(audience_id),
-                    job_id=UUID(str(job["id"])),
-                    error_reason="An unexpected error occurred during audience capture",
-                )
-                session.commit()
+                    job_id=UUID(str(claimed["id"])),
+                    error_reason=reason,
+                ),
+                label=f"Error capturing audience {audience_id}",
+            )
 
 
 def _dispatch_render_task(
@@ -339,6 +393,7 @@ def enroll_activation_chunk(
     campaign_id: str,
     activation_id: str,
     audience_id: str | None = None,
+    transient_attempt: int = 0,
 ) -> None:
     """One bounded chunk of enrollment creation for a campaign activation.
 
@@ -351,6 +406,9 @@ def enroll_activation_chunk(
     into campaign_enrollments plus their first PLANNED message, using a
     keyset cursor on capture_ordinal. See capture_audience_chunk's docstring
     for the transaction/GUC discipline this mirrors.
+
+    Progress counts accepted members handled, the unit of total_count; the cursor
+    is an ordinal and EXCLUDED members leave gaps in it (I-91, ADR-0026 §1).
     """
     Settings.current()
     lease_owner = self.request.id
@@ -358,6 +416,13 @@ def enroll_activation_chunk(
     campaign_uuid = UUID(campaign_id)
     activation_uuid = UUID(activation_id)
     supplement_uuid = UUID(audience_id) if audience_id else None
+    task_kwargs: dict[str, Any] = {
+        "workspace_id": workspace_id,
+        "campaign_id": campaign_id,
+        "activation_id": activation_id,
+    }
+    if audience_id is not None:
+        task_kwargs["audience_id"] = audience_id
 
     with SessionLocal() as session:
 
@@ -494,13 +559,18 @@ def enroll_activation_chunk(
                 else cursor["after_ordinal"]
             )
             finished = len(members) < BATCH_SIZE
+            processed = repo.count_accepted_members_through(
+                workspace_id=ws_uuid,
+                audience_id=member_audience_id,
+                through_ordinal=new_after_ordinal,
+            )
 
             if finished:
                 repo.complete_enroll_job(
                     workspace_id=ws_uuid,
                     campaign_id=campaign_uuid,
                     job_id=UUID(str(job["id"])),
-                    processed_count=new_after_ordinal,
+                    processed_count=processed,
                     mark_planning_ready=supplement_uuid is None,
                 )
             else:
@@ -517,7 +587,7 @@ def enroll_activation_chunk(
                             ),
                         }
                     ),
-                    processed_count=new_after_ordinal,
+                    processed_count=processed,
                     lease_owner=lease_owner,
                     ttl_seconds=_LEASE_TTL_SECONDS,
                 )
@@ -528,7 +598,11 @@ def enroll_activation_chunk(
                     f"Campaign {campaign_id} activation {activation_id} ENROLL "
                     f"chunk processed (cursor={new_after_ordinal}). Re-queuing."
                 )
-                self.retry(countdown=1, max_retries=self.request.retries + 1)
+                self.retry(
+                    kwargs={**task_kwargs, "transient_attempt": 0},
+                    countdown=1,
+                    max_retries=self.request.retries + 1,
+                )
             else:
                 logger.info(
                     f"Campaign {campaign_id} activation {activation_id} ENROLL "
@@ -543,34 +617,28 @@ def enroll_activation_chunk(
 
         except Retry:
             raise
-        except AppError as exc:
-            logger.error(
-                f"App error enrolling campaign {campaign_id} activation "
-                f"{activation_id}: {exc.message}"
-            )
-            session.rollback()
-            _ctx()
-            if job is not None:
-                repo.fail_planning_job(
+        except Exception as exc:
+            claimed = job
+            _handle_planning_error(
+                self,
+                exc,
+                session=session,
+                reapply_context=_ctx,
+                phase="ENROLL",
+                attempt=transient_attempt,
+                kwargs=task_kwargs,
+                fail=None
+                if claimed is None
+                else lambda reason: repo.fail_planning_job(
                     workspace_id=ws_uuid,
-                    job_id=UUID(str(job["id"])),
-                    error_reason=exc.message,
-                )
-                session.commit()
-        except Exception:
-            logger.exception(
-                f"Unexpected error enrolling campaign {campaign_id} activation "
-                f"{activation_id}"
+                    job_id=UUID(str(claimed["id"])),
+                    error_reason=reason,
+                ),
+                label=(
+                    f"Error enrolling campaign {campaign_id} activation "
+                    f"{activation_id}"
+                ),
             )
-            session.rollback()
-            _ctx()
-            if job is not None:
-                repo.fail_planning_job(
-                    workspace_id=ws_uuid,
-                    job_id=UUID(str(job["id"])),
-                    error_reason="An unexpected error occurred during enrollment",
-                )
-                session.commit()
 
 
 @celery_app.task(
@@ -585,11 +653,16 @@ def render_messages_chunk(
     campaign_id: str,
     activation_id: str,
     audience_id: str | None = None,
+    transient_attempt: int = 0,
 ) -> None:
     """One bounded chunk of first-message content rendering + schedule
     calculation for a campaign activation. Rows leave PLANNED as they are
     rendered (no separate cursor needed), and FOR UPDATE ... SKIP LOCKED lets
     concurrent invocations safely split the remaining work.
+
+    Progress counts messages rendered. Every PLANNED first email of the campaign
+    is rendered, so a run can find more than it was sized for (stranded messages
+    of an earlier failed run); total_count then grows with it (ADR-0026 §1).
     """
     Settings.current()
     lease_owner = self.request.id
@@ -597,6 +670,13 @@ def render_messages_chunk(
     campaign_uuid = UUID(campaign_id)
     activation_uuid = UUID(activation_id)
     supplement_uuid = UUID(audience_id) if audience_id else None
+    task_kwargs: dict[str, Any] = {
+        "workspace_id": workspace_id,
+        "campaign_id": campaign_id,
+        "activation_id": activation_id,
+    }
+    if audience_id is not None:
+        task_kwargs["audience_id"] = audience_id
 
     with SessionLocal() as session:
 
@@ -753,6 +833,7 @@ def render_messages_chunk(
                     processed_count=new_processed_count,
                     lease_owner=lease_owner,
                     ttl_seconds=_LEASE_TTL_SECONDS,
+                    grow_total=True,
                 )
             session.commit()
 
@@ -761,7 +842,11 @@ def render_messages_chunk(
                     f"Campaign {campaign_id} activation {activation_id} RENDER "
                     f"chunk processed ({new_processed_count}). Re-queuing."
                 )
-                self.retry(countdown=1, max_retries=self.request.retries + 1)
+                self.retry(
+                    kwargs={**task_kwargs, "transient_attempt": 0},
+                    countdown=1,
+                    max_retries=self.request.retries + 1,
+                )
             else:
                 logger.info(
                     f"Campaign {campaign_id} activation {activation_id} RENDER "
@@ -770,34 +855,28 @@ def render_messages_chunk(
 
         except Retry:
             raise
-        except AppError as exc:
-            logger.error(
-                f"App error rendering campaign {campaign_id} activation "
-                f"{activation_id}: {exc.message}"
-            )
-            session.rollback()
-            _ctx()
-            if job is not None:
-                repo.fail_planning_job(
+        except Exception as exc:
+            claimed = job
+            _handle_planning_error(
+                self,
+                exc,
+                session=session,
+                reapply_context=_ctx,
+                phase="RENDER",
+                attempt=transient_attempt,
+                kwargs=task_kwargs,
+                fail=None
+                if claimed is None
+                else lambda reason: repo.fail_planning_job(
                     workspace_id=ws_uuid,
-                    job_id=UUID(str(job["id"])),
-                    error_reason=exc.message,
-                )
-                session.commit()
-        except Exception:
-            logger.exception(
-                f"Unexpected error rendering campaign {campaign_id} activation "
-                f"{activation_id}"
+                    job_id=UUID(str(claimed["id"])),
+                    error_reason=reason,
+                ),
+                label=(
+                    f"Error rendering campaign {campaign_id} activation "
+                    f"{activation_id}"
+                ),
             )
-            session.rollback()
-            _ctx()
-            if job is not None:
-                repo.fail_planning_job(
-                    workspace_id=ws_uuid,
-                    job_id=UUID(str(job["id"])),
-                    error_reason="An unexpected error occurred during rendering",
-                )
-                session.commit()
 
 
 @celery_app.task(
@@ -1216,3 +1295,21 @@ def retry_planning_job(
         kwargs=kwargs,
         queue="campaigns",
     )
+
+
+@celery_app.task(name="campaigns.notify_planning_stuck", queue="campaigns")
+def notify_planning_stuck(workspace_id: str, campaign_id: str, job_id: str) -> None:
+    """In-app notification to the workspace's managers about a planning job the
+    scheduler found FAILED or stuck (ADR-0026 §4). Idempotent per job state."""
+    from app.modules.campaigns.planning_alerts import (
+        notify_planning_stuck as notify,
+    )
+
+    with SessionLocal() as session:
+        notify(
+            session,
+            workspace_id=UUID(workspace_id),
+            campaign_id=UUID(campaign_id),
+            job_id=UUID(job_id),
+        )
+        session.commit()

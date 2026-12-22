@@ -408,20 +408,29 @@ class CampaignActivationService:
             activation_id=UUID(str(campaign["activation_id"])),
         )
         by_phase = {row["phase"]: row for row in jobs}
+        failed = self.repo.list_failed_planning_jobs(
+            workspace_id=context.workspace_id,
+            campaign_id=campaign_id,
+            activation_id=UUID(str(campaign["activation_id"])),
+        )
         return CampaignPlanningOut(
             campaign_id=campaign_id,
             planning_status=campaign["planning_status"],
             enroll=self._job_out(by_phase.get("ENROLL")),
             render=self._job_out(by_phase.get("RENDER")),
+            failed_jobs=len(failed),
+            failure_reason=failed[0]["error_reason"] if failed else None,
         )
 
     def retry_planning(
         self, context: WorkspaceContext, campaign_id: UUID
     ) -> CampaignPlanningOut:
-        """Re-run the activation's own FAILED enroll/render job (cursor kept).
+        """Re-run every FAILED enroll/render job of the current activation (cursor
+        kept): its own, and each supplement's (ADR-0026 §3).
 
         The API cannot write the planning tables, so this dispatches the worker task
-        that resets the job; a repeat finds nothing FAILED and does nothing.
+        that resets the jobs, one per failed scope; a repeat finds nothing FAILED and
+        does nothing.
         """
         campaign = self.repo.get_campaign(
             workspace_id=context.workspace_id, campaign_id=campaign_id
@@ -440,25 +449,39 @@ class CampaignActivationService:
                 "This campaign has no planning to retry",
                 status_code=409,
             )
+        activation_id = str(campaign["activation_id"])
+        supplements = sorted(
+            {
+                str(row["audience_id"])
+                for row in self.repo.list_failed_planning_jobs(
+                    workspace_id=context.workspace_id,
+                    campaign_id=campaign_id,
+                    activation_id=UUID(activation_id),
+                )
+                if row["audience_id"] is not None
+            }
+        )
         self.repo.record_campaign_audit(
             workspace_id=context.workspace_id,
             actor_id=context.user_id,
             action="campaign.planning_retry",
             campaign_id=campaign_id,
-            after_state={},
+            after_state={"supplements": supplements} if supplements else {},
         )
         self.session.commit()
         from app.services.task_dispatch import get_task_producer
 
-        get_task_producer().send_task(
-            "campaigns.retry_planning_job",
-            kwargs={
-                "workspace_id": str(context.workspace_id),
-                "campaign_id": str(campaign_id),
-                "activation_id": str(campaign["activation_id"]),
-            },
-            queue="campaigns",
-        )
+        producer = get_task_producer()
+        base = {
+            "workspace_id": str(context.workspace_id),
+            "campaign_id": str(campaign_id),
+            "activation_id": activation_id,
+        }
+        # The activation's own scope always (a no-op if nothing of it failed).
+        for kwargs in [base, *({**base, "audience_id": a} for a in supplements)]:
+            producer.send_task(
+                "campaigns.retry_planning_job", kwargs=kwargs, queue="campaigns"
+            )
         return self.get_planning_status(context, campaign_id)
 
     def _resolve_command_receipt(

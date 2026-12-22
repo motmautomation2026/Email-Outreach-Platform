@@ -2284,6 +2284,33 @@ class CampaignRepository:
         ).scalar()
         return int(value or 0)
 
+    def list_failed_planning_jobs(
+        self, *, workspace_id: UUID, campaign_id: UUID, activation_id: UUID
+    ) -> list[RowMapping]:
+        """FAILED ENROLL/RENDER jobs of the current activation, its own (audience_id
+        NULL) and its supplements', oldest first: what "Retry preparation" re-runs."""
+        return list(
+            self.session.execute(
+                text(
+                    """
+                    SELECT audience_id, phase, error_reason
+                    FROM campaign_planning_jobs
+                    WHERE workspace_id = :workspace_id AND campaign_id = :campaign_id
+                      AND activation_id = :activation_id
+                      AND phase IN ('ENROLL', 'RENDER') AND state = 'FAILED'
+                    ORDER BY created_at, id
+                    """
+                ),
+                {
+                    "workspace_id": str(workspace_id),
+                    "campaign_id": str(campaign_id),
+                    "activation_id": str(activation_id),
+                },
+            )
+            .mappings()
+            .all()
+        )
+
     def get_command_receipt(
         self,
         *,
