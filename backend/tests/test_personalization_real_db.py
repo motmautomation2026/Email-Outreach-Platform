@@ -1526,11 +1526,12 @@ def test_html_campaign_stores_the_branded_layout_through_the_real_sanitizer(
         assert "padding: 12px 24px" in body
 
 
-def test_a_text_format_campaign_never_gets_the_branded_profile(
+def test_a_text_format_campaign_keeps_layout_and_loses_unsafe_content(
     session_factory, su
 ) -> None:
-    """The profile comes from stored state only: layout markup sent by a client to
-    a campaign that is not HTML is stripped like any other."""
+    """ADR-0025: one sanitizer for every campaign. Layout markup saved to a
+    campaign that is not HTML is kept; script, event handlers and javascript:
+    links are still removed."""
     from app.modules.campaigns.schemas import SequenceStepUpdateIn
     from app.modules.campaigns.sequence_service import SequenceService
 
@@ -1548,7 +1549,9 @@ def test_a_text_format_campaign_never_gets_the_branded_profile(
                 expected_version=version,
                 email_body_html=(
                     '<table width="600" bgcolor="#123456"><tr>'
-                    '<td style="padding: 9px">x</td></tr></table>'
+                    '<td style="padding: 9px" onclick="steal()">x'
+                    '<a href="javascript:alert(1)">y</a>'
+                    "<script>alert(2)</script></td></tr></table>"
                 ),
             ),
         )
@@ -1558,7 +1561,10 @@ def test_a_text_format_campaign_never_gets_the_branded_profile(
     body = one(
         su, "SELECT email_body_html FROM public.sequence_steps WHERE id=%s", w.step1
     )[0]
-    assert "padding" not in body and "bgcolor" not in body
+    assert body == (
+        '<table width="600" bgcolor="#123456"><tr>'
+        '<td style="padding: 9px">x<a>y</a></td></tr></table>'
+    )
 
 
 def test_other_tenants_cannot_draft_or_analyze_for_a_campaign_they_do_not_own(
