@@ -124,6 +124,26 @@ def function_privilege(role: str, signature: str) -> Probe:
     )
 
 
+def column_privilege(role: str, table_name: str, column_name: str, mode: str) -> Probe:
+    return Probe(
+        f"{role} can {mode} {table_name}.{column_name}",
+        lambda c: bool(
+            c.execute(
+                text(
+                    "SELECT pg_catalog.has_column_privilege("
+                    ":role, :table, :column, :mode)"
+                ),
+                {
+                    "role": role,
+                    "table": f"public.{table_name}",
+                    "column": column_name,
+                    "mode": mode,
+                },
+            ).scalar()
+        ),
+    )
+
+
 def function_owner(signature: str, owner: str) -> Probe:
     return Probe(
         f"{signature} owned by {owner}",
@@ -392,6 +412,20 @@ MIGRATIONS: tuple[Migration, ...] = (
         (column("sequence_steps", "email_editor_mode"),),
         "FAIL",
         "saving, adding and duplicating email steps write this column",
+    ),
+    Migration(
+        56,
+        "enrollment variables refresh",
+        (
+            column_privilege(
+                "app_worker_general",
+                "campaign_enrollments",
+                "frozen_variables",
+                "UPDATE",
+            ),
+        ),
+        "WARN",
+        "lead edits do not reach unsent emails (captured values are kept)",
     ),
 )
 

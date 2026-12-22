@@ -95,6 +95,10 @@ class ProgressionRepository(Protocol):
 
     def insert_followup_message(self, **kwargs: Any) -> UUID | None: ...
 
+    def refresh_enrollment_variables(
+        self, *, workspace_id: UUID, enrollment_ids: Sequence[UUID | str]
+    ) -> dict[str, dict[str, Any]]: ...
+
     def render_message(self, **kwargs: Any) -> None: ...
 
     def mark_generation_pending(self, **kwargs: Any) -> bool: ...
@@ -214,6 +218,15 @@ class ProgressionService:
         summary.fetched = len(rows)
         if rows:
             summary.last_enrollment_id = UUID(str(rows[-1]["enrollment_id"]))
+        # Lead edits reach follow-ups planned from now on (ADR-0026 §6).
+        fresh = (
+            self.repo.refresh_enrollment_variables(
+                workspace_id=workspace_id,
+                enrollment_ids=sorted({str(r["enrollment_id"]) for r in rows}),
+            )
+            if rows and ctx.get("campaign_type") != CAMPAIGN_TYPE_HYPER
+            else {}
+        )
 
         for row in rows:
             enrollment_id = UUID(str(row["enrollment_id"]))
@@ -312,7 +325,9 @@ class ProgressionService:
                     subject=plan.step["email_subject"] or "",
                     body_html=plan.step["email_body_html"],
                     preheader=plan.step.get("email_preheader"),
-                    frozen_variables=row["frozen_variables"] or {},
+                    frozen_variables=fresh.get(str(enrollment_id))
+                    or row["frozen_variables"]
+                    or {},
                     renderer_version=1,
                     thread_subject=(
                         reply_subject(row["message_subject"] or "")

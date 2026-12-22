@@ -6,9 +6,13 @@ import type {
   CampaignAudience,
   CampaignDetail,
   CampaignCounts,
+  CampaignLeadStatus,
+  CampaignLeadsSheet,
+  CampaignLeadsSheetSort,
   CampaignSort,
   CampaignType,
   CampaignMailbox,
+  Lead,
   CampaignPage,
   CampaignPlanning,
   CampaignReview,
@@ -618,4 +622,58 @@ export async function getPreflight(workspaceId: string, campaignId: string) {
 export async function getReview(workspaceId: string, campaignId: string) {
   const path = workspacePath(workspaceId, `/campaigns/${campaignId}/review`);
   return (await apiRequest<CampaignReview>(path)).data;
+}
+
+// --- Campaign leads sheet (I-87) ---
+
+export async function getCampaignLeadsSheet(
+  workspaceId: string,
+  campaignId: string,
+  params: {
+    q?: string;
+    status?: CampaignLeadStatus;
+    source_id?: string;
+    sort?: CampaignLeadsSheetSort;
+    direction?: "asc" | "desc";
+    limit?: number;
+    offset?: number;
+  },
+) {
+  const path = appendSearch(workspacePath(workspaceId, `/campaigns/${campaignId}/leads-sheet`), {
+    q: params.q?.trim() || undefined,
+    status: params.status,
+    source_id: params.source_id,
+    sort: params.sort,
+    direction: params.direction,
+    limit: params.limit ? String(params.limit) : undefined,
+    offset: params.offset ? String(params.offset) : undefined,
+  });
+  return (await apiRequest<CampaignLeadsSheet>(path)).data;
+}
+
+/** Edit a lead from the campaign sheet; only while the campaign is DRAFT or PAUSED. */
+export async function updateCampaignLead(
+  workspaceId: string,
+  campaignId: string,
+  leadId: string,
+  payload: Record<string, unknown> & { expected_version: number },
+) {
+  const path = workspacePath(workspaceId, `/campaigns/${campaignId}/leads/${leadId}`);
+  return (await apiRequest<Lead>(path, { method: "PATCH", body: JSON.stringify(payload) }))
+    .data;
+}
+
+/** Remove leads from a launched campaign: unsent emails are cancelled, leads are kept. */
+export async function removeCampaignLeads(
+  workspaceId: string,
+  campaignId: string,
+  leadIds: string[],
+) {
+  const path = workspacePath(workspaceId, `/campaigns/${campaignId}/leads/remove`);
+  return (
+    await apiRequest<{ requested: number; removing: number; skipped: number }>(path, {
+      method: "POST",
+      body: JSON.stringify({ lead_ids: leadIds }),
+    })
+  ).data;
 }

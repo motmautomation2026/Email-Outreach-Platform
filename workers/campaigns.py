@@ -748,6 +748,14 @@ def render_messages_chunk(
             )
             personalization = Settings.current() if hyper else None
             planner = _build_due_planner(repo, ctx, ws_uuid, campaign_uuid)
+            fresh = (
+                {}
+                if hyper
+                else repo.refresh_enrollment_variables(
+                    workspace_id=ws_uuid,
+                    enrollment_ids=sorted({str(r["enrollment_id"]) for r in rows}),
+                )
+            )
 
             for row in rows:
                 # Each message gets its own time, so a mailbox is never asked
@@ -781,7 +789,9 @@ def render_messages_chunk(
                     subject=row["email_subject"],
                     body_html=row["email_body_html"],
                     preheader=row["email_preheader"],
-                    frozen_variables=row["frozen_variables"] or {},
+                    frozen_variables=fresh.get(str(row["enrollment_id"]))
+                    or row["frozen_variables"]
+                    or {},
                     renderer_version=1,
                 )
                 repo.render_message(
@@ -1313,3 +1323,48 @@ def notify_planning_stuck(workspace_id: str, campaign_id: str, job_id: str) -> N
             job_id=UUID(job_id),
         )
         session.commit()
+
+
+@celery_app.task(name="campaigns.remove_leads", queue="campaigns", bind=True)
+def remove_leads(
+    self: Any,
+    workspace_id: str,
+    campaign_id: str,
+    lead_ids: list[str],
+    transient_attempt: int = 0,
+) -> None:
+    """Remove leads from a campaign (ADR-0026 §6): stop their enrollments as
+    REMOVED and skip their unsent emails. The leads are kept. Idempotent, so a
+    redelivered task changes nothing more."""
+    ws_uuid = UUID(workspace_id)
+    with SessionLocal() as session:
+        set_transaction_context(session, workspace_id=ws_uuid)
+        try:
+            counts = CampaignWorkerRepository(session).remove_leads_from_campaign(
+                workspace_id=ws_uuid,
+                campaign_id=UUID(campaign_id),
+                lead_ids=lead_ids,
+            )
+            session.commit()
+        except Exception as exc:
+            session.rollback()
+            if should_retry(exc, transient_attempt):
+                raise self.retry(
+                    kwargs={
+                        "workspace_id": workspace_id,
+                        "campaign_id": campaign_id,
+                        "lead_ids": lead_ids,
+                        "transient_attempt": transient_attempt + 1,
+                    },
+                    countdown=retry_countdown(transient_attempt),
+                    max_retries=transient_attempt + 1,
+                ) from exc
+            raise
+    logger.info(
+        "CAMPAIGN_LEADS_REMOVED campaign_id=%s leads=%d enrollments_stopped=%d "
+        "messages_skipped=%d",
+        campaign_id,
+        len(lead_ids),
+        counts["enrollments_stopped"],
+        counts["messages_skipped"],
+    )

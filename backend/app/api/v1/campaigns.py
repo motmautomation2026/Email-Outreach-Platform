@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import Literal
 from uuid import UUID
 
 from fastapi import (
@@ -22,6 +23,16 @@ from app.modules.campaigns.activation_service import CampaignActivationService
 from app.modules.campaigns.attachment_service import StepAttachmentService
 from app.modules.campaigns.attachments import MAX_FILE_BYTES
 from app.modules.campaigns.audience_service import AudienceService
+from app.modules.campaigns.leads_sheet import (
+    MAX_PAGE,
+    CampaignLeadsRemoveIn,
+    CampaignLeadsRemoveOut,
+    CampaignLeadsSheetOut,
+    CampaignLeadsSheetService,
+    CampaignLeadUpdateIn,
+    SheetSort,
+    SheetStatus,
+)
 from app.modules.campaigns.mailbox_service import CampaignMailboxService
 from app.modules.campaigns.preflight import PreflightService
 from app.modules.campaigns.review import ReviewService
@@ -68,6 +79,7 @@ from app.modules.campaigns.step_test_send_service import StepTestSendService
 from app.modules.leads.pagination import DEFAULT_LIMIT
 from app.modules.mailboxes.schemas import MailboxTestSendResult
 from app.schemas.bulk import BulkActionIn, BulkActionOut
+from app.schemas.leads import LeadOut
 
 router = APIRouter()
 
@@ -686,3 +698,56 @@ def get_review(
     db: Session = Depends(get_db),
 ) -> CampaignReviewOut:
     return ReviewService(db).get_review(context, campaign_id)
+
+
+@router.get(
+    "/campaigns/{campaign_id}/leads-sheet", response_model=CampaignLeadsSheetOut
+)
+def get_campaign_leads_sheet(
+    campaign_id: UUID,
+    q: str | None = Query(default=None, max_length=200),
+    status_filter: SheetStatus | None = Query(default=None, alias="status"),
+    source_id: UUID | None = None,
+    sort: SheetSort = "added_at",
+    direction: Literal["asc", "desc"] = "asc",
+    limit: int = Query(default=50, ge=1, le=MAX_PAGE),
+    offset: int = Query(default=0, ge=0),
+    context: WorkspaceContext = Depends(get_workspace_context),
+    db: Session = Depends(get_db),
+) -> CampaignLeadsSheetOut:
+    return CampaignLeadsSheetService(db).get_sheet(
+        context,
+        campaign_id,
+        q=q,
+        status=status_filter,
+        source_id=source_id,
+        sort=sort,
+        direction=direction,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.patch("/campaigns/{campaign_id}/leads/{lead_id}", response_model=LeadOut)
+def update_campaign_lead(
+    campaign_id: UUID,
+    lead_id: UUID,
+    payload: CampaignLeadUpdateIn,
+    context: WorkspaceContext = Depends(require_permission("contacts.manage")),
+    db: Session = Depends(get_db),
+) -> LeadOut:
+    return CampaignLeadsSheetService(db).update_lead(
+        context, campaign_id, lead_id, payload
+    )
+
+
+@router.post(
+    "/campaigns/{campaign_id}/leads/remove", response_model=CampaignLeadsRemoveOut
+)
+def remove_campaign_leads(
+    campaign_id: UUID,
+    payload: CampaignLeadsRemoveIn,
+    context: WorkspaceContext = Depends(require_permission("campaigns.execute")),
+    db: Session = Depends(get_db),
+) -> CampaignLeadsRemoveOut:
+    return CampaignLeadsSheetService(db).remove_leads(context, campaign_id, payload)

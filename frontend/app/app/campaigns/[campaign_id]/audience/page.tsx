@@ -11,6 +11,7 @@ import { useToast } from "@/components/ui/toast";
 import { AddLeadsPanel } from "@/components/campaigns/add-leads-panel";
 import { AudienceCsvImportDialog } from "@/components/campaigns/audience-csv-import-dialog";
 import { AudiencePicker } from "@/components/campaigns/audience-picker";
+import { CampaignLeadsSheet } from "@/components/campaigns/campaign-leads-sheet";
 import { ApiError } from "@/lib/api-client";
 import {
   abandonAudience,
@@ -84,10 +85,16 @@ function AudienceExclusionDetails({
                 <li>{query.data.archived_lead} already archived</li>
               ) : null}
               {query.data.suppressed > 0 ? (
-                <li>{query.data.suppressed} suppressed (unsubscribed, bounced, or blocked)</li>
+                <li>
+                  {query.data.suppressed} suppressed (unsubscribed, bounced, or
+                  blocked)
+                </li>
               ) : null}
               {query.data.invalid_address_estimate > 0 ? (
-                <li>~{query.data.invalid_address_estimate} with no valid email address</li>
+                <li>
+                  ~{query.data.invalid_address_estimate} with no valid email
+                  address
+                </li>
               ) : null}
               {query.data.archived_lead === 0 &&
               query.data.suppressed === 0 &&
@@ -124,7 +131,8 @@ function AudienceStatusPanel({
   if (audience.status === "CAPTURING") {
     const total = audience.total_candidates ?? 0;
     const processed = audience.processed_count;
-    const pct = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0;
+    const pct =
+      total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0;
     return (
       <div className="rounded-lg border border-blue-200 bg-blue-50 p-4">
         <div className="flex items-center gap-2 text-sm font-medium text-blue-900">
@@ -139,7 +147,12 @@ function AudienceStatusPanel({
         </div>
         {canManage && (
           <div className="mt-3">
-            <Button variant="outline" size="sm" disabled={isAbandoning} onClick={onAbandon}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isAbandoning}
+              onClick={onAbandon}
+            >
               Abandon this capture
             </Button>
           </div>
@@ -172,7 +185,9 @@ function AudienceStatusPanel({
         {!audience.is_committed && canManage && (
           <div className="mt-3">
             <Button size="sm" disabled={isCommitting} onClick={onCommit}>
-              {isCommitting && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+              {isCommitting && (
+                <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+              )}
               Use this audience
             </Button>
           </div>
@@ -205,13 +220,23 @@ export default function CampaignAudiencePage() {
   const { activeWorkspaceId, activeWorkspace } = useWorkspace();
   const mayDraft = canDraftCampaign(activeWorkspace?.role_code);
 
-  const [selectedListIds, setSelectedListIds] = useState<Set<string>>(new Set());
+  const [selectedListIds, setSelectedListIds] = useState<Set<string>>(
+    new Set(),
+  );
   const [leadSearch, setLeadSearch] = useState("");
-  const [selectedLeadIds, setSelectedLeadIds] = useState<Set<string>>(new Set());
+  const [selectedLeadIds, setSelectedLeadIds] = useState<Set<string>>(
+    new Set(),
+  );
   const [actionError, setActionError] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
 
-  const audienceKey = ["workspace", activeWorkspaceId, "campaigns", campaignId, "audience"];
+  const audienceKey = [
+    "workspace",
+    activeWorkspaceId,
+    "campaigns",
+    campaignId,
+    "audience",
+  ];
 
   const audienceQuery = useQuery({
     queryKey: audienceKey,
@@ -242,8 +267,12 @@ export default function CampaignAudiencePage() {
     queryClient.invalidateQueries({
       queryKey: ["workspace", activeWorkspaceId, "campaigns", campaignId],
     });
-    queryClient.invalidateQueries({ queryKey: ["workspace", activeWorkspaceId, "lead-lists"] });
-    queryClient.invalidateQueries({ queryKey: ["workspace", activeWorkspaceId, "leads"] });
+    queryClient.invalidateQueries({
+      queryKey: ["workspace", activeWorkspaceId, "lead-lists"],
+    });
+    queryClient.invalidateQueries({
+      queryKey: ["workspace", activeWorkspaceId, "leads"],
+    });
   };
 
   const selectMutation = useMutation({
@@ -267,7 +296,11 @@ export default function CampaignAudiencePage() {
     mutationFn: () => {
       if (!activeWorkspaceId || !campaignId || !audienceQuery.data)
         throw new Error("Not ready");
-      return commitAudience(activeWorkspaceId, campaignId, audienceQuery.data.id);
+      return commitAudience(
+        activeWorkspaceId,
+        campaignId,
+        audienceQuery.data.id,
+      );
     },
     onSuccess: () => {
       invalidateAudience();
@@ -280,7 +313,11 @@ export default function CampaignAudiencePage() {
     mutationFn: () => {
       if (!activeWorkspaceId || !campaignId || !audienceQuery.data)
         throw new Error("Not ready");
-      return abandonAudience(activeWorkspaceId, campaignId, audienceQuery.data.id);
+      return abandonAudience(
+        activeWorkspaceId,
+        campaignId,
+        audienceQuery.data.id,
+      );
     },
     onSuccess: () => {
       invalidateAudience();
@@ -294,114 +331,135 @@ export default function CampaignAudiencePage() {
   // The audience is chosen while the campaign is a draft. Once it is activated it is
   // frozen, except that a manager can add leads while it is paused (ADR-0020).
   const isDraft = status === "DRAFT";
-  const canSelectNew = isDraft && mayDraft && (!audience || audience.status !== "CAPTURING");
-  const canAddLeads = status === "PAUSED" && canExecuteCampaign(activeWorkspace?.role_code);
+  const canSelectNew =
+    isDraft && mayDraft && (!audience || audience.status !== "CAPTURING");
+  const canAddLeads =
+    status === "PAUSED" && canExecuteCampaign(activeWorkspace?.role_code);
 
   return (
-    <div className="max-w-3xl space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-semibold text-slate-900">Audience</h2>
-          <p className="text-sm text-slate-500">
-            Select the leads or lists you intend to include. Suppression and
-            eligibility are re-checked again before anything sends.
-          </p>
+    <div className="space-y-8">
+      <div className="max-w-3xl space-y-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900">Audience</h2>
+            <p className="text-sm text-slate-500">
+              Select the leads or lists you intend to include. Suppression and
+              eligibility are re-checked again before anything sends.
+            </p>
+          </div>
+          {canSelectNew &&
+          activeWorkspaceId &&
+          campaignQuery.data?.status === "DRAFT" ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setImportOpen(true)}
+            >
+              <FileUp className="mr-1.5 h-4 w-4" aria-hidden="true" />
+              Import from CSV
+            </Button>
+          ) : null}
         </div>
-        {canSelectNew && activeWorkspaceId && campaignQuery.data?.status === "DRAFT" ? (
-          <Button type="button" variant="outline" onClick={() => setImportOpen(true)}>
-            <FileUp className="mr-1.5 h-4 w-4" aria-hidden="true" />
-            Import from CSV
-          </Button>
+
+        {actionError && <Alert variant="error">{actionError}</Alert>}
+
+        {status && !isDraft ? (
+          <Alert variant="info">
+            {status === "PAUSED"
+              ? canAddLeads
+                ? "This campaign's audience is fixed, but you can add more leads below while it is paused."
+                : "This campaign's audience is fixed. Only a manager can add leads to a paused campaign."
+              : status === "RUNNING" || status === "SCHEDULED"
+                ? "This campaign's audience is fixed while it is running. Pause the campaign to add leads."
+                : "This campaign's audience is fixed."}
+          </Alert>
         ) : null}
-      </div>
 
-      {actionError && <Alert variant="error">{actionError}</Alert>}
+        {audienceQuery.isLoading ? (
+          <LoadingBlock />
+        ) : audience && activeWorkspaceId ? (
+          <AudienceStatusPanel
+            workspaceId={activeWorkspaceId}
+            campaignId={campaignId}
+            audience={audience}
+            onCommit={() => commitMutation.mutate()}
+            onAbandon={() => abandonMutation.mutate()}
+            canManage={mayDraft && isDraft}
+            isCommitting={commitMutation.isPending}
+            isAbandoning={abandonMutation.isPending}
+          />
+        ) : (
+          <div className="flex min-h-[80px] flex-col items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white p-6 text-center text-sm text-slate-500">
+            <Users className="mb-2 h-5 w-5 text-slate-400" />
+            No audience selected yet.
+          </div>
+        )}
 
-      {status && !isDraft ? (
-        <Alert variant="info">
-          {status === "PAUSED"
-            ? canAddLeads
-              ? "This campaign's audience is fixed, but you can add more leads below while it is paused."
-              : "This campaign's audience is fixed. Only a manager can add leads to a paused campaign."
-            : status === "RUNNING" || status === "SCHEDULED"
-              ? "This campaign's audience is fixed while it is running. Pause the campaign to add leads."
-              : "This campaign's audience is fixed."}
-        </Alert>
-      ) : null}
+        {canSelectNew && (
+          <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-card">
+            <h3 className="text-sm font-semibold text-slate-900">
+              {audience ? "Select a new audience" : "Select audience"}
+            </h3>
+            <p className="mt-1 text-xs text-slate-500">
+              Choosing a new audience creates a new capture revision; it
+              doesn&apos;t change the currently committed audience until you
+              commit it.
+            </p>
 
-      {audienceQuery.isLoading ? (
-        <LoadingBlock />
-      ) : audience && activeWorkspaceId ? (
-        <AudienceStatusPanel
-          workspaceId={activeWorkspaceId}
-          campaignId={campaignId}
-          audience={audience}
-          onCommit={() => commitMutation.mutate()}
-          onAbandon={() => abandonMutation.mutate()}
-          canManage={mayDraft && isDraft}
-          isCommitting={commitMutation.isPending}
-          isAbandoning={abandonMutation.isPending}
-        />
-      ) : (
-        <div className="flex min-h-[80px] flex-col items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white p-6 text-center text-sm text-slate-500">
-          <Users className="mb-2 h-5 w-5 text-slate-400" />
-          No audience selected yet.
-        </div>
-      )}
+            <div className="mt-4 space-y-4">
+              {activeWorkspaceId ? (
+                <AudiencePicker
+                  workspaceId={activeWorkspaceId}
+                  selectedListIds={selectedListIds}
+                  onListsChange={setSelectedListIds}
+                  selectedLeadIds={selectedLeadIds}
+                  onLeadsChange={setSelectedLeadIds}
+                  leadSearch={leadSearch}
+                  onLeadSearchChange={setLeadSearch}
+                />
+              ) : null}
 
-      {canSelectNew && (
-        <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-card">
-          <h3 className="text-sm font-semibold text-slate-900">
-            {audience ? "Select a new audience" : "Select audience"}
-          </h3>
-          <p className="mt-1 text-xs text-slate-500">
-            Choosing a new audience creates a new capture revision; it doesn&apos;t
-            change the currently committed audience until you commit it.
-          </p>
-
-          <div className="mt-4 space-y-4">
-            {activeWorkspaceId ? (
-              <AudiencePicker
-                workspaceId={activeWorkspaceId}
-                selectedListIds={selectedListIds}
-                onListsChange={setSelectedListIds}
-                selectedLeadIds={selectedLeadIds}
-                onLeadsChange={setSelectedLeadIds}
-                leadSearch={leadSearch}
-                onLeadSearchChange={setLeadSearch}
-              />
-            ) : null}
-
-            <div className="flex justify-end">
-              <Button
-                disabled={
-                  (selectedListIds.size === 0 && selectedLeadIds.size === 0) ||
-                  selectMutation.isPending
-                }
-                onClick={() => selectMutation.mutate()}
-              >
-                {selectMutation.isPending && (
-                  <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
-                )}
-                Capture audience
-              </Button>
+              <div className="flex justify-end">
+                <Button
+                  disabled={
+                    (selectedListIds.size === 0 &&
+                      selectedLeadIds.size === 0) ||
+                    selectMutation.isPending
+                  }
+                  onClick={() => selectMutation.mutate()}
+                >
+                  {selectMutation.isPending && (
+                    <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                  )}
+                  Capture audience
+                </Button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {canAddLeads && activeWorkspaceId ? (
-        <AddLeadsPanel workspaceId={activeWorkspaceId} campaignId={campaignId} />
-      ) : null}
+        {canAddLeads && activeWorkspaceId ? (
+          <AddLeadsPanel
+            workspaceId={activeWorkspaceId}
+            campaignId={campaignId}
+          />
+        ) : null}
 
-      {activeWorkspaceId && campaignQuery.data ? (
-        <AudienceCsvImportDialog
-          open={importOpen}
-          onOpenChange={setImportOpen}
+        {activeWorkspaceId && campaignQuery.data ? (
+          <AudienceCsvImportDialog
+            open={importOpen}
+            onOpenChange={setImportOpen}
+            workspaceId={activeWorkspaceId}
+            campaignId={campaignId}
+            campaignName={campaignQuery.data.name}
+            onChanged={refreshAfterImport}
+          />
+        ) : null}
+      </div>
+      {activeWorkspaceId && audience && audience.status !== "CAPTURING" ? (
+        <CampaignLeadsSheet
           workspaceId={activeWorkspaceId}
           campaignId={campaignId}
-          campaignName={campaignQuery.data.name}
-          onChanged={refreshAfterImport}
         />
       ) : null}
     </div>

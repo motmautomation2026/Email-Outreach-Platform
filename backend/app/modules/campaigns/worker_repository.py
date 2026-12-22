@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from collections.abc import Sequence
 from typing import Any
@@ -10,6 +11,13 @@ from sqlalchemy import RowMapping, text
 from sqlalchemy.orm import Session
 
 from app.modules.leads.fields import PROFILE_FIELD_NAMES
+from app.modules.templates.rendering import build_lead_render_context
+
+logger = logging.getLogger(__name__)
+
+# The enrollment snapshot CHECK allows 16384 bytes before 0022 and 32768 after;
+# a refresh stays under the lower one so it never depends on 0022.
+SNAPSHOT_REFRESH_MAX_BYTES = 16384
 
 
 def _safe_set_role(session: Session, role_name: str) -> None:
@@ -641,6 +649,160 @@ class CampaignWorkerRepository:
         ).scalar()
         return int(value or 0)
 
+    def refresh_enrollment_variables(
+        self, *, workspace_id: UUID, enrollment_ids: Sequence[UUID | str]
+    ) -> dict[str, dict[str, Any]]:
+        """Bring the merge-value snapshot of these enrollments up to date with
+        their leads (ADR-0026 section 6), so unsent emails use edited values.
+
+        Only a lead whose contact_revision moved past the one captured is read
+        again, and only a changed snapshot is written. Returns enrollment id ->
+        the snapshot now stored, for the enrollments that were rewritten.
+        Without migration 0056 (no UPDATE on frozen_variables) nothing is
+        written and the captured values are kept."""
+        if not enrollment_ids:
+            return {}
+        _safe_set_role(self.session, "app_worker_general")
+        allowed = self.session.execute(
+            text(
+                "SELECT pg_catalog.has_column_privilege("
+                "'public.campaign_enrollments', 'frozen_variables', 'UPDATE')"
+            )
+        ).scalar()
+        if not allowed:
+            logger.warning(
+                "ENROLLMENT_VARIABLES_REFRESH_SKIPPED reason=migration_0056_missing"
+            )
+            return {}
+        profile_columns = ", ".join(f"l.{name}" for name in PROFILE_FIELD_NAMES)
+        rows = (
+            self.session.execute(
+                text(
+                    f"""
+                    SELECT e.id AS enrollment_id, e.frozen_variables AS current,
+                           l.first_name, l.last_name, l.company, l.title,
+                           {profile_columns}, l.custom_fields,
+                           l.original_address, l.canonical_address
+                    FROM campaign_enrollments e
+                    JOIN campaign_audience_members am
+                      ON am.workspace_id = e.workspace_id
+                     AND am.id = e.audience_member_id
+                    JOIN leads l
+                      ON l.workspace_id = e.workspace_id AND l.id = e.lead_id
+                    WHERE e.workspace_id = :workspace_id
+                      AND e.id = ANY(CAST(:ids AS uuid[]))
+                      AND l.contact_revision > am.contact_revision
+                    """  # noqa: S608 -- profile_columns are fixed column names
+                ),
+                {
+                    "workspace_id": str(workspace_id),
+                    "ids": [str(i) for i in enrollment_ids],
+                },
+            )
+            .mappings()
+            .all()
+        )
+        refreshed: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            fresh = build_lead_render_context(dict(row))
+            if fresh == row["current"]:
+                continue
+            encoded = json.dumps(fresh)
+            if len(encoded.encode("utf-8")) > SNAPSHOT_REFRESH_MAX_BYTES:
+                logger.warning(
+                    "ENROLLMENT_VARIABLES_REFRESH_SKIPPED reason=too_large "
+                    "enrollment_id=%s",
+                    row["enrollment_id"],
+                )
+                continue
+            self.session.execute(
+                text(
+                    """
+                    UPDATE campaign_enrollments
+                    SET frozen_variables = CAST(:vars AS jsonb)
+                    WHERE workspace_id = :workspace_id AND id = :id
+                    """
+                ),
+                {
+                    "workspace_id": str(workspace_id),
+                    "id": str(row["enrollment_id"]),
+                    "vars": encoded,
+                },
+            )
+            refreshed[str(row["enrollment_id"])] = fresh
+        return refreshed
+
+    def remove_leads_from_campaign(
+        self, *, workspace_id: UUID, campaign_id: UUID, lead_ids: Sequence[str]
+    ) -> dict[str, int]:
+        """Stop these leads' ACTIVE enrollments as REMOVED and skip their unsent
+        (PLANNED/SCHEDULED) emails; pending AI generations are superseded. A send
+        already QUEUED or further is not recalled. Idempotent."""
+        _safe_set_role(self.session, "app_worker_general")
+        params = {
+            "workspace_id": str(workspace_id),
+            "campaign_id": str(campaign_id),
+            "lead_ids": list(lead_ids),
+        }
+        enrollments = (
+            self.session.execute(
+                text(
+                    """
+                    UPDATE campaign_enrollments
+                    SET state = 'STOPPED', stop_reason = 'REMOVED',
+                        next_step_id = NULL
+                    WHERE workspace_id = :workspace_id
+                      AND campaign_id = :campaign_id
+                      AND lead_id = ANY(CAST(:lead_ids AS uuid[]))
+                      AND state = 'ACTIVE'
+                    RETURNING id
+                    """
+                ),
+                params,
+            )
+            .scalars()
+            .all()
+        )
+        result: Any = self.session.execute(
+            text(
+                """
+                UPDATE messages m
+                SET status = 'SKIPPED', terminal_reason = 'removed_from_campaign'
+                FROM campaign_enrollments e
+                WHERE e.workspace_id = :workspace_id
+                  AND e.campaign_id = :campaign_id
+                  AND e.lead_id = ANY(CAST(:lead_ids AS uuid[]))
+                  AND e.stop_reason = 'REMOVED'
+                  AND m.workspace_id = e.workspace_id
+                  AND m.enrollment_id = e.id
+                  AND m.status IN ('PLANNED', 'SCHEDULED')
+                """
+            ),
+            params,
+        )
+        skipped = int(result.rowcount)
+        self.session.execute(
+            text(
+                """
+                UPDATE message_generations g
+                SET state = 'SUPERSEDED', lease_owner = NULL,
+                    lease_expires_at = NULL,
+                    completed_at = pg_catalog.transaction_timestamp(),
+                    updated_at = pg_catalog.transaction_timestamp()
+                FROM campaign_enrollments e
+                WHERE e.workspace_id = :workspace_id
+                  AND e.campaign_id = :campaign_id
+                  AND e.lead_id = ANY(CAST(:lead_ids AS uuid[]))
+                  AND e.stop_reason = 'REMOVED'
+                  AND g.workspace_id = e.workspace_id
+                  AND g.enrollment_id = e.id
+                  AND g.state = 'PENDING'
+                """
+            ),
+            params,
+        )
+        return {"enrollments_stopped": len(enrollments), "messages_skipped": skipped}
+
     def insert_enrollments(
         self,
         *,
@@ -1253,6 +1415,7 @@ class CampaignWorkerRepository:
                     """
                     SELECT m.id, m.status, m.due_at, m.anchor_at, m.next_retry_at,
                            m.mailbox_id, m.step_id, m.schedule_generation,
+                           m.enrollment_id,
                            m.content_digest, m.renderer_version, m.rfc_message_id,
                            m.dispatch_origin, m.content_subject,
                            e.frozen_variables,

@@ -205,6 +205,9 @@ class FakeWorld:
     def list_sequence_steps(self, *, workspace_id, sequence_id):
         return self.steps
 
+    def refresh_enrollment_variables(self, **kwargs: Any) -> dict:
+        return {}
+
     def fetch_progressable_enrollments(
         self, *, workspace_id, campaign_id, limit, after_id=None
     ):

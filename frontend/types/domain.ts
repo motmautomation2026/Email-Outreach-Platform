@@ -1143,3 +1143,66 @@ export type LeadBulkDeleteResult = {
   skipped: number;
   skipped_reasons: Record<string, number>;
 };
+
+// Campaign leads sheet (I-87, ADR-0026 §6).
+export type CampaignLeadStatus =
+  | "WILL_SEND"
+  | "SENT"
+  | "REPLIED"
+  | "BOUNCED"
+  | "UNSUBSCRIBED"
+  | "EXCLUDED"
+  | "REMOVED";
+
+export type CampaignLeadsSheetSort =
+  | "added_at"
+  | "email"
+  | "first_name"
+  | "last_name"
+  | "company"
+  | "status"
+  | "last_activity";
+
+export type CampaignLeadsSheetRow = {
+  lead_id: string;
+  lead_version: number;
+  email: string;
+  first_name: string | null;
+  last_name: string | null;
+  company: string | null;
+  phone: string | null;
+  // Extra fields the sequence uses: a lead field name or "custom.<name>".
+  values: Record<string, unknown>;
+  custom_fields: Record<string, unknown>;
+  status: CampaignLeadStatus;
+  exclusion_reason: string | null;
+  source: string | null;
+  added_at: string;
+  last_activity_at: string | null;
+  removed_at: string | null;
+  removed_by: string | null;
+  erased: boolean;
+};
+
+export type CampaignLeadsSheet = {
+  campaign_status: CampaignStatus;
+  editable: boolean;
+  read_only_reason: string | null;
+  can_remove: boolean;
+  columns: { key: string; label: string }[];
+  sources: { id: string; name: string }[];
+  counts: {
+    total: number;
+    will_send: number;
+    sent: number;
+    replied: number;
+    bounced: number;
+    unsubscribed: number;
+    excluded: number;
+    removed: number;
+  };
+  total: number;
+  limit: number;
+  offset: number;
+  rows: CampaignLeadsSheetRow[];
+};

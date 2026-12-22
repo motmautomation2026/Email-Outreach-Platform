@@ -70,6 +70,10 @@ class ReconcileRepository(Protocol):
 
     def reschedule_message(self, **kwargs: Any) -> bool: ...
 
+    def refresh_enrollment_variables(
+        self, *, workspace_id: UUID, enrollment_ids: Sequence[UUID | str]
+    ) -> dict[str, dict[str, Any]]: ...
+
 
 @dataclass
 class ReconcileSummary:
@@ -179,6 +183,20 @@ class ReconcileService:
             after_id=after_id,
         )
         summary.fetched = len(rows)
+        hyper = ctx.get("campaign_type") == CAMPAIGN_TYPE_HYPER
+        if rows and not hyper:
+            # Lead edits made while paused reach the unsent emails (ADR-0026 §6).
+            fresh = self.repo.refresh_enrollment_variables(
+                workspace_id=workspace_id,
+                enrollment_ids=sorted({str(r["enrollment_id"]) for r in rows}),
+            )
+            if fresh:
+                rows = [
+                    {**r, "frozen_variables": fresh[str(r["enrollment_id"])]}
+                    if str(r["enrollment_id"]) in fresh
+                    else r
+                    for r in rows
+                ]
         if rows:
             summary.last_due_at = rows[-1]["due_at"]
             summary.last_id = UUID(str(rows[-1]["id"]))
@@ -222,11 +240,7 @@ class ReconcileService:
                 summary.skip("no_sending_window")
                 continue
 
-            content = (
-                None
-                if ctx.get("campaign_type") == CAMPAIGN_TYPE_HYPER
-                else self._changed_content(row)
-            )
+            content = None if hyper else self._changed_content(row)
             if self.repo.reschedule_message(
                 workspace_id=workspace_id,
                 message_id=message_id,
