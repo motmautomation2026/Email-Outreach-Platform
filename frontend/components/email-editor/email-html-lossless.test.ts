@@ -93,6 +93,8 @@ describe("mapMergeTags", () => {
     ["{{accountManager}}", "{{accountManager}}"], // unknown: kept, flagged on save
     ["[Book a call]", "[Book a call]"],
     ["50%OFF%", "50%OFF%"],
+    ["*|FNAME|* *|LNAME|* *|COMPANY|*", "{{first_name}} {{last_name}} {{company}}"],
+    ["*|EMAIL|* *|MC:SUBJECT|*", "{{email}} *|MC:SUBJECT|*"],
   ])("%s -> %s", (input, output) => {
     expect(mapMergeTags(input)).toBe(output);
   });

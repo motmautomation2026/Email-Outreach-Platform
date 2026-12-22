@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Callable
 from html.parser import HTMLParser
 
 _DISALLOWED_TAGS = frozenset({
@@ -154,7 +155,9 @@ _SCHEME_RE = re.compile(r"^([a-z][a-z0-9+.\-]*):", re.IGNORECASE)
 _ATTR_NAME_RE = re.compile(r"^[a-z_:][a-z0-9_:.\-]*$")
 _CONTROL_OR_SPACE_RE = re.compile(r"[\x00-\x20\x7f]+")
 
-_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+# An unclosed comment runs to the end (as in browsers); `.*?\*/` alone
+# re-scanned to the end from every "/*" and was quadratic.
+_CSS_COMMENT_RE = re.compile(r"/\*.*?(?:\*/|\Z)", re.DOTALL)
 _CSS_ESCAPE_RE = re.compile(r"\\([0-9a-fA-F]{1,6})\s?")
 _CSS_DANGER_RE = re.compile(
     r"expression\s*\(|javascript:|vbscript:|behavior\s*:|-moz-binding|@import",
@@ -175,6 +178,37 @@ _COMMENT_DANGER_RE = re.compile(
     r"|<\s*/\s*body\b",
     re.IGNORECASE,
 )
+# <!--[if mso]> ... <![endif]-->: what Outlook's Word engine reveals. Its
+# content is sanitized like the body, plus the Office XML/VML islands.
+_CONDITIONAL_COMMENT_RE = re.compile(
+    r"(\[if\s[^\]<>]*\]>)(.*?)(<!\[endif\])?\Z", re.IGNORECASE | re.DOTALL
+)
+_OFFICE_TAG_PREFIXES = ("o:", "v:", "w:")
+# Inside a conditional comment nothing may be hidden: an unclosed hidden
+# element there would hide the unsubscribe footer in Outlook.
+_ZERO_RE = re.compile(r"^[+-]?(?:0+\.?0*|\.0+)(?:[a-z%]+)?$")
+_HIDING_VALUES: dict[str, Callable[[str], object]] = {
+    "display": lambda v: v == "none",
+    "visibility": lambda v: v in {"hidden", "collapse"},
+    "mso-hide": lambda v: v == "all",
+    "height": _ZERO_RE.match,
+    "max-height": _ZERO_RE.match,
+    "font-size": _ZERO_RE.match,
+    "opacity": _ZERO_RE.match,
+}
+# Removed from <html>/<body> and from rules aimed at them, so authored CSS
+# cannot clip the body and with it the footer.
+_CLIP_PROPS = frozenset({
+    "height", "max-height", "overflow", "overflow-x", "overflow-y", "clip",
+    "clip-path", "position", "transform",
+})  # fmt: skip
+_VENDOR_PREFIX_RE = re.compile(r"^-(?:webkit|moz|ms|o)-")
+_ROOT_SELECTOR_RE = re.compile(r"(?<![\w.#:-])(?:html|body)(?![\w-])|:root\b")
+# What hides braces and semicolons from a scan: comments, strings, escapes.
+_CSS_OPAQUE_RE = re.compile(
+    r"/\*.*?(?:\*/|\Z)|\"(?:[^\"\\\n]|\\.)*\"?|'(?:[^'\\\n]|\\.)*'?|\\.",
+    re.DOTALL,
+)
 _DOWNLEVEL_DECL_RE = re.compile(r"^(?:if\s[^<>]*|endif)$", re.IGNORECASE)
 _DOCTYPE_RE = re.compile(r"^doctype(?:\s[^<>]*)?$", re.IGNORECASE)
 
@@ -193,15 +227,20 @@ def _url_allowed(value: str) -> bool:
     return scheme is None or scheme.group(1).lower() in _SAFE_SCHEMES
 
 
+def _css_decode(css: str) -> str:
+    """CSS with comments removed and escapes decoded."""
+    decoded = _CSS_COMMENT_RE.sub("", css)
+    return _CSS_ESCAPE_RE.sub(
+        lambda m: chr(int(m.group(1), 16)) if int(m.group(1), 16) < 0x110000 else "",
+        decoded,
+    ).replace("\\", "")
+
+
 def _css_unsafe(css: str) -> bool:
     """True when CSS could run script or load an unsafe URL. Comments and
     escapes are decoded first, so `e\\78 pression(` or `java/**/script:` are
     caught."""
-    decoded = _CSS_COMMENT_RE.sub("", css)
-    decoded = _CSS_ESCAPE_RE.sub(
-        lambda m: chr(int(m.group(1), 16)) if int(m.group(1), 16) < 0x110000 else "",
-        decoded,
-    ).replace("\\", "")
+    decoded = _css_decode(css)
     if _CSS_DANGER_RE.search(decoded):
         return True
     return any(not _url_allowed(m.group(1)) for m in _CSS_URL_RE.finditer(decoded))
@@ -217,6 +256,77 @@ def _sanitize_css(css: str) -> tuple[str, bool]:
         lambda m: "" if _css_unsafe(m.group(0)) else m.group(0), css
     )
     return ("" if _css_unsafe(kept) else kept), True
+
+
+def _css_mask(css: str) -> str:
+    """Same length, with comments, strings and escapes blanked, so a scan for
+    { } ; sees only real ones."""
+    return _CSS_OPAQUE_RE.sub(lambda m: " " * len(m.group(0)), css)
+
+
+def _declaration(piece: str) -> tuple[str, str]:
+    name, _, value = _css_decode(piece).partition(":")
+    value = value.strip().lower()
+    if value.endswith("!important"):
+        value = value[: -len("!important")].strip()
+    return _VENDOR_PREFIX_RE.sub("", name.strip().lower()), value
+
+
+def _drop_declarations(
+    css: str, drop: Callable[[str, str], bool]
+) -> tuple[str, bool]:
+    """(css without the declarations `drop(name, value)` is true for, whether
+    any went). The rest is kept byte for byte."""
+    masked = _css_mask(css)
+    kept: list[str] = []
+    changed = False
+    start = 0
+    for end in [i for i, ch in enumerate(masked) if ch == ";"] + [len(css)]:
+        piece = css[start:end]
+        if drop(*_declaration(piece)):
+            changed = True
+        else:
+            kept.append(piece)
+        start = end + 1
+    return (";".join(kept), True) if changed else (css, False)
+
+
+def _hides(name: str, value: str) -> bool:
+    check = _HIDING_VALUES.get(name)
+    return bool(check and check(value))
+
+
+def _clips(name: str, value: str) -> bool:
+    return name in _CLIP_PROPS
+
+
+def _strip_root_clipping(css: str) -> tuple[str, bool]:
+    """Remove _CLIP_PROPS from rules whose selector names html, body or :root
+    (`html,body`, `body > *`, inside @media too); the rest of a rule stays."""
+    masked = _css_mask(css)
+    braces = [(i, ch) for i, ch in enumerate(masked) if ch in "{}"]
+    out: list[str] = []
+    copied = 0
+    selector_start = 0
+    changed = False
+    for index, (pos, ch) in enumerate(braces):
+        if ch == "}":
+            selector_start = pos + 1
+            continue
+        following = braces[index + 1] if index + 1 < len(braces) else None
+        if following is None or following[1] == "{":
+            selector_start = pos + 1  # an @media / @supports prelude
+            continue
+        selector = _css_decode(css[selector_start:pos]).lower()
+        if _ROOT_SELECTOR_RE.search(selector):
+            block, dropped = _drop_declarations(css[pos + 1 : following[0]], _clips)
+            if dropped:
+                out.append(css[copied : pos + 1])
+                out.append(block)
+                copied = following[0]
+                changed = True
+    out.append(css[copied:])
+    return "".join(out), changed
 
 
 def _escape_attr(value: str) -> str:
@@ -241,8 +351,10 @@ class _EmailHTMLParser(HTMLParser):
     unchanged. Text keeps `{{variable|fallback}}` placeholders intact.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, conditional: bool = False) -> None:
         super().__init__(convert_charrefs=True)
+        # The content of an Outlook conditional comment, sanitized on its own.
+        self._conditional = conditional
         self.output: list[str] = []
         self.removed: dict[str, int] = {}
         self._skip_depth = 0
@@ -254,10 +366,23 @@ class _EmailHTMLParser(HTMLParser):
         self._open_downlevel = 0
 
     def closing_markup(self) -> str:
+        if self._conditional:
+            # Ghost tables open in one comment and close in another; only a
+            # raw-text element left open would swallow what follows.
+            return "".join(
+                f"</{tag}>" for tag in reversed(self._open) if tag in {"style", "title"}
+            )
         # An unclosed <p> is left: a stray </p> adds a blank paragraph, and the
         # footer's <div> closes the <p> anyway.
         closers = "".join(f"</{tag}>" for tag in reversed(self._open) if tag != "p")
         return closers + "<![endif]>" * self._open_downlevel
+
+    def _office(self, tag: str) -> bool:
+        """Office XML/VML (<xml>, <o:*>, <v:*>, <w:*>): only in conditional
+        comments, where only Outlook's Word engine reads them."""
+        return self._conditional and (
+            tag == "xml" or tag.startswith(_OFFICE_TAG_PREFIXES)
+        )
 
     def _note(self, label: str) -> None:
         self.removed[label] = self.removed.get(label, 0) + 1
@@ -277,7 +402,11 @@ class _EmailHTMLParser(HTMLParser):
             if name.startswith("on"):
                 self._note(f"{name} attribute")
                 continue
-            if name in _ALWAYS_DROPPED_ATTRS or not _ATTR_NAME_RE.match(name):
+            if (
+                name in _ALWAYS_DROPPED_ATTRS
+                or not _ATTR_NAME_RE.match(name)
+                or (self._conditional and name == "hidden")
+            ):
                 self._note(f"{name} attribute")
                 continue
             if raw_value is None:
@@ -298,6 +427,14 @@ class _EmailHTMLParser(HTMLParser):
                 value, changed = _sanitize_css(value)
                 if changed:
                     self._note("unsafe style")
+                if self._conditional:
+                    value, hidden = _drop_declarations(value, _hides)
+                    if hidden:
+                        self._note("hiding style in an Outlook comment")
+                if tag in {"html", "body"}:
+                    value, clipped = _drop_declarations(value, _clips)
+                    if clipped:
+                        self._note("body clipping style")
                 if not value.strip():
                     continue
             parts.append(f'{name}="{_escape_attr(value)}"')
@@ -307,7 +444,8 @@ class _EmailHTMLParser(HTMLParser):
         self, tag: str, attrs: list[tuple[str, str | None]], closed: bool
     ) -> None:
         tag = tag.lower()
-        if tag in _EMAIL_DROP_CONTENT_TAGS:
+        office = self._office(tag)
+        if tag in _EMAIL_DROP_CONTENT_TAGS and not office:
             self._note("script" if tag == "script" else f"<{tag}> element")
             # A self-closed one (<script/>) has no end tag to close a region.
             if not closed:
@@ -318,7 +456,7 @@ class _EmailHTMLParser(HTMLParser):
         if tag in _EMAIL_DROP_VOID_TAGS:
             self._note(f"<{tag}> element")
             return
-        if tag not in _EMAIL_ALLOWED_TAGS:
+        if tag not in _EMAIL_ALLOWED_TAGS and not office:
             self._note(f"unsupported <{tag}> tag")
             return
         attr_str = self._safe_attrs(tag, attrs)
@@ -342,11 +480,12 @@ class _EmailHTMLParser(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         tag = tag.lower()
-        if tag in _EMAIL_DROP_CONTENT_TAGS:
+        office = self._office(tag)
+        if tag in _EMAIL_DROP_CONTENT_TAGS and not office:
             if self._skip_depth > 0:
                 self._skip_depth -= 1
             return
-        if self._skip_depth > 0 or tag not in _EMAIL_ALLOWED_TAGS:
+        if self._skip_depth > 0 or (tag not in _EMAIL_ALLOWED_TAGS and not office):
             return
         if tag == "style":
             self._in_style = False
@@ -366,6 +505,9 @@ class _EmailHTMLParser(HTMLParser):
             css, changed = _sanitize_css(data)
             if changed:
                 self._note("unsafe style")
+            css, clipped = _strip_root_clipping(css)
+            if clipped:
+                self._note("body clipping style")
             # Nothing inside <style> may end the element early.
             self.output.append(css.replace("</", "<\\/"))
             return
@@ -387,7 +529,33 @@ class _EmailHTMLParser(HTMLParser):
         if _COMMENT_DANGER_RE.search(data):
             self._note("comment with active content")
             return
+        conditional = _CONDITIONAL_COMMENT_RE.match(data)
+        if conditional and not self._conditional:
+            opening, inner, endif = conditional.groups()
+            # "<!--[if !mso]><!-->" reveals what follows; nothing inside it.
+            if inner.strip() not in {"", "<!"}:
+                data = self._sanitize_conditional(opening, inner, endif or "")
+                if not data:
+                    return
         self.output.append(f"<!--{data}-->")
+
+    def _sanitize_conditional(self, opening: str, inner: str, endif: str) -> str:
+        """The comment text with its content sanitized; unchanged when nothing
+        needed removing, so Word's own markup stays byte for byte."""
+        sub = _EmailHTMLParser(conditional=True)
+        sub.feed(inner)
+        sub.close()
+        closers = sub.closing_markup()
+        if not sub.removed and not closers:
+            return f"{opening}{inner}{endif}"
+        for label, count in sub.removed.items():
+            self.removed[label] = self.removed.get(label, 0) + count
+        data = f"{opening}{''.join(sub.output)}{closers}{endif}"
+        # Re-serialized CSS (selectors keep ">") must not end the comment early.
+        if "-->" in data or "--!>" in data:
+            self._note("comment with active content")
+            return ""
+        return data
 
     def unknown_decl(self, data: str) -> None:
         # Word's downlevel-revealed <![if !supportLists]> ... <![endif]>.

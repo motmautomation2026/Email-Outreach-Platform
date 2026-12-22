@@ -1,10 +1,12 @@
-"""I-88 security review (fix(I-88-sec)): sanitizer bypasses, the unsubscribe
-footer in the sent email, and quadratic regexes on the save/preview/send path."""
+"""I-88 security review (fix(I-88-sec), fix(I-88-sec2)): sanitizer bypasses,
+the unsubscribe footer in the sent email (incl. Outlook conditional comments
+and body clipping), and quadratic regexes on the save/preview/send path."""
 
 # ruff: noqa: E501
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 import pytest
 
@@ -25,6 +27,7 @@ from app.modules.unsubscribe.compliance import (
 )
 
 UNSUB = "https://u.example.com/api/v1/unsubscribe/TOKEN"
+FIXTURES = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "email-html"
 
 
 def _sent(body: str) -> tuple[str, str]:
@@ -108,6 +111,10 @@ QUADRATIC_BODIES = {
     "style in comment": "<!-- " + "<style>" * 28_000 + " -->",
     "style no gt in comment": "<!-- " + "<style " * 28_000 + " -->",
     "open spans then stray ends": "<span>" * 10_000 + "</div>" * 10_000,
+    "unclosed css comments (attr)": '<p style="' + "/* " * 66_000 + '">x</p>',
+    "unclosed css comments (block)": "<style>" + "/* " * 66_000 + "</style>",
+    "body rule braces": "<style>" + "body{" * 39_000 + "</style>",
+    "conditional comments": '<!--[if mso]><div style="display:none"><![endif]-->' * 3_500,
 }
 
 
@@ -123,3 +130,93 @@ def test_max_size_body_is_processed_in_linear_time(name: str) -> None:
     html_to_text(html)
     # Each took 1-175 s before the fix; linear work is well under a second.
     assert time.perf_counter() - started < 5
+
+
+# --- fix(I-88-sec2): Outlook conditional comments ------------------------------
+
+
+@pytest.mark.parametrize(
+    ("payload", "clean"),
+    [
+        ('<!--[if mso]><div style="display:none"><![endif]-->', "<!--[if mso]><div><![endif]-->"),
+        ('<!--[if mso]><div style="DISPLAY : None !important;color:red"><![endif]-->', '<!--[if mso]><div style="color:red"><![endif]-->'),
+        ('<!--[if mso]><div style="displ\\61y:none"><![endif]-->', "<!--[if mso]><div><![endif]-->"),
+        ('<!--[if mso]><td style="visibility:hidden;mso-hide:all"><![endif]-->', "<!--[if mso]><td><![endif]-->"),
+        ('<!--[if mso]><div style="max-height:0;height:0px;font-size:0;opacity:0.0;width:10px"><![endif]-->', '<!--[if mso]><div style="width:10px"><![endif]-->'),
+        ("<!--[if mso]><div hidden><![endif]-->", "<!--[if mso]><div><![endif]-->"),
+        ("<!--[if mso]><style><![endif]-->", "<!--[if mso]><style></style><![endif]-->"),
+        ("<!--[if mso]><foo>x</foo><![endif]-->", "<!--[if mso]>x<![endif]-->"),
+    ],
+)
+def test_conditional_comment_content_is_sanitized_and_cannot_hide(payload: str, clean: str) -> None:
+    assert sanitize_email_html(payload) == clean
+    assert sanitize_email_html(clean) == clean
+
+
+def test_footer_hiding_inside_conditional_comment_is_neutralised() -> None:
+    html, _ = _sent('<p>Hi</p><!--[if mso]><div style="display:none"><![endif]-->')
+    # What Outlook sees: the comment's content revealed in place.
+    outlook = html.replace("<!--[if mso]>", "").replace("<![endif]-->", "")
+    assert UNSUB in html_to_text(outlook)
+
+
+@pytest.mark.parametrize(
+    "ghost",
+    [
+        '<!--[if mso]><table role="presentation" width="600" align="center"><tr><td><![endif]-->',
+        "<!--[if mso]></td></tr></table><![endif]-->",
+        "<!--[if mso]><xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml><![endif]-->",
+        '<!--[if mso]><v:roundrect href="https://example.com" style="height:44px;width:200px;" fillcolor="#e85d04"><w:anchorlock/><center>Go</center></v:roundrect><![endif]-->',
+        "<!--[if !mso]><!--><p>x</p><!--<![endif]-->",
+    ],
+)
+def test_outlook_ghost_patterns_survive_unchanged(ghost: str) -> None:
+    clean, removed = sanitize_email_html_report(ghost)
+    assert clean == ghost
+    assert removed == []
+
+
+@pytest.mark.parametrize("name", ["outlook-word.html", "mailchimp-responsive.html"])
+def test_office_fixtures_stay_byte_identical(name: str) -> None:
+    source = (FIXTURES / name).read_text(encoding="utf-8")
+    assert sanitize_email_html(source) == source.replace("&pound;", "\u00a3")
+
+
+# --- fix(I-88-sec2): body clipping ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("payload", "clean"),
+    [
+        ("<style>body{max-height:40px;overflow:hidden}</style>", "<style>body{}</style>"),
+        ("<style>html,body{height:100%;max-height:40px;overflow:hidden;margin:0}</style>", "<style>html,body{margin:0}</style>"),
+        ("<style>body > *{position:absolute;transform:scale(0);color:red}</style>", "<style>body > *{color:red}</style>"),
+        (":root{clip-path:inset(50%);clip:rect(0,0,0,0);color:red}", ":root{color:red}"),
+        ("@media (max-width:600px){body{overflow-y:hidden;overflow-x:hidden;-webkit-transform:none;padding:0}}", "@media (max-width:600px){body{padding:0}}"),
+        ('body[title="{"]{max-height:10px}', 'body[title="{"]{}'),
+        ("b\\6f dy{max-height:10px}", "b\\6f dy{}"),
+        ('body{content:"a;position:fixed";max-height:1px}', 'body{content:"a;position:fixed"}'),
+        # Not the body: kept.
+        ("#bodyTable{height:100%} .body{overflow:hidden} td{position:relative}", "#bodyTable{height:100%} .body{overflow:hidden} td{position:relative}"),
+    ],
+)
+def test_style_rules_aimed_at_the_root_lose_clipping(payload: str, clean: str) -> None:
+    wrap = (lambda css: css) if payload.startswith("<style>") else (lambda css: f"<style>{css}</style>")
+    assert sanitize_email_html(wrap(payload)) == wrap(clean)
+
+
+def test_inline_clipping_on_html_and_body_is_removed() -> None:
+    clean, removed = sanitize_email_html_report(
+        '<html style="height:10px;position:fixed;color:red"><body style="max-height:40px;overflow:hidden;margin:0"><p>x</p></body></html>'
+    )
+    assert clean == '<html style="color:red"><body style="margin:0"><p>x</p></body></html>'
+    assert removed == ["2 body clipping styles"]
+    # Elsewhere they are ordinary layout and stay.
+    div = '<div style="height:40px;overflow:hidden;position:relative">x</div>'
+    assert sanitize_email_html(div) == div
+
+
+def test_body_clipping_payload_no_longer_clips_the_sent_footer() -> None:
+    html, _ = _sent("<style>body{max-height:40px;overflow:hidden}</style><p>Hi</p>")
+    assert html.startswith("<style>body{}</style><p>Hi</p>")
+    assert UNSUB in html

@@ -227,7 +227,9 @@ const STYLE_BLOCK = /<style\b[^>]*>[\s\S]*?<\/style\s*>/gi;
 // Normalized tag name (case, spaces, underscores, dashes ignored) -> our variable.
 const MERGE_FIELDS: Record<string, string> = {
   firstname: "first_name",
+  fname: "first_name", // Mailchimp *|FNAME|*
   lastname: "last_name",
+  lname: "last_name",
   company: "company",
   companyname: "company",
   email: "email",
@@ -261,6 +263,7 @@ function mapTagsInText(text: string): string {
       .replace(/(?<!\{)\{\s*([A-Za-z][A-Za-z _-]*?)\s*\}(?!\})/g, simple)
       .replace(/\[\s*([A-Za-z][A-Za-z _-]*?)\s*\]/g, simple)
       .replace(/%([A-Za-z][A-Za-z_]*)%/g, simple)
+      .replace(/\*\|\s*([A-Za-z][A-Za-z_]*)\s*\|\*/g, simple)
   );
 }
 
