@@ -44,14 +44,18 @@ function bulkPost(workspaceId: string, path: string, ids: string[], confirm: str
 export function bulkDeleteLeads(
   ws: string,
   target: { ids: string[] } | { filter: LeadDeleteFilter },
-  options: { dryRun: true } | { dryRun?: false; confirm: string },
+  // A real run sends the count the user confirmed; the server refuses (409
+  // count_changed) if it now finds a different number.
+  options: { dryRun: true } | { dryRun?: false; confirm: string; expectedCount: number },
 ) {
   return apiRequest<LeadBulkDeleteResult>(`/api/v1/workspaces/${ws}/leads/bulk-delete`, {
     method: "POST",
     body: JSON.stringify({
       ...target,
       dry_run: Boolean(options.dryRun),
-      ...("confirm" in options ? { confirm: options.confirm } : {}),
+      ...("confirm" in options
+        ? { confirm: options.confirm, expected_count: options.expectedCount }
+        : {}),
     }),
   }).then((res) => res.data);
 }

@@ -61,6 +61,9 @@ class LeadBulkDeleteIn(BaseModel):
     )
     filter: LeadDeleteFilter | None = None
     confirm: str | None = Field(default=None, max_length=400)
+    #: The `matched` the user confirmed (from the dry run); a real run is refused
+    #: with 409 if the server now counts a different number.
+    expected_count: int | None = Field(default=None, ge=0, le=MAX_BULK_DELETE_IDS)
     dry_run: bool = False
 
     @field_validator("ids")
@@ -72,6 +75,8 @@ class LeadBulkDeleteIn(BaseModel):
     def _one_target(self) -> LeadBulkDeleteIn:
         if (self.ids is None) == (self.filter is None):
             raise ValueError("Send either ids or filter")
+        if not self.dry_run and self.expected_count is None:
+            raise ValueError("expected_count is required to delete")
         return self
 
 

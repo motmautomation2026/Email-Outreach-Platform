@@ -147,14 +147,15 @@ class SchedulerRepository:
             for ws, cid, act, aud, phase in rows
         ]
 
-    def find_planning_jobs_needing_attention(
-        self, *, limit: int
-    ) -> list[dict[str, Any]]:
+    def find_planning_jobs_needing_attention(self) -> list[dict[str, Any]]:
         """Planning jobs of non-archived campaigns that are FAILED (not abandoned by
         the user), or PENDING/PROCESSING untouched for 15 minutes with no live lease,
         changed within the last day (older ones were alerted already). A RENDER
         waiting on an unfinished ENROLL is left out: the ENROLL is reported. An
-        ENROLL/RENDER of a superseded activation is left out. Read-only (0045)."""
+        ENROLL/RENDER of a superseded activation is left out. Read-only (0045).
+        No LIMIT: a cap ordered oldest first starved newer failures, and the set is
+        already bounded to the last day (the notification is idempotent per job
+        state, so re-listing an alerted job only re-runs a no-op)."""
         _safe_set_role(self.session, "app_scheduler")
         _safe_set_workspace(self.session, None)
         rows = (
@@ -192,10 +193,8 @@ class SchedulerRepository:
                           )
                       )
                     ORDER BY j.updated_at, j.id
-                    LIMIT :limit
                     """
                 ),
-                {"limit": limit},
             )
             .mappings()
             .all()

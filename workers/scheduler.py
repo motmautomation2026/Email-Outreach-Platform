@@ -22,7 +22,6 @@ _PLANNING_RECOVERY_PER_RUN = 50
 # Stuck-planning alert (ADR-0026 §4): the notification itself is idempotent per
 # job state, so the cadence only bounds how late it arrives.
 _PLANNING_ALERT_INTERVAL_SECONDS = 300.0
-_PLANNING_ALERTS_PER_RUN = 50
 # Google Sheets sync (ADR-0024): each config's cadence is its next_sync_at; this only
 # bounds how often discovery runs (and so how late a lost "sync now" publish is).
 _SHEETS_DISCOVERY_INTERVAL_SECONDS = 60.0
@@ -370,9 +369,7 @@ class SchedulerRuntime:
         from workers.celery_app import celery_app
 
         with session_scope(self.settings) as session:
-            jobs = SchedulerRepository(session).find_planning_jobs_needing_attention(
-                limit=_PLANNING_ALERTS_PER_RUN
-            )
+            jobs = SchedulerRepository(session).find_planning_jobs_needing_attention()
         for job in jobs:
             logger.warning(
                 "CAMPAIGN_PLANNING_STUCK workspace=%s campaign=%s job=%s phase=%s "

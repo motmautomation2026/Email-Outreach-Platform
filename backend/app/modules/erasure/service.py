@@ -13,6 +13,7 @@ from app.api.deps import WorkspaceContext
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.permissions import has_permission
+from app.db.context import enter_api_scope
 from app.modules.campaigns.attachment_service import default_storage_client
 from app.modules.campaigns.repository import CampaignRepository
 from app.modules.imports.storage import StorageError, SupabaseStorageClient
@@ -35,6 +36,11 @@ IMPORT_CONFIRMATION = "DELETE"
 BULK_CONFIRMATION = "DELETE"
 #: Most leads one bulk delete may match through a filter (I-86).
 MAX_BULK_DELETE = MAX_BULK_DELETE_IDS
+#: Above this many leads the confirmation is the count itself, not the word.
+TYPE_COUNT_ABOVE = 50
+#: Leads erased per transaction, so locks on their enrollments and messages are
+#: held briefly instead of for the whole request (I-86 review F2).
+DELETE_BATCH = 100
 #: Refusal code of app_erase_lead -> the reason a bulk delete reports per lead.
 _SKIP_REASON = {"in_flight": "send_in_flight", "not_found": "not_found"}
 
@@ -231,15 +237,14 @@ class ErasureService:
     ) -> LeadBulkDeleteOut:
         """Delete many leads with the single-delete command (I-86, ADR-0026 §5): no
         archive step, each lead in its own savepoint so one refusal undoes only that
-        lead. An id outside the workspace is `not_found`; an already deleted lead is
-        `already_deleted`, so a repeat call changes nothing. A dry run only counts."""
+        lead, committed in batches of DELETE_BATCH. A real run must confirm the count
+        (expected_count) and, above TYPE_COUNT_ABOVE, type it. An id outside the
+        workspace is `not_found`; an already deleted lead is `already_deleted`, so a
+        repeat call changes nothing. A dry run only counts."""
         if not has_permission(context.role_code, "workspace.manage"):
             raise AppError(
                 "forbidden", "Only an admin or owner can delete leads", status_code=403
             )
-        if not payload.dry_run and (payload.confirm or "").strip() != BULK_CONFIRMATION:
-            raise self._mismatch()
-
         if payload.filter is not None:
             status = payload.filter.status
             rows = LeadRepository(self.session).list_leads(
@@ -260,6 +265,21 @@ class ErasureService:
             ids = [UUID(str(row["id"])) for row in rows]
         else:
             ids = list(payload.ids or [])
+
+        if not payload.dry_run:
+            # Checked in the same transaction as the first batch; the ids are fixed
+            # from here on, so later batches can't pick up newly matching leads.
+            if payload.expected_count != len(ids):
+                raise AppError(
+                    "count_changed",
+                    "The number of matching leads changed, review again",
+                    status_code=409,
+                )
+            required = (
+                str(len(ids)) if len(ids) > TYPE_COUNT_ABOVE else BULK_CONFIRMATION
+            )
+            if (payload.confirm or "").strip() != required:
+                raise self._mismatch()
 
         found = {
             UUID(str(lead_id)): erased_at is not None
@@ -292,12 +312,24 @@ class ErasureService:
             reasons[reason] = reasons.get(reason, 0) + 1
 
         deleted = 0
+        attempted = 0
         for lead_id in ids:
             if lead_id not in found:
                 skip("not_found")
             elif found[lead_id]:
                 skip("already_deleted")
             elif not payload.dry_run:
+                if attempted and attempted % DELETE_BATCH == 0:
+                    # Commit the batch; the next one runs in a new transaction, so
+                    # the role and context are set again. app_erase_lead re-checks
+                    # the caller's permission for every lead.
+                    self.session.commit()
+                    enter_api_scope(
+                        self.session,
+                        user_id=context.user_id,
+                        workspace_id=context.workspace_id,
+                    )
+                attempted += 1
                 try:
                     self._run("app_erase_lead", context, lead_id)
                     deleted += 1

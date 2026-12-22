@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -355,7 +355,7 @@ def test_retry_preparation_reports_and_retries_every_failed_job(
 def _attention(session_factory):
     session = session_factory()
     try:
-        return SchedulerRepository(session).find_planning_jobs_needing_attention(limit=100)
+        return SchedulerRepository(session).find_planning_jobs_needing_attention()
     finally:
         session.rollback()
         session.close()
@@ -417,3 +417,24 @@ def test_stuck_alert_ignores_abandoned_captures_healthy_and_old_jobs(session_fac
     )
     su.execute("SET session_replication_role = origin")
     assert not [j for j in _attention(session_factory) if j["campaign_id"] == w.campaign_id]
+
+
+def test_stuck_alert_lists_a_new_failure_behind_many_older_ones(session_factory, su) -> None:
+    """F3: no cap ordered oldest first, so a newer failure is never starved."""
+    w = activated(su, members=1, excluded=set())
+    su.execute("SET session_replication_role = replica")  # filler audiences need no rows
+    for _ in range(60):
+        _insert(
+            su, "campaign_planning_jobs", workspace_id=w.ws, campaign_id=w.campaign_id,
+            audience_id=uuid.uuid4(), phase="CAPTURE", state="FAILED", error_reason="old",
+            total_count=1, updated_at=datetime.now(UTC) - timedelta(hours=2),
+        )
+    su.execute(
+        "UPDATE public.campaign_planning_jobs SET state='FAILED', error_reason='new' "
+        "WHERE campaign_id=%s AND phase='ENROLL'",
+        [w.campaign_id],
+    )
+    su.execute("SET session_replication_role = origin")
+    found = [j for j in _attention(session_factory) if j["campaign_id"] == w.campaign_id]
+    assert len(found) == 61
+    assert ("ENROLL", "FAILED") in {(j["phase"], j["state"]) for j in found}

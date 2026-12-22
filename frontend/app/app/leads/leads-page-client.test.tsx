@@ -54,6 +54,8 @@ const { useWorkspace } = vi.hoisted(() => ({ useWorkspace: vi.fn() }));
 
 vi.mock("@/lib/workspace-context", () => ({ useWorkspace }));
 
+import { ApiError } from "@/lib/api-client";
+
 import { LeadsPageClient } from "./leads-page-client";
 
 // Every profile field is present on the wire, null when not provided.
@@ -425,12 +427,42 @@ describe("LeadsPageClient", () => {
         expect(bulkDeleteLeads).toHaveBeenLastCalledWith(
           "ws-1",
           { ids: ["l1", "l4"] },
-          { confirm: "DELETE" },
+          { confirm: "DELETE", expectedCount: 2 },
         ),
       );
       await waitFor(() =>
         expect(listLeads).toHaveBeenCalledTimes(2), // the list refreshes
       );
+    });
+
+    it("counts again and explains when the number of matching leads changed", async () => {
+      mockWorkspace("ADMIN");
+      listLeadLists.mockResolvedValue({ items: [], next_cursor: null });
+      listLeads.mockResolvedValue({
+        items: [lead("l1", "a@x.test"), lead("l4", "d@x.test")],
+        next_cursor: null,
+      });
+      const changed = "The number of matching leads changed, review again";
+      bulkDeleteLeads
+        .mockResolvedValueOnce({
+          dry_run: true, matched: 2, in_active_campaigns: 0, deleted: 0, skipped: 0, skipped_reasons: {},
+        })
+        .mockRejectedValueOnce(new ApiError(changed, 409, "count_changed", "req-1"))
+        .mockResolvedValueOnce({
+          dry_run: true, matched: 3, in_active_campaigns: 0, deleted: 0, skipped: 0, skipped_reasons: {},
+        });
+      const user = userEvent.setup();
+      renderWithClient(<LeadsPageClient />);
+
+      await user.click(await screen.findByRole("checkbox", { name: "Select all leads on this page" }));
+      await user.click(screen.getByRole("button", { name: "Delete selected" }));
+      const dialog = await screen.findByRole("dialog");
+      await user.type(within(dialog).getByRole("textbox"), "DELETE");
+      await user.click(within(dialog).getByRole("button", { name: "Delete permanently" }));
+
+      expect(await within(dialog).findByText(changed)).toBeInTheDocument();
+      expect(within(dialog).getByText("Delete 3 leads permanently?")).toBeInTheDocument();
+      expect(bulkDeleteLeads).toHaveBeenLastCalledWith("ws-1", { ids: ["l1", "l4"] }, { dryRun: true });
     });
 
     it("selects every lead matching the filter and deletes by filter", async () => {
@@ -468,7 +500,10 @@ describe("LeadsPageClient", () => {
       expect(confirm).toBeEnabled();
       await user.click(confirm);
       await waitFor(() =>
-        expect(bulkDeleteLeads).toHaveBeenCalledWith("ws-1", filter, { confirm: "DELETE" }),
+        expect(bulkDeleteLeads).toHaveBeenCalledWith("ws-1", filter, {
+          confirm: "120",
+          expectedCount: 120,
+        }),
       );
       await waitFor(() => expect(screen.queryByText("120 selected")).not.toBeInTheDocument());
     });

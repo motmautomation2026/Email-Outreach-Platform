@@ -25,7 +25,7 @@ import {
   removeCampaignLeads,
   updateCampaignLead,
 } from "@/lib/campaigns-api";
-import { BULK_DELETE_PHRASE, bulkDeleteLeads } from "@/lib/erasure-api";
+import { bulkDeleteLeads } from "@/lib/erasure-api";
 import { canEraseData } from "@/lib/permissions";
 import { listTeamMembers } from "@/lib/team-api";
 import { useSelection } from "@/lib/use-selection";
@@ -350,6 +350,8 @@ export function CampaignLeadsSheet({
       if (context?.previous)
         queryClient.setQueryData(queryKey, context.previous);
       toast(errorMessage(error), "error");
+      // A 409 means the lead changed elsewhere: refetch so lead_version is fresh.
+      queryClient.invalidateQueries({ queryKey });
     },
     onSuccess: (lead) => {
       queryClient.setQueryData<CampaignLeadsSheet>(queryKey, (current) =>
@@ -408,12 +410,14 @@ export function CampaignLeadsSheet({
     onError: (error) => toast(errorMessage(error), "error"),
   });
   const deleteMutation = useMutation({
-    mutationFn: () =>
-      bulkDeleteLeads(
+    mutationFn: () => {
+      const count = deletePreview?.matched ?? 0;
+      return bulkDeleteLeads(
         workspaceId,
         { ids: selectedIds },
-        { confirm: BULK_DELETE_PHRASE },
-      ),
+        { confirm: leadDeletePhrase(count), expectedCount: count },
+      );
+    },
     onSuccess: (result) => {
       setDeletePreview(null);
       toast(
@@ -422,7 +426,11 @@ export function CampaignLeadsSheet({
       );
       refresh();
     },
-    onError: (error) => toast(errorMessage(error), "error"),
+    onError: (error) => {
+      toast(errorMessage(error), "error");
+      if (error instanceof ApiError && error.code === "count_changed")
+        deletePreviewMutation.mutate();
+    },
   });
 
   const rows = sheet?.rows ?? [];

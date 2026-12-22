@@ -33,6 +33,8 @@ pytestmark = pytest.mark.filterwarnings("ignore")
 
 
 def bulk(session_factory, w, role: str = "OWNER", **payload):
+    if not payload.get("dry_run") and "ids" in payload:
+        payload.setdefault("expected_count", len(set(payload["ids"])))
     session, ctx = api(session_factory, w, role)
     try:
         out = ErasureService(session).bulk_delete_leads(ctx, LeadBulkDeleteIn(**payload))
@@ -105,7 +107,7 @@ def test_the_confirmation_word_is_checked_server_side(session_factory, su) -> No
 def test_delete_everything_matching_a_filter(session_factory, su, monkeypatch) -> None:
     w = world(su, members=3)
     target = su.execute("SELECT canonical_address FROM public.leads WHERE id=%s", [w.lead_ids[1]]).fetchone()[0]
-    out = bulk(session_factory, w, filter=LeadDeleteFilter(q=target, status="ALL"), confirm="DELETE")
+    out = bulk(session_factory, w, filter=LeadDeleteFilter(q=target, status="ALL"), confirm="DELETE", expected_count=1)
     assert (out.matched, out.deleted) == (1, 1)
     assert erased(su, w.lead_ids[1]) and not erased(su, w.lead_ids[0])
 
@@ -113,7 +115,7 @@ def test_delete_everything_matching_a_filter(session_factory, su, monkeypatch) -
 
     monkeypatch.setattr(module, "MAX_BULK_DELETE", 1)
     with pytest.raises(AppError) as info:
-        bulk(session_factory, w, filter=LeadDeleteFilter(status="ALL"), confirm="DELETE")
+        bulk(session_factory, w, filter=LeadDeleteFilter(status="ALL"), confirm="DELETE", expected_count=1)
     assert info.value.status_code == 422
     assert not erased(su, w.lead_ids[0])
 
@@ -130,6 +132,59 @@ def test_ids_or_filter_exactly_one_and_at_most_1000_ids() -> None:
     with pytest.raises(ValueError):
         LeadBulkDeleteIn(confirm="DELETE")
     with pytest.raises(ValueError):
+        LeadBulkDeleteIn(ids=[uuid.uuid4()], confirm="DELETE")  # no expected_count
+    with pytest.raises(ValueError):
         LeadBulkDeleteIn(ids=[uuid.uuid4()], filter=LeadDeleteFilter(), confirm="DELETE")
     with pytest.raises(ValueError):
         LeadBulkDeleteIn(ids=[uuid.uuid4() for _ in range(1001)], confirm="DELETE")
+
+
+def test_a_changed_count_is_refused_with_409_and_deletes_nothing(session_factory, su) -> None:
+    """F1: the user confirmed N; if the filter now matches a different number,
+    nothing is deleted and the dialog must review again."""
+    w = world(su, members=3)
+    active = LeadDeleteFilter(status="ACTIVE")
+    preview = bulk(session_factory, w, filter=active, dry_run=True)
+    su.execute("UPDATE public.leads SET status='ARCHIVED', archived_at=now() WHERE id=%s", [w.lead_ids[2]])
+    with pytest.raises(AppError) as info:
+        bulk(session_factory, w, filter=active, confirm="DELETE", expected_count=preview.matched)
+    assert (info.value.status_code, info.value.code) == (409, "count_changed")
+    assert info.value.message == "The number of matching leads changed, review again"
+    assert not any(erased(su, i) for i in w.lead_ids)
+
+    with pytest.raises(AppError) as info:
+        bulk(session_factory, w, ids=[w.lead_ids[0]], confirm="DELETE", expected_count=2)
+    assert info.value.status_code == 409
+    assert not erased(su, w.lead_ids[0])
+
+
+def test_above_the_threshold_the_server_wants_the_count_typed(session_factory, su, monkeypatch) -> None:
+    import app.modules.erasure.service as module
+
+    monkeypatch.setattr(module, "TYPE_COUNT_ABOVE", 1)
+    w = world(su, members=2)
+    with pytest.raises(AppError) as info:
+        bulk(session_factory, w, ids=list(w.lead_ids), confirm="DELETE")
+    assert info.value.status_code == 422
+    assert not erased(su, w.lead_ids[0])
+    out = bulk(session_factory, w, ids=list(w.lead_ids), confirm="2")
+    assert out.deleted == 2
+
+
+def test_batches_commit_separately_and_keep_audit_skips_and_idempotency(session_factory, su, monkeypatch) -> None:
+    """F2: one transaction per batch; the role and context are restored after each
+    commit, so every later batch still runs as app_api for this workspace."""
+    import app.modules.erasure.service as module
+
+    monkeypatch.setattr(module, "DELETE_BATCH", 1)
+    w = world(su, members=3)
+    add_message(su, w, 1, status="QUEUED", due_at=datetime.now(UTC))
+    out = bulk(session_factory, w, ids=list(w.lead_ids), confirm="DELETE")
+    assert (out.deleted, out.skipped_reasons) == (2, {"send_in_flight": 1})
+    assert [erased(su, i) for i in w.lead_ids] == [True, False, True]
+    assert su.execute(
+        "SELECT count(*) FROM public.audit_events WHERE action='lead.erase' AND target_id = ANY(%s)",
+        [list(w.lead_ids)],
+    ).fetchone()[0] == 2
+    again = bulk(session_factory, w, ids=list(w.lead_ids), confirm="DELETE")
+    assert (again.deleted, again.skipped_reasons) == (0, {"already_deleted": 2, "send_in_flight": 1})

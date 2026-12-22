@@ -128,6 +128,8 @@ describe("CampaignLeadsSheet", () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Enter a valid phone number", "error"));
     expect(screen.queryByText("Broken")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Edit Company for sarah@acme.test" })).toHaveTextContent("Acme");
+    // Refetched, so the next edit uses a fresh lead_version.
+    await waitFor(() => expect(api.getCampaignLeadsSheet).toHaveBeenCalledTimes(2));
   });
 
   it("is read-only with a hint while the campaign is running", async () => {

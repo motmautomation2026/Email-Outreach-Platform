@@ -35,7 +35,8 @@ import { CreateListFromFilterDialog } from "@/components/leads/create-list-from-
 import { ImportLeadsDialog } from "@/components/leads/import-leads-dialog";
 import { formatLocation } from "@/lib/lead-fields";
 import { leadDeletePhrase, summarizeBulk, summarizeLeadDelete } from "@/lib/bulk-summary";
-import { BULK_DELETE_PHRASE, bulkDeleteLeads } from "@/lib/erasure-api";
+import { ApiError } from "@/lib/api-client";
+import { bulkDeleteLeads } from "@/lib/erasure-api";
 import { errorMessage } from "@/lib/errors";
 import {
   LEAD_SORTS,
@@ -243,8 +244,13 @@ export function LeadsPageClient() {
   });
 
   const bulkDeleteMutation = useMutation({
-    mutationFn: () =>
-      bulkDeleteLeads(activeWorkspaceId!, deleteTarget, { confirm: BULK_DELETE_PHRASE }),
+    mutationFn: () => {
+      const count = deletePreview?.matched ?? 0;
+      return bulkDeleteLeads(activeWorkspaceId!, deleteTarget, {
+        confirm: leadDeletePhrase(count),
+        expectedCount: count,
+      });
+    },
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ["workspace", activeWorkspaceId, "leads"] });
       queryClient.invalidateQueries({
@@ -256,7 +262,15 @@ export function LeadsPageClient() {
     },
     onError: (error) => {
       queryClient.invalidateQueries({ queryKey: ["workspace", activeWorkspaceId, "leads"] });
-      setBulkDeleteError(errorMessage(error));
+      const message = errorMessage(error);
+      if (error instanceof ApiError && error.code === "count_changed") {
+        // Count again: the dialog then shows the new number to confirm.
+        deletePreviewMutation.mutate(undefined, {
+          onSuccess: () => setBulkDeleteError(message),
+        });
+      } else {
+        setBulkDeleteError(message);
+      }
     },
   });
 
