@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type ReactNode, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
   ArchiveRestore,
@@ -23,7 +23,6 @@ import { TypeToConfirmDialog } from "@/components/ui/type-to-confirm-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { CampaignStatusBadge } from "@/components/ui/status-badge";
 import { useToast } from "@/components/ui/toast";
-import { getCampaignAnalytics } from "@/lib/analytics-api";
 import { archiveCampaign, duplicateCampaign, unarchiveCampaign } from "@/lib/campaigns-api";
 import { purgeCampaign } from "@/lib/erasure-api";
 import { errorMessage } from "@/lib/errors";
@@ -31,10 +30,10 @@ import { formatDateTime, formatNumber, formatRelativeTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { CampaignListItem } from "@/types/domain";
 
-function Stat({ label, value }: { label: string; value: string }) {
+function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
     // dt/dd stay in semantic order; the value is shown above its label.
-    <div className="flex min-w-0 flex-col-reverse">
+    <div className="flex min-w-0 flex-col-reverse" title={hint}>
       <dt className="truncate text-xs text-slate-500">{label}</dt>
       <dd className="text-base font-bold tabular-nums leading-6 text-slate-900">{value}</dd>
     </div>
@@ -45,56 +44,41 @@ function StatsNote({ children }: { children: ReactNode }) {
   return <p className="text-[13px] leading-5 text-slate-500">{children}</p>;
 }
 
-function CampaignStats({
-  workspaceId,
-  campaign,
-}: {
-  workspaceId: string;
-  campaign: CampaignListItem;
-}) {
-  // Same key the campaign Analytics tab uses, so the cache is shared. Drafts
-  // have never sent, so they skip the request entirely.
-  const analyticsQuery = useQuery({
-    queryKey: ["workspace", workspaceId, "campaigns", campaign.id, "analytics"],
-    queryFn: () => getCampaignAnalytics(workspaceId, campaign.id),
-    enabled: campaign.status !== "DRAFT",
-    staleTime: 60_000,
-  });
-
+// The numbers come with the list (one query for every card, I-94).
+function CampaignStats({ campaign }: { campaign: CampaignListItem }) {
   if (campaign.status === "DRAFT") {
     return <StatsNote>Not launched yet. Finish setup in the campaign to start sending.</StatsNote>;
   }
 
-  if (analyticsQuery.isLoading) {
-    return (
-      <div aria-busy="true" className="grid grid-cols-4 gap-4">
-        {[0, 1, 2, 3].map((i) => (
-          <div key={i} className="space-y-2">
-            <Skeleton className="h-5 w-10" />
-            <Skeleton className="h-3 w-14" />
-          </div>
-        ))}
-      </div>
-    );
-  }
-
-  const data = analyticsQuery.data;
-  if (!data) {
+  const stats = campaign.stats;
+  if (!stats) {
     return <StatsNote>Performance metrics are unavailable right now.</StatsNote>;
   }
 
-  const opensTracked = data.open_tracking_supported !== false;
+  const ofEmailed = `of ${formatNumber(stats.leads_emailed)} lead${stats.leads_emailed === 1 ? "" : "s"} emailed`;
 
   return (
     // Always four slots, so each figure sits in the same place on every row.
     <dl className="grid grid-cols-4 gap-4 sm:divide-x sm:divide-slate-100 sm:[&>div:not(:first-child)]:pl-4">
-      <Stat label="Total leads" value={formatNumber(data.total_recipients)} />
-      <Stat label="Sent" value={formatNumber(data.sent)} />
-      <Stat label="Reply rate" value={`${data.reply_rate.toFixed(1)}%`} />
-      {opensTracked ? (
-        <Stat label="Open rate" value={`${(data.open_rate ?? 0).toFixed(1)}%`} />
+      <Stat
+        label="In campaign"
+        value={formatNumber(stats.in_campaign)}
+        hint="Leads still in this campaign, waiting or already emailed. Removed, deleted, unsubscribed and excluded leads are not counted."
+      />
+      <Stat label="Sent" value={formatNumber(stats.sent)} hint="Emails sent" />
+      <Stat
+        label="Reply rate"
+        value={`${stats.reply_rate.toFixed(1)}%`}
+        hint={`${formatNumber(stats.replied)} replied, ${ofEmailed}`}
+      />
+      {stats.open_tracking_supported ? (
+        <Stat
+          label="Open rate"
+          value={`${stats.open_rate.toFixed(1)}%`}
+          hint={`${formatNumber(stats.opened)} opened, ${ofEmailed}`}
+        />
       ) : (
-        <Stat label="Bounced" value={formatNumber(data.bounced)} />
+        <Stat label="Bounced" value={formatNumber(stats.bounced)} hint="Sent emails that bounced" />
       )}
     </dl>
   );
@@ -372,7 +356,7 @@ export function CampaignCard({
           "xl:col-span-1 xl:col-start-2 xl:row-start-1 xl:w-[23rem] xl:border-t-0 xl:pt-0",
         )}
       >
-        <CampaignStats workspaceId={workspaceId} campaign={campaign} />
+        <CampaignStats campaign={campaign} />
       </div>
 
       <div

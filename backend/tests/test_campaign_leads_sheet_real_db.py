@@ -525,3 +525,73 @@ def test_an_explicit_status_filter_wins_over_the_view(session_factory, su, produ
     pause(session_factory, su, w)
     _erase(session_factory, su, w, 1)
     assert [r.status for r in sheet(session_factory, w, status="DELETED").rows] == ["DELETED"]
+
+
+# ---------------------------------------------------------------------------
+# campaigns list card numbers (I-94): the live audience, in one query
+# ---------------------------------------------------------------------------
+
+
+def _list(session_factory, w: World):
+    from app.modules.campaigns.service import CampaignService
+
+    session, ctx = api(session_factory, w, "MEMBER")
+    statements: list[str] = []
+    from sqlalchemy import event
+
+    def count(conn, cursor, statement, *a):
+        statements.append(statement)
+
+    event.listen(session.bind, "before_cursor_execute", count)
+    try:
+        page = CampaignService(session).list_campaigns(ctx, limit=50, cursor=None, query=None, status="ALL")
+        return {i.id: i for i in page.items}, statements
+    finally:
+        event.remove(session.bind, "before_cursor_execute", count)
+        session.rollback()
+        session.close()
+
+
+def test_list_card_counts_leads_still_in_the_campaign_like_the_audience_card(session_factory, su, producer) -> None:
+    """The Metatie shape: erased leads that were emailed, one real lead emailed, one waiting."""
+    w = world(su, members=5)
+    sent_at = datetime.now(UTC) - timedelta(days=1)
+    enrollments = [enroll(su, w, i) for i in range(4)]
+    sent = [add_message(su, w, i, enrollment=enrollments[i], status="SENT", due_at=sent_at) for i in range(3)]
+    add_message(su, w, 3, enrollment=enrollments[3], status="SCHEDULED", due_at=future())
+    su.execute("SET session_replication_role = replica")
+    _insert(su, "recipient_outcomes", workspace_id=w.ws, enrollment_id=enrollments[2], kind="REPLIED", source_key="r94", occurred_at=datetime.now(UTC))
+    _insert(su, "message_events", workspace_id=w.ws, message_id=sent[2], kind="OPENED", source="pixel", first_occurred_at=sent_at, last_occurred_at=sent_at, qualified_at=sent_at, qualified_count=1)
+    su.execute("UPDATE public.campaign_audience_members SET eligibility_status='EXCLUDED', exclusion_reason='suppressed' WHERE id=%s", [w.member_ids[4]])
+    su.execute("SET session_replication_role = origin")
+    pause(session_factory, su, w)
+    _erase(session_factory, su, w, 0)
+    _erase(session_factory, su, w, 1)
+
+    counts = sheet(session_factory, w).counts
+    live = counts.will_send + counts.sent + counts.replied + counts.bounced
+    stats = _list(session_factory, w)[0][w.campaign_id].stats
+    assert stats is not None
+    assert stats.in_campaign == live == 2  # the replied lead and the waiting one
+    assert stats.sent == 3  # every email really sent, erased leads' included
+    assert stats.leads_emailed == 3
+    # One denominator: of the leads emailed, how many replied / opened.
+    assert (stats.replied, stats.reply_rate) == (1, 33.33)
+    assert (stats.opened, stats.open_rate) == (1, 33.33)
+    assert stats.bounced == 0
+
+
+def test_list_card_stats_cost_one_query_for_any_number_of_campaigns(session_factory, su, producer) -> None:
+    w = world(su, members=1)
+    enroll(su, w, 0)
+    one = len(_list(session_factory, w)[1])
+    other = world(su, members=2)  # another workspace: never in this list
+    su.execute("SET session_replication_role = replica")
+    for _ in range(3):  # more campaigns in the same workspace
+        _insert(su, "campaigns", workspace_id=w.ws, name=f"c-{uuid.uuid4()}", status="DRAFT", creator_id=w.owner)
+    su.execute("SET session_replication_role = origin")
+    items, statements = _list(session_factory, w)
+    assert len(statements) == one
+    assert len(items) == 4 and other.campaign_id not in items
+    assert items[w.campaign_id].stats.in_campaign == 1
+    assert all(i.stats.sent == 0 for i in items.values())

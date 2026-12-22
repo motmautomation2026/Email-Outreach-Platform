@@ -11,6 +11,7 @@ from app.api.deps import WorkspaceContext
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.permissions import has_permission
+from app.modules.campaigns.leads_sheet import campaign_list_stats
 from app.modules.campaigns.repository import CampaignRepository
 from app.modules.campaigns.schemas import (
     CampaignCountsOut,
@@ -26,6 +27,7 @@ from app.modules.personalization.version import (
     CAMPAIGN_TYPE_HYPER,
     CAMPAIGN_TYPE_STANDARD,
 )
+from app.modules.tracking.pixel import open_tracking_ready
 
 _ALLOWED_STATUS_FILTERS = {
     "DRAFT",
@@ -165,8 +167,16 @@ class CampaignService:
         page_rows = rows[:effective_limit]
 
         names = self.repo.member_display_names() if page_rows else {}
+        stats = campaign_list_stats(
+            self.session,
+            context.workspace_id,
+            [row["id"] for row in page_rows],
+            opens_tracked=open_tracking_ready(Settings.current()),
+        )
         items = [
-            self._to_list_item(row, creator_name=names.get(str(row["creator_id"])))
+            self._to_list_item(
+                row, creator_name=names.get(str(row["creator_id"]))
+            ).model_copy(update={"stats": stats.get(row["id"])})
             for row in page_rows
         ]
         next_cursor = None

@@ -48,6 +48,23 @@ class CampaignDuplicateIn(BaseModel):
     name: str | None = Field(default=None, max_length=200)
 
 
+class CampaignListStats(BaseModel):
+    """The campaigns list card numbers (I-94)."""
+
+    # Leads still in the campaign (waiting or already emailed), as the Audience
+    # card counts them: removed, deleted, unsubscribed and excluded leads are not.
+    in_campaign: int
+    sent: int  # emails really sent, erased leads' included
+    bounced: int  # sent emails that bounced
+    # Both rates are a share of leads_emailed (leads sent at least one email).
+    leads_emailed: int
+    replied: int
+    opened: int
+    reply_rate: float
+    open_rate: float
+    open_tracking_supported: bool
+
+
 class CampaignListItem(BaseModel):
     id: UUID
     workspace_id: UUID
@@ -67,6 +84,7 @@ class CampaignListItem(BaseModel):
     # Display name of the member who created it; None when they have no name
     # set or are no longer in the workspace directory.
     creator_name: str | None = None
+    stats: CampaignListStats | None = None
     version: int
     created_at: datetime
     updated_at: datetime

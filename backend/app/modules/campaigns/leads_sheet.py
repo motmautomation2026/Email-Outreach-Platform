@@ -15,6 +15,7 @@ from app.api.deps import WorkspaceContext
 from app.core.audit import record_user_audit
 from app.core.errors import AppError
 from app.core.permissions import has_permission
+from app.modules.campaigns.schemas import CampaignListStats
 from app.modules.leads.fields import PROFILE_FIELD_NAMES
 from app.modules.leads.service import LeadService
 from app.modules.templates.variables import (
@@ -145,13 +146,14 @@ class CampaignLeadsRemoveOut(BaseModel):
 
 # The campaign's leads, one row per lead: the activation (or draft) audience and
 # the supplements of the current activation. A lead in two audiences (excluded
-# from a supplement as already enrolled) keeps its accepted row.
+# from a supplement as already enrolled) keeps its accepted row. Takes :cids, so
+# the campaigns list can count many campaigns at once (I-94).
 _ROWS_CTE = """
 WITH c AS (
     SELECT id, workspace_id, activation_id,
            COALESCE(activated_audience_id, draft_audience_id) AS base_audience_id
     FROM campaigns
-    WHERE workspace_id = :ws AND id = :cid
+    WHERE workspace_id = :ws AND id = ANY(CAST(:cids AS uuid[]))
 ),
 auds AS (
     SELECT a.id, a.revision
@@ -166,19 +168,21 @@ auds AS (
                          AND j.activation_id = c.activation_id))
 ),
 members AS (
-    SELECT DISTINCT ON (am.lead_id)
-           am.id AS member_id, am.lead_id, am.address_id, am.audience_id,
-           am.capture_ordinal,
+    SELECT DISTINCT ON (am.campaign_id, am.lead_id)
+           am.campaign_id, am.id AS member_id, am.lead_id, am.address_id,
+           am.audience_id, am.capture_ordinal,
            am.eligibility_status, am.exclusion_reason, am.created_at AS added_at
     FROM campaign_audience_members am
     JOIN auds ON auds.id = am.audience_id
-    WHERE am.workspace_id = :ws AND am.campaign_id = :cid
-    ORDER BY am.lead_id, (am.eligibility_status <> 'ACCEPTED'), auds.revision
+    WHERE am.workspace_id = :ws AND am.campaign_id = ANY(CAST(:cids AS uuid[]))
+    ORDER BY am.campaign_id, am.lead_id, (am.eligibility_status <> 'ACCEPTED'),
+             auds.revision
 ),
 sent AS (
     SELECT enrollment_id, count(*) AS sent_count, max(accepted_at) AS last_sent_at
     FROM messages
-    WHERE workspace_id = :ws AND campaign_id = :cid AND status = 'SENT'
+    WHERE workspace_id = :ws AND campaign_id = ANY(CAST(:cids AS uuid[]))
+      AND status = 'SENT'
     GROUP BY enrollment_id
 ),
 outcomes AS (
@@ -190,7 +194,7 @@ outcomes AS (
     FROM recipient_outcomes o
     JOIN campaign_enrollments oe
       ON oe.workspace_id = o.workspace_id AND oe.id = o.enrollment_id
-    WHERE o.workspace_id = :ws AND oe.campaign_id = :cid
+    WHERE o.workspace_id = :ws AND oe.campaign_id = ANY(CAST(:cids AS uuid[]))
     GROUP BY o.enrollment_id
 ),
 rows AS (
@@ -228,7 +232,7 @@ rows AS (
     FROM members m
     JOIN leads l ON l.workspace_id = :ws AND l.id = m.lead_id
     LEFT JOIN campaign_enrollments e
-      ON e.workspace_id = :ws AND e.campaign_id = :cid
+      ON e.workspace_id = :ws AND e.campaign_id = m.campaign_id
      AND e.audience_member_id = m.member_id
     LEFT JOIN sent s ON s.enrollment_id = e.id
     LEFT JOIN outcomes oc ON oc.enrollment_id = e.id
@@ -242,6 +246,93 @@ ranked AS (
     FROM rows
 )
 """
+
+
+# Leads still in the campaign: waiting to be emailed or already emailed. The same
+# statuses the Audience card's "will be emailed" / "already emailed" add up (I-94).
+_IN_CAMPAIGN = ("WILL_SEND", "SENT", "REPLIED", "BOUNCED")
+
+_LIST_STATS_SQL = """
+, live AS (
+    SELECT campaign_id, count(*) AS in_campaign
+    FROM ranked WHERE status = ANY(CAST(:in_campaign AS text[]))
+    GROUP BY campaign_id
+),
+-- One row per lead emailed (erased leads' emails included: they were really sent).
+emailed AS (
+    SELECT m.campaign_id, m.enrollment_id, count(*) AS sent,
+           count(b.id) AS bounced,
+           bool_or(b.id IS NULL AND o.id IS NOT NULL) AS opened,
+           EXISTS (SELECT 1 FROM recipient_outcomes ro
+                   WHERE ro.workspace_id = :ws AND ro.enrollment_id = m.enrollment_id
+                     AND ro.kind = 'REPLIED') AS replied
+    FROM messages m
+    LEFT JOIN message_events b
+      ON b.workspace_id = m.workspace_id AND b.message_id = m.id AND b.kind = 'BOUNCED'
+    LEFT JOIN message_events o
+      ON o.workspace_id = m.workspace_id AND o.message_id = m.id
+     AND o.kind = 'OPENED' AND o.qualified_at IS NOT NULL
+    WHERE m.workspace_id = :ws AND m.campaign_id = ANY(CAST(:cids AS uuid[]))
+      AND m.status = 'SENT'
+    GROUP BY m.campaign_id, m.enrollment_id
+),
+totals AS (
+    SELECT campaign_id, sum(sent) AS sent, sum(bounced) AS bounced,
+           count(enrollment_id) AS leads_emailed,
+           count(*) FILTER (WHERE enrollment_id IS NOT NULL AND opened) AS opened,
+           count(*) FILTER (WHERE enrollment_id IS NOT NULL AND replied) AS replied
+    FROM emailed GROUP BY campaign_id
+)
+SELECT c.id AS campaign_id, COALESCE(l.in_campaign, 0) AS in_campaign,
+       COALESCE(t.sent, 0) AS sent, COALESCE(t.bounced, 0) AS bounced,
+       COALESCE(t.leads_emailed, 0) AS leads_emailed,
+       COALESCE(t.opened, 0) AS opened, COALESCE(t.replied, 0) AS replied
+FROM c
+LEFT JOIN live l ON l.campaign_id = c.id
+LEFT JOIN totals t ON t.campaign_id = c.id
+"""
+
+
+def campaign_list_stats(
+    session: Session,
+    workspace_id: UUID,
+    campaign_ids: list[UUID],
+    *,
+    opens_tracked: bool,
+) -> dict[UUID, CampaignListStats]:
+    """The campaigns list card numbers for many campaigns in one query (I-94)."""
+    if not campaign_ids:
+        return {}
+    cte = _ROWS_CTE.format(
+        profile_columns=", ".join(f"l.{n}" for n in PROFILE_FIELD_NAMES)
+    )
+    rows = session.execute(
+        text(cte + _LIST_STATS_SQL),
+        {
+            "ws": str(workspace_id),
+            "cids": [str(i) for i in campaign_ids],
+            "in_campaign": list(_IN_CAMPAIGN),
+        },
+    ).mappings()
+
+    def pct(n: int, d: int) -> float:
+        return round(n * 100 / d, 2) if d else 0.0
+
+    out: dict[UUID, CampaignListStats] = {}
+    for r in rows:
+        emailed = int(r["leads_emailed"])
+        out[UUID(str(r["campaign_id"]))] = CampaignListStats(
+            in_campaign=int(r["in_campaign"]),
+            sent=int(r["sent"]),
+            bounced=int(r["bounced"]),
+            leads_emailed=emailed,
+            replied=int(r["replied"]),
+            opened=int(r["opened"]),
+            reply_rate=pct(int(r["replied"]), emailed),
+            open_rate=pct(int(r["opened"]), emailed),
+            open_tracking_supported=opens_tracked,
+        )
+    return out
 
 
 class CampaignLeadsSheetService:
@@ -274,6 +365,7 @@ class CampaignLeadsSheetService:
         params: dict[str, Any] = {
             "ws": str(context.workspace_id),
             "cid": str(campaign_id),
+            "cids": [str(campaign_id)],
         }
 
         counts = SheetCounts()
@@ -370,7 +462,7 @@ class CampaignLeadsSheetService:
                 ORDER BY ll.name
                 """
             ),
-            {"ws": params["ws"], "cid": params["cid"]},
+            {"ws": params["ws"], "cids": params["cids"]},
         ).mappings()
 
         editable = campaign["status"] in EDITABLE_STATUSES and has_permission(

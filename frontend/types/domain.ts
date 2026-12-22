@@ -544,9 +544,25 @@ export type CampaignListItem = {
   // Absent on a server that predates the list's owner and start time.
   start_at?: string | null;
   creator_name?: string | null;
+  // The card numbers (I-94); absent on a server that predates them.
+  stats?: CampaignListStats | null;
   version: number;
   created_at: string;
   updated_at: string;
+};
+
+// in_campaign: leads still in the campaign (waiting or emailed), as the Audience
+// card counts them. Both rates are a share of leads_emailed.
+export type CampaignListStats = {
+  in_campaign: number;
+  sent: number;
+  bounced: number;
+  leads_emailed: number;
+  replied: number;
+  opened: number;
+  reply_rate: number;
+  open_rate: number;
+  open_tracking_supported: boolean;
 };
 
 export type CampaignSort = "updated_desc" | "created_desc" | "name_asc";

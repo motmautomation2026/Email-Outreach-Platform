@@ -45,14 +45,15 @@ function campaign(overrides: Partial<CampaignListItem> = {}): CampaignListItem {
   };
 }
 
-const analytics = {
-  total_recipients: 140,
+const stats = {
+  in_campaign: 140,
   sent: 125,
-  opened: 22,
-  replied: 3,
   bounced: 4,
-  open_rate: 18.4,
-  reply_rate: 2.4,
+  leads_emailed: 120,
+  replied: 3,
+  opened: 22,
+  reply_rate: 2.5,
+  open_rate: 18.3,
   open_tracking_supported: true,
 };
 
@@ -84,36 +85,37 @@ describe("CampaignCard", () => {
     expect(getCampaignAnalytics).not.toHaveBeenCalled();
   });
 
-  it("shows real performance metrics for a launched campaign", async () => {
-    getCampaignAnalytics.mockResolvedValue(analytics);
-    renderCard(campaign());
+  it("shows the list's numbers without a request per card", () => {
+    renderCard(campaign({ stats }));
 
-    expect(await screen.findByText("125")).toBeInTheDocument();
-    expect(screen.getByText("Sent")).toBeInTheDocument();
-    expect(screen.getByText("Total leads")).toBeInTheDocument();
+    expect(screen.getByText("In campaign")).toBeInTheDocument();
     expect(screen.getByText("140")).toBeInTheDocument();
-    expect(screen.getByText("Reply rate")).toBeInTheDocument();
-    expect(screen.getByText("2.4%")).toBeInTheDocument();
-    expect(screen.getByText("Open rate")).toBeInTheDocument();
-    expect(screen.getByText("18.4%")).toBeInTheDocument();
-    expect(getCampaignAnalytics).toHaveBeenCalledWith("ws-1", "camp-1");
+    expect(screen.getByText("Sent")).toBeInTheDocument();
+    expect(screen.getByText("125")).toBeInTheDocument();
+    expect(screen.getByText("2.5%").closest("div")).toHaveAttribute(
+      "title",
+      "3 replied, of 120 leads emailed",
+    );
+    expect(screen.getByText("18.3%").closest("div")).toHaveAttribute(
+      "title",
+      "22 opened, of 120 leads emailed",
+    );
+    expect(screen.queryByText("Total leads")).not.toBeInTheDocument();
+    expect(getCampaignAnalytics).not.toHaveBeenCalled();
   });
 
-  it("shows bounces instead of an open rate when open tracking is unsupported", async () => {
-    getCampaignAnalytics.mockResolvedValue({ ...analytics, open_tracking_supported: false });
-    renderCard(campaign());
+  it("shows bounces instead of an open rate when open tracking is unsupported", () => {
+    renderCard(campaign({ stats: { ...stats, open_tracking_supported: false } }));
 
-    expect(await screen.findByText("125")).toBeInTheDocument();
     expect(screen.queryByText("Open rate")).not.toBeInTheDocument();
     expect(screen.getByText("Reply rate")).toBeInTheDocument();
     expect(screen.getByText("Bounced")).toBeInTheDocument();
   });
 
-  it("degrades quietly when metrics fail to load", async () => {
-    getCampaignAnalytics.mockRejectedValue(new Error("boom"));
+  it("degrades quietly when the server sends no numbers", () => {
     renderCard(campaign());
 
-    expect(await screen.findByText(/metrics are unavailable/i)).toBeInTheDocument();
+    expect(screen.getByText(/metrics are unavailable/i)).toBeInTheDocument();
     // The campaign itself is still usable.
     expect(screen.getByRole("link", { name: "Q1 Outbound" })).toHaveAttribute(
       "href",
@@ -122,7 +124,6 @@ describe("CampaignCard", () => {
   });
 
   it("names the main action after the campaign's state, and offers only View to read-only roles", () => {
-    getCampaignAnalytics.mockResolvedValue(analytics);
     const overview = "/app/campaigns/camp-1/overview";
     const cases: [CampaignListItem["status"], string, string][] = [
       ["DRAFT", "Continue setup", overview],
@@ -151,7 +152,6 @@ describe("CampaignCard", () => {
 
   it("offers archive per state and role: drafts to editors, activated ones to executors, never running", async () => {
     const user = userEvent.setup();
-    getCampaignAnalytics.mockResolvedValue(analytics);
     const menu = async () =>
       user.click(screen.getByRole("button", { name: /actions for q1 outbound/i }));
 
@@ -193,8 +193,7 @@ describe("CampaignCard", () => {
     async (activated) => {
       const user = userEvent.setup();
       purgeCampaign.mockResolvedValue({});
-      getCampaignAnalytics.mockResolvedValue(analytics);
-      renderCard(campaign({ status: "ARCHIVED", is_activated: activated }), true, { mayErase: true });
+        renderCard(campaign({ status: "ARCHIVED", is_activated: activated }), true, { mayErase: true });
 
       await user.click(screen.getByRole("button", { name: /actions for q1 outbound/i }));
       await user.click(screen.getByRole("menuitem", { name: /delete permanently/i }));
@@ -213,7 +212,6 @@ describe("CampaignCard", () => {
 
   it("offers deletion only for archived campaigns and only to roles that may erase", async () => {
     const user = userEvent.setup();
-    getCampaignAnalytics.mockResolvedValue(analytics);
 
     const noRole = renderCard(campaign({ status: "ARCHIVED", is_activated: true }), true);
     await user.click(screen.getByRole("button", { name: /actions for q1 outbound/i }));
@@ -261,7 +259,6 @@ describe("CampaignCard", () => {
 
   it("offers Restore only on archived campaigns to roles that may archive them, never once data was removed", async () => {
     const user = userEvent.setup();
-    getCampaignAnalytics.mockResolvedValue(analytics);
     const offered = async (
       item: Partial<CampaignListItem>,
       mayDraft: boolean,
@@ -291,7 +288,6 @@ describe("CampaignCard", () => {
     [true, "This campaign will come back Paused. Nothing is sent until you click Resume."],
   ])("restores after confirmation (activated: %s) and says how it comes back", async (activated, wording) => {
     const user = userEvent.setup();
-    getCampaignAnalytics.mockResolvedValue(analytics);
     unarchiveCampaign.mockResolvedValue({});
     renderCard(campaign({ status: "ARCHIVED", is_activated: activated, version: 9 }), true, {
       mayExecute: true,
@@ -311,7 +307,6 @@ describe("CampaignCard", () => {
 
   it("duplicates and opens the copy", async () => {
     const user = userEvent.setup();
-    getCampaignAnalytics.mockResolvedValue(analytics);
     duplicateCampaign.mockResolvedValue({ id: "camp-2", name: "Q1 Outbound (copy)" });
     renderCard(campaign());
 
