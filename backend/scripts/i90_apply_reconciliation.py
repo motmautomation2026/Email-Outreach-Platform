@@ -273,8 +273,8 @@ class _Applier:
             )
             self._mark_sent(item, version, sent_at)
             return Result(item.message_id, item.action)
-        due = self._place(item, msg)
-        self._schedule(item, version, due)
+        due, generation = self._place(item, msg)
+        self._schedule(item, version, due, generation)
         return Result(item.message_id, "RETRY", due_at=due)
 
     def _mark_sent(self, item: Item, version: int, sent_at: datetime) -> None:
@@ -287,13 +287,18 @@ class _Applier:
             if item.action == "MARK_SENT"
             else "owner_checked_sent_folder",
             "provider_message_id": item.gmail_message_id,
+            # The provider's own time stays on the message (accepted_at); the
+            # attempt cannot complete before it started (CHECK), clock skew aside.
+            "provider_sent_at": sent_at.isoformat(),
+            "completed_at_rule": "greatest(provider_sent_at, started_at)",
         }
         self._as_sender(ws)
         self.session.execute(
             text(
                 """
                 UPDATE public.message_attempts
-                SET evidence_state = 'ACCEPTED', completed_at = :sent_at,
+                SET evidence_state = 'ACCEPTED',
+                    completed_at = GREATEST(CAST(:sent_at AS timestamptz), started_at),
                     provider_message_ref = :gid, provider_thread_ref = :tid,
                     provider_request_id = :rfc, reconciliation_metadata = CAST(:meta AS jsonb)
                 WHERE workspace_id = :ws AND id = :aid AND evidence_state = 'UNKNOWN'
@@ -346,7 +351,7 @@ class _Applier:
             reason=SOURCE,
         )
 
-    def _place(self, item: Item, msg: Any) -> datetime:
+    def _place(self, item: Item, msg: Any) -> tuple[datetime, int]:
         from app.db.context import set_transaction_context
         from app.modules.campaigns.pacing import SpreadPlanner, pacing_from_policies
         from app.modules.campaigns.scheduling import WindowCalendar
@@ -364,8 +369,10 @@ class _Applier:
         )
         if ctx is None:
             raise _Skip("campaign_not_running")
-        if int(msg["schedule_generation"]) != int(ctx["schedule_generation"]):
-            raise _Skip("schedule_generation_changed")
+        # A message that went UNKNOWN_OUTCOME before a pause/resume keeps the older
+        # generation (the post-resume reconcile never re-stamps UNKNOWN_OUTCOME). It
+        # is re-placed here under the current settings, so it takes the current
+        # generation, as the reconcile pass does for overdue work.
         # Serialise with progression/reconcile, which read the same free slots.
         self.campaigns.lock_campaign_for_planning(
             workspace_id=ws, campaign_id=campaign_id
@@ -402,13 +409,16 @@ class _Applier:
             )
             self.planners[campaign_id] = planner
         due: datetime = planner.place(UUID(str(msg["mailbox_id"])), item.message_id)
-        return max(due, self.now)
+        return max(due, self.now), int(ctx["schedule_generation"])
 
-    def _schedule(self, item: Item, version: int, due: datetime) -> None:
+    def _schedule(
+        self, item: Item, version: int, due: datetime, generation: int
+    ) -> None:
         ws = item.workspace_id
         meta = {
             "reconciled_at": self.now.isoformat(),
             "result": "not_sent",
+            "completed_at_rule": "greatest(reconciled_at, started_at)",
             "source": SOURCE,
             "evidence": "not_in_gmail_sent_folder"
             if item.provider == "GMAIL"
@@ -419,7 +429,8 @@ class _Applier:
             text(
                 """
                 UPDATE public.message_attempts
-                SET evidence_state = 'NOT_INVOKED', completed_at = :now,
+                SET evidence_state = 'NOT_INVOKED',
+                    completed_at = GREATEST(CAST(:now AS timestamptz), started_at),
                     reconciliation_metadata = CAST(:meta AS jsonb)
                 WHERE workspace_id = :ws AND id = :aid AND evidence_state = 'UNKNOWN'
                 """
@@ -449,6 +460,17 @@ class _Applier:
         ).rowcount
         if updated != 1:
             raise _Skip("changed_since_dry_run:version")
+        from app.modules.sending.repository import _safe_set_role
+
+        # schedule_generation belongs to app_worker_general (as in reconcile).
+        _safe_set_role(self.session, "app_worker_general")
+        self.session.execute(
+            text(
+                "UPDATE public.messages SET schedule_generation = :gen "
+                "WHERE workspace_id = :ws AND id = :mid AND status = 'SCHEDULED'"
+            ),
+            {"ws": str(ws), "mid": str(item.message_id), "gen": generation},
+        )
         self.sending.record_audit_event(
             workspace_id=ws,
             action="message.reconciled_not_sent",

@@ -47,9 +47,10 @@ NOW = today_at(10)  # inside the seed window (09:00-17:00 UTC, every day)
 PACING = MailboxPacing(daily_cap=50, min_spacing_seconds=60)
 
 
-def unknown(su, w, i: int) -> tuple[uuid.UUID, uuid.UUID]:
+def unknown(su, w, i: int, *, started_at: datetime | None = None) -> tuple[uuid.UUID, uuid.UUID]:
     """A message left UNKNOWN_OUTCOME by the recovery sweep (as in production)."""
     now = datetime.now(UTC)
+    started = started_at or now - timedelta(minutes=5)
     message = add_message(su, w, i, status="SENDING", due_at=now - timedelta(minutes=5))
     attempt = uuid.uuid4()
     replica(
@@ -58,7 +59,7 @@ def unknown(su, w, i: int) -> tuple[uuid.UUID, uuid.UUID]:
            (id, workspace_id, message_id, mailbox_id, ordinal, invocation_owner, credential_generation,
             authorization_deadline, dispatch_generation, evidence_state, started_at)
            VALUES (%s,%s,%s,%s,1,'worker-send:t',1,%s,1,'PREPARED',%s)""",
-        [attempt, w.ws, message, w.mailbox_id, now - timedelta(minutes=4), now - timedelta(minutes=5)],
+        [attempt, w.ws, message, w.mailbox_id, started + timedelta(seconds=25), started],
     )
     return message, attempt
 
@@ -260,3 +261,84 @@ def test_a_bad_decisions_file_is_refused_before_anything_runs(tmp_path) -> None:
     items, notes = apply_mod.read_items(csv_path, None)
     assert items == []
     assert len(notes) == 2  # MANUAL_REVIEW not actionable; the SMTP row stays UNKNOWN
+
+
+def attempt_times(su, attempt) -> tuple:
+    return su.execute(
+        "SELECT started_at, completed_at, reconciliation_metadata FROM public.message_attempts WHERE id=%s", [attempt]
+    ).fetchone()
+
+
+def test_a_sent_time_before_the_attempt_started_keeps_the_real_time_on_the_message(session_factory, su, tmp_path) -> None:
+    # Production: Gmail internalDate a little before the attempt's started_at (clock
+    # skew); completed_at >= started_at is a CHECK on terminal attempts.
+    w = world(su)
+    gmail(su, w)
+    m, a = unknown(su, w, 0)
+    recover_all(session_factory, w)
+    started = attempt_times(su, a)[0]
+    early = started - timedelta(seconds=2)
+    extra = sent_extra("skew") | {"sent_at": early.isoformat()}
+
+    summary, _ = run(session_factory, tmp_path, [csv_row(w, m, a, "MARK_SENT", **extra)], apply=False)
+    assert summary.counts == {"MARK_SENT": 1}, summary.results  # the dry run takes the same path
+    summary, _ = run(session_factory, tmp_path, [csv_row(w, m, a, "MARK_SENT", **extra)], apply=True)
+
+    _, completed, meta = attempt_times(su, a)
+    assert summary.counts == {"MARK_SENT": 1}
+    assert completed == started  # greatest(sent time, started_at)
+    assert abs((row_state(su, m)["accepted_at"] - early).total_seconds()) < 0.01  # the real Gmail time
+    assert meta["provider_sent_at"] == early.isoformat()
+
+
+def test_smtp_sent_and_retry_never_complete_before_the_attempt_started(session_factory, su, tmp_path) -> None:
+    # The authorization time (deadline - 30 s) is computed just before the attempt's
+    # transaction starts, so it can be a little earlier than started_at.
+    w = world(su)
+    started = datetime.now(UTC) - timedelta(minutes=5)
+    (m1, a1), (m2, a2) = unknown(su, w, 0, started_at=started), unknown(su, w, 1, started_at=started)
+    su.execute("UPDATE public.message_attempts SET authorization_deadline = started_at + interval '29 seconds' WHERE id IN (%s,%s)", [a1, a2])
+    rows = [csv_row(w, m, a, "LEAVE_UNKNOWN", provider="SMTP") for m, a in ((m1, a1), (m2, a2))]
+    # A run "now" earlier than started_at (worst case for RETRY's completed_at).
+    csv_path, smtp_path = write(tmp_path, rows, smtp=[(m1, "SENT"), (m2, "RETRY")])
+    items, _ = apply_mod.read_items(csv_path, smtp_path)
+    recover_all(session_factory, w)
+    summary = apply_mod.run(session_factory, items, apply=True, batch_size=10, default_pacing=PACING, now=NOW)
+
+    assert summary.counts == {"SMTP_SENT": 1, "RETRY": 1}, summary.results
+    for a in (a1, a2):
+        st, completed, _ = attempt_times(su, a)
+        assert completed >= st
+
+
+def test_several_retries_in_one_campaign_and_mailbox_in_one_batch(session_factory, su, tmp_path) -> None:
+    w = world(su)
+    gmail(su, w)
+    pairs = [unknown(su, w, i) for i in range(3)]
+    recover_all(session_factory, w)
+
+    summary, _ = run(session_factory, tmp_path, [csv_row(w, m, a, "RETRY") for m, a in pairs], apply=True, batch_size=10)
+
+    assert summary.counts == {"RETRY": 3}, summary.results
+    due = sorted(row_state(su, m)["due_at"] for m, _ in pairs)
+    assert all((b - a).total_seconds() >= 60 for a, b in zip(due, due[1:], strict=False))
+
+
+def test_retry_in_a_campaign_resumed_since_the_incident_takes_its_current_generation(session_factory, su, tmp_path) -> None:
+    # Production: the campaign was paused and resumed after the message went
+    # UNKNOWN_OUTCOME. The post-resume reconcile never re-stamps UNKNOWN_OUTCOME, so
+    # the message keeps the older generation: that is not a change since the dry run.
+    w = world(su)
+    gmail(su, w)
+    pairs = [unknown(su, w, i) for i in range(2)]
+    recover_all(session_factory, w)
+    replica(su, "UPDATE public.campaigns SET schedule_generation = schedule_generation + 1 WHERE id=%s", [w.campaign_id])
+    current = su.execute("SELECT schedule_generation FROM public.campaigns WHERE id=%s", [w.campaign_id]).fetchone()[0]
+
+    summary, _ = run(session_factory, tmp_path, [csv_row(w, m, a, "RETRY") for m, a in pairs], apply=True)
+
+    assert summary.counts == {"RETRY": 2}, summary.results
+    gens = [su.execute("SELECT schedule_generation FROM public.messages WHERE id=%s", [m]).fetchone()[0] for m, _ in pairs]
+    assert gens == [current, current]
+    last_due = max(row_state(su, m)["due_at"] for m, _ in pairs)
+    assert {m for m, _ in pairs} <= discoverable(session_factory, w, last_due + timedelta(seconds=1))
