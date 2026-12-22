@@ -16,6 +16,8 @@ from app.modules.suppression.checks import is_address_suppressed, is_platform_su
 # than importing a private module-level name across modules, per CLAUDE.md's
 # "keep changes focused" -- not a shared utility extraction in this phase).
 _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# Domain of the placeholder address erasure writes (migration 0033).
+ERASED_DOMAIN = "@erased.invalid"
 
 MESSAGE_RESOLVED_STATES = frozenset(
     {"SENT", "FAILED", "SKIPPED", "CANCELLED", "UNKNOWN_OUTCOME"}
@@ -104,6 +106,10 @@ class RecipientValidationRejected(SendGateRejected):
     pass
 
 
+class RecipientErasedRejected(SendGateRejected):
+    """The person was erased (ADR-0015, I-92). Permanent: never sent."""
+
+
 def check_dispatch_generation(ctx: LoadedSendContext, expected_generation: int) -> None:
     if ctx.dispatch_generation != expected_generation:
         raise StaleDispatchGeneration(
@@ -164,6 +170,17 @@ def check_enrollment_state(ctx: LoadedSendContext) -> None:
             f"enrollment state={ctx.enrollment_state} is not ACTIVE",
             terminal_reason="enrollment_not_active",
         )
+
+
+def check_not_erased(ctx: LoadedSendContext) -> None:
+    """I-92: an erased lead is never sent to, whatever planning left behind. The
+    placeholder check also covers test sends and a worker without migration 0057."""
+    placeholder = any(
+        value.lower().endswith(ERASED_DOMAIN)
+        for value in (ctx.frozen_destination or "", ctx.canonical_address or "")
+    )
+    if ctx.lead_erased or placeholder:
+        raise RecipientErasedRejected("recipient was erased", terminal_reason="erased")
 
 
 def check_reply_outcome(session: Session, ctx: LoadedSendContext) -> None:
@@ -343,6 +360,8 @@ def run_pre_authorization_gates(
     """
     check_dispatch_generation(ctx, expected_dispatch_generation)
     check_message_state(ctx)
+    # Before the temporary (deferring) gates, so an erased lead is skipped for good.
+    check_not_erased(ctx)
     check_campaign_state(ctx)
     check_schedule_generation(ctx)
     check_enrollment_state(ctx)

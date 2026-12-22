@@ -427,6 +427,14 @@ MIGRATIONS: tuple[Migration, ...] = (
         "WARN",
         "lead edits do not reach unsent emails (captured values are kept)",
     ),
+    Migration(
+        57,
+        "erased lead send gate",
+        (column_privilege("app_worker_send", "leads", "erased_at", "SELECT"),),
+        "WARN",
+        "the send gate cannot check whether a lead was erased (it still refuses "
+        "erasure placeholder addresses)",
+    ),
 )
 
 # Functions whose owner matters (SECURITY DEFINER bodies run with their owner's rights).

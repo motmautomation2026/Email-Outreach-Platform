@@ -73,3 +73,14 @@ The project owner asked to select several archived leads or lists and delete the
 - **"Delete" for a lead is erasure**, unchanged: personal data is redacted, list memberships are removed, an empty record stays, and an ACTIVE suppression is kept.
 - **An erased lead is read-only** (I-71, 2026-12-02): edit, archive and unarchive, single and bulk, answer `409 lead_erased` (`LeadService._assert_not_erased`). Unarchiving would otherwise make its placeholder address active and enrollable again.
 - **Transaction:** one transaction per request with a savepoint per item, like the bulk archive. One refused item is reported and does not undo or block the others. Each item still writes its own audit event.
+
+## Amendment: erased leads stay out of planning and sending (I-92, 2026-12-22)
+
+Production found a paused campaign whose captured audience was mostly erased (bulk delete) after ENROLL had failed. "Retry preparation" then enrolled and rendered the erased leads: ACTIVE enrollments and SCHEDULED messages carrying their placeholder (or, for a suppressed address, real) destination.
+
+- **What erasure already does, unchanged:** `app_erase_lead` cancels and redacts every copy that exists *when it runs*, in every campaign: unsent messages SKIPPED (`erased`), ACTIVE enrollments STOPPED (`ERASED`), destination and merge values replaced, rendered content and audience-member snapshots redacted. It refuses while a send is in flight.
+- **Where it fell short:** it keeps the captured audience member ACCEPTED (redacted, for history) and a COMPLETED enrollment COMPLETED, and planning trusted both. Nothing created later was ever checked against the lead, and the send gate could not read leads.
+- **Planning:** ENROLL skips a member whose lead is erased or archived (the capture rule, re-applied), locking the lead rows `FOR SHARE` so it cannot race a concurrent erasure. Reopening a COMPLETED enrollment skips an erased lead. The superseded-job check ignores these members. Add-leads captures already exclude archived (so erased) leads and enroll through the same ENROLL step.
+- **Send gate (defence in depth):** `check_not_erased` permanently skips (`erased`) a message whose enrollment's lead is erased, or whose destination is an erasure placeholder (`@erased.invalid`). It runs before the deferring gates. Migration `0057_erased_lead_send_gate.sql` lets `app_worker_send` read only `leads.id, workspace_id, erased_at`. Without it the worker logs `ERASED_LEAD_SEND_CHECK_SKIPPED` and still refuses placeholders.
+- **Repair:** `backend/scripts/i92_erased_lead_repair.py` re-runs `app_erase_lead` (idempotent) for each erased lead that still has a live or unredacted campaign copy, as a workspace OWNER. It runs as a dry run by default and needs `--apply` to commit.
+- **Not changed:** an archived (not erased) lead that is already enrolled keeps receiving its sequence, as before. Only erasure stops it.

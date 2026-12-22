@@ -500,6 +500,10 @@ def enroll_activation_chunk(
 
             enrollable_rows: list[dict[str, Any]] = []
             for member in members:
+                if member["lead_unavailable"]:
+                    # Erased or archived since capture (I-92): never enrolled. The
+                    # send gate refuses an erased lead too.
+                    continue
                 address_id = UUID(str(member["address_id"]))
                 if is_address_suppressed(session, ws_uuid, address_id):
                     # Re-checked here because suppression can change between

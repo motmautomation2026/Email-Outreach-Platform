@@ -595,6 +595,10 @@ class CampaignWorkerRepository:
         after_ordinal: int,
         limit: int,
     ) -> list[RowMapping]:
+        """lead_unavailable: the lead was erased or archived after capture (I-92), so
+        the member must not be enrolled. FOR SHARE OF l makes a concurrent erasure
+        (which locks the lead FOR UPDATE) either wait for this chunk to commit, so it
+        then stops what was enrolled, or finish first, so this read sees it erased."""
         _safe_set_role(self.session, "app_worker_general")
         rows = (
             self.session.execute(
@@ -602,16 +606,21 @@ class CampaignWorkerRepository:
                     """
                     SELECT m.id AS audience_member_id, m.lead_id, m.address_id,
                            m.capture_ordinal, m.frozen_variables,
-                           ra.canonical_address
+                           ra.canonical_address,
+                           (l.erased_at IS NOT NULL OR l.status = 'ARCHIVED')
+                               AS lead_unavailable
                     FROM campaign_audience_members m
                     JOIN recipient_addresses ra
                       ON ra.workspace_id = m.workspace_id AND ra.id = m.address_id
+                    JOIN leads l
+                      ON l.workspace_id = m.workspace_id AND l.id = m.lead_id
                     WHERE m.workspace_id = :workspace_id
                       AND m.audience_id = :audience_id
                       AND m.eligibility_status = 'ACCEPTED'
                       AND m.capture_ordinal > :after_ordinal
                     ORDER BY m.capture_ordinal ASC
                     LIMIT :limit
+                    FOR SHARE OF l
                     """
                 ),
                 {
@@ -1262,6 +1271,13 @@ class CampaignWorkerRepository:
                           SELECT 1 FROM recipient_outcomes r
                           WHERE r.workspace_id = e.workspace_id
                             AND r.enrollment_id = e.id
+                      )
+                      -- Erasure leaves a COMPLETED enrollment COMPLETED (I-92).
+                      AND NOT EXISTS (
+                          SELECT 1 FROM leads l
+                          WHERE l.workspace_id = e.workspace_id
+                            AND l.id = e.lead_id
+                            AND l.erased_at IS NOT NULL
                       )
                       AND (CAST(:after_id AS uuid) IS NULL
                            OR e.id > CAST(:after_id AS uuid))
@@ -1937,6 +1953,12 @@ class CampaignWorkerRepository:
                             WHERE s.workspace_id = am.workspace_id
                               AND s.address_id = am.address_id
                               AND s.status = 'ACTIVE'
+                        )
+                        AND NOT EXISTS (  -- ENROLL skips these (I-92)
+                            SELECT 1 FROM leads l
+                            WHERE l.workspace_id = am.workspace_id
+                              AND l.id = am.lead_id
+                              AND (l.erased_at IS NOT NULL OR l.status = 'ARCHIVED')
                         )
                         AND NOT EXISTS (
                             SELECT 1 FROM campaign_enrollments e

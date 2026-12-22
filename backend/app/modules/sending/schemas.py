@@ -69,6 +69,8 @@ class LoadedSendContext:
     thread_in_reply_to: str | None = None
     thread_references: tuple[str, ...] = ()
     thread_provider_id: str | None = None
+    # I-92: the campaign enrollment's lead was erased (needs migration 0057).
+    lead_erased: bool = False
 
 
 @dataclass(frozen=True)

@@ -293,6 +293,24 @@ def test_valid_recipient_passes() -> None:
     gates.check_recipient(ctx)  # must not raise
 
 
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"lead_erased": True},
+        {"frozen_destination": "erased-1@erased.invalid"},
+        {"canonical_address": "erased-1@ERASED.invalid"},
+    ],
+)
+def test_erased_recipient_is_skipped_before_any_deferring_gate(overrides) -> None:
+    # A PAUSED campaign would defer; an erased person must be skipped for good (I-92).
+    ctx = _ctx(campaign_status="PAUSED", **overrides)
+    with pytest.raises(gates.RecipientErasedRejected) as exc:
+        gates.run_pre_authorization_gates(
+            _fake_session_no_suppression(), ctx, expected_dispatch_generation=1
+        )
+    assert exc.value.terminal_reason == "erased"
+
+
 def test_run_pre_authorization_gates_happy_path_passes() -> None:
     ctx = _ctx()
     session = _fake_session_no_suppression()

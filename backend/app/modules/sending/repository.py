@@ -142,12 +142,13 @@ class SendingRepository:
                 campaign_schedule_generation = camp["schedule_generation"]
 
         enrollment_state = None
+        lead_erased = False
         if msg["purpose"] == "CAMPAIGN" and msg["enrollment_id"] is not None:
             enr = (
                 self.session.execute(
                     text(
                         f"""
-                    SELECT state FROM public.campaign_enrollments
+                    SELECT state, lead_id FROM public.campaign_enrollments
                     WHERE workspace_id = :ws AND id = :eid
                     {plain_lock_clause}
                     """
@@ -159,6 +160,8 @@ class SendingRepository:
             )
             if enr:
                 enrollment_state = enr["state"]
+                if not is_sqlite:
+                    lead_erased = self._lead_erased(workspace_id, enr["lead_id"])
 
         mailbox = (
             self.session.execute(
@@ -250,6 +253,32 @@ class SendingRepository:
             thread_in_reply_to=in_reply_to,
             thread_references=references,
             thread_provider_id=thread_id,
+            lead_erased=lead_erased,
+        )
+
+    def _lead_erased(self, workspace_id: UUID, lead_id: Any) -> bool:
+        """I-92 send gate input. The send role may read only id, workspace_id and
+        erased_at of leads (migration 0057). Without that grant the check is skipped
+        and logged; the gate still refuses an erasure placeholder destination."""
+        allowed = self.session.execute(
+            text(
+                "SELECT pg_catalog.has_column_privilege("
+                "'public.leads', 'erased_at', 'SELECT')"
+            )
+        ).scalar()
+        if not allowed:
+            logger.warning(
+                "ERASED_LEAD_SEND_CHECK_SKIPPED reason=migration_0057_missing"
+            )
+            return False
+        return bool(
+            self.session.execute(
+                text(
+                    "SELECT erased_at IS NOT NULL FROM public.leads "
+                    "WHERE workspace_id = :ws AND id = :lid"
+                ),
+                {"ws": str(workspace_id), "lid": str(lead_id)},
+            ).scalar()
         )
 
     def _load_thread(
