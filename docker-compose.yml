@@ -28,8 +28,8 @@ x-app-env: &app-env
 # Same as x-app-env plus a database connection policy. Every process keeps its own
 # pool, and all of them (plus the API and any local dev stack) share the Supabase
 # Session pooler's limited client slots (docs/operations/DEPLOYMENT.md, "Database
-# connection budget"). There are nine worker processes (Celery --concurrency counts
-# one each), so even one idle connection apiece used most of a 15-slot pooler and
+# connection budget"). There are ten worker processes (each Celery --concurrency
+# slot counts one, including worker-personalization's 2), so even one idle connection apiece used most of a 15-slot pooler and
 # left the API unable to open connections (EMAXCONNSESSION). Workers therefore keep
 # NO idle connection by default (pool size 0 = open on use, close on release).
 # Override with WORKER_DB_POOL_SIZE / WORKER_DB_MAX_OVERFLOW in .env. The API keeps
