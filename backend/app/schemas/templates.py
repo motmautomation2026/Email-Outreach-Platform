@@ -48,6 +48,11 @@ class TemplatePreviewOut(BaseModel):
     preheader: str = ""
     detected_variables: list[str]
     missing_variables: list[str]
+    # The plain-text part sent with the HTML (ADR-0025).
+    text_body: str = ""
+    # What the safety sanitizer removed from body_html, e.g. "1 script"; it is
+    # removed the same way when the body is saved.
+    removed_content: list[str] = Field(default_factory=list)
 
 
 class TemplateVersionOut(BaseModel):

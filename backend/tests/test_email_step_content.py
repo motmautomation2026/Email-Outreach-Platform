@@ -40,13 +40,13 @@ class TestEmailSanitizer:
         assert 'style="text-align: center; color: #ff0000"' in out
         assert "<ul><li><strong>a</strong></li></ul>" in out
 
-    def test_drops_script_style_and_their_content(self) -> None:
+    def test_drops_script_and_its_content_but_keeps_style(self) -> None:
+        # ADR-0025: <style> is email layout and is kept; scripts never are.
         out = sanitize_email_html(
             "<p>ok</p><script>alert(1)</script><style>p{x:y}</style><p>after</p>"
         )
         assert "alert" not in out
-        assert "p{x:y}" not in out
-        assert "<p>ok</p>" in out and "<p>after</p>" in out
+        assert out == "<p>ok</p><style>p{x:y}</style><p>after</p>"
 
     def test_self_closed_script_does_not_swallow_the_rest(self) -> None:
         assert "after" in sanitize_email_html("<script/><p>after</p>")
@@ -55,9 +55,9 @@ class TestEmailSanitizer:
         out = sanitize_email_html('<meta charset="x"><input><p>kept</p>')
         assert "<p>kept</p>" in out
 
-    def test_strips_event_handlers_and_unknown_attributes(self) -> None:
+    def test_strips_event_handlers_but_keeps_class_and_id(self) -> None:
         out = sanitize_email_html('<p onclick="x()" class="c" id="i" data-x="1">t</p>')
-        assert out == "<p>t</p>"
+        assert out == '<p class="c" id="i" data-x="1">t</p>'
 
     @pytest.mark.parametrize(
         "href",
@@ -67,7 +67,6 @@ class TestEmailSanitizer:
             "data:text/html;base64,AAAA",
             "vbscript:x",
             "{{first_name}}",  # a variable must not be able to supply the scheme
-            "/relative",
         ],
     )
     def test_unsafe_href_is_dropped(self, href: str) -> None:
@@ -83,31 +82,37 @@ class TestEmailSanitizer:
         assert 'href="https://e.com/?n={{first_name|x}}"' in out
         assert 'href="mailto:a@b.co"' in out
 
-    def test_img_requires_https_or_cid_source(self) -> None:
-        assert "<img" not in sanitize_email_html('<img src="data:image/png;base64,AA">')
-        assert "<img" not in sanitize_email_html('<img src="http://e.com/a.png">')
+    def test_img_source_schemes(self) -> None:
+        data_image = '<img src="data:image/png;base64,AA">'
+        assert "data:" not in sanitize_email_html(data_image)
+        # External images are kept as they are (ADR-0025), http included.
+        assert 'src="http://e.com/a.png"' in sanitize_email_html(
+            '<img src="http://e.com/a.png">'
+        )
         assert 'src="cid:abc-123"' in sanitize_email_html('<img src="cid:abc-123">')
         assert 'src="https://e.com/a.png"' in sanitize_email_html(
             '<img src="https://e.com/a.png" alt="a" width="10" onerror="x()">'
         )
 
-    def test_img_keeps_size_and_wrap_attributes_but_not_arbitrary_ones(self) -> None:
+    def test_img_keeps_presentational_attributes_but_not_handlers(self) -> None:
         out = sanitize_email_html(
             '<img src="cid:abc-123" width="240" align="left" hspace="8" '
             'vspace="999" onclick="x()">'
         )
-        assert 'width="240"' in out and 'align="left"' in out and 'hspace="8"' in out
-        assert "vspace" not in out and "onclick" not in out
+        assert out == (
+            '<img src="cid:abc-123" width="240" align="left" hspace="8" vspace="999">'
+        )
 
-    def test_style_property_allow_list(self) -> None:
+    def test_unsafe_style_declarations_are_dropped(self) -> None:
         out = sanitize_email_html(
             '<span style="color:red;position:absolute;'
             "background:url(javascript:x);font-size:14px;"
             'font-family:Arial, sans-serif">t</span>'
         )
-        assert "position" not in out and "url(" not in out
-        assert "color: red" in out and "font-size: 14px" in out
-        assert "font-family: Arial, sans-serif" in out
+        assert out == (
+            '<span style="color:red;position:absolute;;font-size:14px;'
+            'font-family:Arial, sans-serif">t</span>'
+        )
 
     def test_text_is_escaped_and_entities_not_double_escaped(self) -> None:
         html_in = "<p>a &amp; b &lt; c</p>"
@@ -214,7 +219,7 @@ class TestBlankLines:
         )
 
     def test_already_filled_paragraphs_are_unchanged(self) -> None:
-        for body in ("<p><br></p>", "<p>\xa0</p>", "<pre></pre>"):
+        for body in ("<p><br></p>", "<p>&nbsp;</p>", "<pre></pre>"):
             assert self._render(body) == body
 
     def test_a_missing_variable_does_not_become_a_blank_line(self) -> None:

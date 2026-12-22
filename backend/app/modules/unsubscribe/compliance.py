@@ -10,6 +10,7 @@ from uuid import UUID
 
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.modules.tracking.pixel import inject_open_pixel
 from app.modules.unsubscribe.tokens import make_unsubscribe_token
 
 UNSUBSCRIBE_PATH_PREFIX = "/api/v1/unsubscribe/"
@@ -144,11 +145,33 @@ def inject_footer(html: str, footer_html: str) -> str:
     return html + footer_html
 
 
+def compose_campaign_body(
+    body_html: str,
+    *,
+    unsubscribe_link: str,
+    info: ComplianceInfo,
+    pixel_url: str | None = None,
+) -> tuple[str, str]:
+    """The HTML and plain-text parts a campaign email goes out with: the rendered
+    body plus the footer and, when given, the open pixel (inside <body> for a
+    full document). The send path and the editor preview both use it, so the
+    preview shows what is sent (ADR-0025)."""
+    text = html_to_text(body_html) + "\n\n" + build_footer_text(unsubscribe_link, info)
+    html = inject_footer(body_html, build_footer_html(unsubscribe_link, info))
+    if pixel_url:
+        html = inject_open_pixel(html, pixel_url)
+    return html, text
+
+
 _BLOCK_TAGS = {
     "p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6",
     "blockquote", "table", "ul", "ol",
 }  # fmt: skip
 _SKIP_TAGS = {"script", "style", "head", "title"}
+_CELL_TAGS = {"td", "th"}
+_VOID_TAGS = {"br", "hr", "img", "meta", "link", "col", "wbr", "input"}
+# Hidden elements (the pre-header, preheader spans of templates) are not text.
+_HIDDEN_STYLE_RE = re.compile(r"display\s*:\s*none", re.IGNORECASE)
 # A paragraph holding only <br> or &nbsp; is a blank line the author typed.
 _BLANK_PARAGRAPH_RE = re.compile(
     r"<p(?:\s[^>]*)?>\s*(?:<br\s*/?>|&nbsp;|\xa0)\s*</p>", re.IGNORECASE
@@ -163,10 +186,25 @@ class _TextExtractor(HTMLParser):
         self._skip = 0
         self._href: str | None = None
         self._link_text: list[str] = []
+        self._hidden_tag: str | None = None
+        self._hidden_depth = 0
+        self._pre = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._hidden_tag is not None:
+            self._hidden_depth += tag == self._hidden_tag
+            return
+        style = dict(attrs).get("style") or ""
+        if tag not in _VOID_TAGS and _HIDDEN_STYLE_RE.search(style):
+            self._hidden_tag, self._hidden_depth = tag, 1
+            return
+        if tag == "pre":
+            self._pre += 1
         if tag in _SKIP_TAGS:
             self._skip += 1
+        elif tag in _CELL_TAGS:
+            # Cells of one row stay on one line, separated.
+            self.parts.append(" ")
         elif tag in _BLOCK_TAGS:
             self.parts.append("\n")
             if tag == "li":
@@ -176,6 +214,14 @@ class _TextExtractor(HTMLParser):
             self._link_text = []
 
     def handle_endtag(self, tag: str) -> None:
+        if self._hidden_tag is not None:
+            if tag == self._hidden_tag:
+                self._hidden_depth -= 1
+                if self._hidden_depth == 0:
+                    self._hidden_tag = None
+            return
+        if tag == "pre":
+            self._pre = max(0, self._pre - 1)
         if tag in _SKIP_TAGS:
             self._skip = max(0, self._skip - 1)
         elif tag in _BLOCK_TAGS:
@@ -187,8 +233,12 @@ class _TextExtractor(HTMLParser):
                 self.parts.append(f" ({href})")
 
     def handle_data(self, data: str) -> None:
-        if self._skip:
+        if self._skip or self._hidden_tag is not None:
             return
+        # Source line breaks are spaces in HTML (cells written one per line must
+        # not become separate lines); only <pre> keeps them.
+        if not self._pre:
+            data = re.sub(r"[ \t\r\n]+", " ", data)
         self.parts.append(data)
         if self._href is not None:
             self._link_text.append(data)

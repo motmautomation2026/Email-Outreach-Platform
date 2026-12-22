@@ -6,8 +6,16 @@ import { FileText, Loader2, Mail } from "lucide-react";
 import { ContentGuide } from "@/components/email-editor/content-guide";
 import { EmailPreviewPane } from "@/components/email-editor/email-preview-pane";
 import {
+  ADVANCED_LAYOUT_NOTE,
   cidToPreviewHtml,
+  describeVisualLoss,
+  findExpiringImages,
+  findTextVariables,
+  mapMergeTags,
+  normalizeThroughEditor,
   removeCidImages,
+  replaceImageSrc,
+  replaceTextVariables,
   roundTripsCleanly,
 } from "@/components/email-editor/email-html";
 import {
@@ -117,18 +125,30 @@ export function EmailStepDialog({
   const { toast } = useToast();
   const initial = React.useMemo(() => draftFromStep(step, day), [step, day]);
   const { draft, baseline, dirty, update, reset, markSaved } = useStepDraft(initial);
-  const [mode, setModeState] = React.useState<EditorMode>(() =>
-    !designedEmail && roundTripsCleanly(step.email_body_html ?? "") ? "visual" : "source",
-  );
+  const draftRef = React.useRef(draft);
+  draftRef.current = draft;
   // A designed email stays in source mode: switching to visual would silently
   // rewrite the layout (tables, colours, button) into plain paragraphs.
-  const setMode = React.useCallback(
-    (next: EditorMode) => {
-      if (designedEmail) return;
-      setModeState(next);
-    },
-    [designedEmail],
-  );
+  const mode: EditorMode = designedEmail || draft.editorMode === "HTML" ? "source" : "visual";
+  function setMode(next: EditorMode) {
+    if (designedEmail || next === mode) return;
+    // HTML -> visual only after the user has seen what the visual editor would
+    // remove (ADR-0025); it then rewrites the HTML.
+    if (next === "visual" && !roundTripsCleanly(draft.bodyHtml)) {
+      const lost = describeVisualLoss(draft.bodyHtml, normalizeThroughEditor(draft.bodyHtml) ?? "");
+      const list = (lost.length ? lost : ["some formatting (spacing, fonts or attributes)"])
+        .map((item) => `• ${item}`)
+        .join("\n");
+      if (
+        !window.confirm(
+          `The visual editor can’t keep everything in this HTML. Switching will remove:\n${list}\n\nSwitch to the visual editor anyway?`,
+        )
+      ) {
+        return;
+      }
+    }
+    update({ editorMode: next === "source" ? "HTML" : "VISUAL" });
+  }
   const [showPreheader, setShowPreheader] = React.useState(Boolean(step.email_preheader));
   const [rightTab, setRightTab] = React.useState("preview");
   const [saving, setSaving] = React.useState(false);
@@ -138,12 +158,9 @@ export function EmailStepDialog({
           kind: "info",
           text: "This is a designed email in your brand's style, so it opens as source. Edit the text inside the HTML, or regenerate it from the email list. The visual editor can't show this layout.",
         }
-      : roundTripsCleanly(step.email_body_html ?? "")
-        ? null
-        : {
-          kind: "info",
-          text: "This email uses HTML the visual editor can’t reproduce exactly, so it opened as source. Switching to the visual editor may simplify it.",
-        },
+      : step.email_editor_mode !== "HTML" && initial.editorMode === "HTML"
+        ? { kind: "info", text: ADVANCED_LAYOUT_NOTE }
+        : null,
   );
   const [conflict, setConflict] = React.useState(false);
   const [pickedTemplate, setPickedTemplate] = React.useState<PickedTemplate | null>(null);
@@ -248,16 +265,20 @@ export function EmailStepDialog({
     ) {
       return;
     }
+    const bodyHtml = mapMergeTags(template.bodyHtml);
+    // Imported HTML the visual editor would change is kept exactly, as HTML.
+    const keepAsHtml = !roundTripsCleanly(bodyHtml);
     update({
       subject: template.subject,
-      bodyHtml: template.bodyHtml,
+      bodyHtml,
       preheader: template.preheader,
+      ...(keepAsHtml ? { editorMode: "HTML" as const } : {}),
     });
     setShowPreheader(Boolean(template.preheader));
     setPickedTemplate(template);
     setBanner({
       kind: "info",
-      text: `Started from the "${template.name}" template. Your edits stay in this step and don’t change the template.`,
+      text: `Started from the "${template.name}" template. Your edits stay in this step and don’t change the template.${keepAsHtml ? ` ${ADVANCED_LAYOUT_NOTE}` : ""}`,
     });
   }
 
@@ -284,6 +305,7 @@ export function EmailStepDialog({
         draft.subject !== baseline.subject ||
         draft.preheader !== baseline.preheader ||
         draft.bodyHtml !== baseline.bodyHtml ||
+        draft.editorMode !== baseline.editorMode ||
         threadChanged ||
         pickedTemplate !== null;
       if (contentChanged) {
@@ -292,6 +314,7 @@ export function EmailStepDialog({
           // A threaded step may have no subject; omitted keeps the saved one.
           ...(subjectEmpty ? {} : { email_subject: draft.subject.trim() }),
           email_body_html: draft.bodyHtml,
+          email_editor_mode: draft.editorMode,
           // "" clears; omitted would leave it unchanged.
           email_preheader: draft.preheader.trim(),
           ...(pickedTemplate?.templateVersionId
@@ -304,6 +327,7 @@ export function EmailStepDialog({
           preheader: emailSaved.email_preheader ?? "",
           bodyHtml: emailSaved.email_body_html ?? "",
           sameThread: emailSaved.email_same_thread ?? false,
+          editorMode: emailSaved.email_editor_mode ?? draft.editorMode,
         });
         onSaved({ step: emailSaved });
       }
@@ -356,7 +380,13 @@ export function EmailStepDialog({
     }
   }
 
-  async function uploadFile(file: File, disposition: "ATTACHMENT" | "INLINE") {
+  // `replaceSrc`: an inline image that takes the place of that external image
+  // (one hot-linked from a host that expires or blocks it).
+  async function uploadFile(
+    file: File,
+    disposition: "ATTACHMENT" | "INLINE",
+    replaceSrc?: string,
+  ) {
     if (readOnly || uploading) return;
     const problem = validateFileForUpload(file, disposition, attachments);
     if (problem) {
@@ -376,7 +406,13 @@ export function EmailStepDialog({
         } catch {
           // Insert anyway; the picture shows once its URL can be fetched.
         }
-        editorRef.current?.insertImage(saved.content_id, file.name, displayUrl);
+        if (replaceSrc) {
+          update({
+            bodyHtml: replaceImageSrc(draftRef.current.bodyHtml, replaceSrc, `cid:${saved.content_id}`),
+          });
+        } else {
+          editorRef.current?.insertImage(saved.content_id, file.name, displayUrl);
+        }
       }
     } catch (error) {
       if (error instanceof ApiError && error.code === "state_conflict") {
@@ -639,12 +675,10 @@ export function EmailStepDialog({
             onModeChange={setMode}
             readOnly={readOnly}
             placeholder="Write your email…"
-            onLossy={() =>
-              setBanner({
-                kind: "warning",
-                text: "Some HTML isn’t supported by the visual editor and was simplified. Check the result before saving.",
-              })
-            }
+            onAdvancedPaste={(html) => {
+              update({ bodyHtml: html, editorMode: "HTML" });
+              setBanner({ kind: "info", text: ADVANCED_LAYOUT_NOTE });
+            }}
             toolbarExtras={
               readOnly ? null : (
                 <>
@@ -664,6 +698,14 @@ export function EmailStepDialog({
             readOnly={readOnly}
             removingId={removingId}
             onRemove={removeAttachment}
+          />
+          <ContentWarnings
+            bodyHtml={draft.bodyHtml}
+            removed={preview.data?.removed_content ?? []}
+            readOnly={readOnly}
+            canUpload={!referenceMode && !uploading && !saving}
+            onReplaceVariables={() => update({ bodyHtml: replaceTextVariables(draft.bodyHtml) })}
+            onUploadInstead={(file, src) => void uploadFile(file, "INLINE", src)}
           />
           {!subjectMissing && bodyEmpty ? (
             <p className="text-xs text-amber-700">
@@ -744,6 +786,91 @@ export function EmailStepDialog({
         </div>
       </div>
     </Dialog>
+  );
+}
+
+// Non-blocking checks shown under the body (ADR-0025): what saving will remove
+// for safety, variables typed as text, and images that may stop loading.
+function ContentWarnings({
+  bodyHtml,
+  removed,
+  readOnly,
+  canUpload,
+  onReplaceVariables,
+  onUploadInstead,
+}: {
+  bodyHtml: string;
+  removed: string[];
+  readOnly: boolean;
+  canUpload: boolean;
+  onReplaceVariables: () => void;
+  onUploadInstead: (file: File, src: string) => void;
+}) {
+  const textVariables = React.useMemo(() => findTextVariables(bodyHtml), [bodyHtml]);
+  const expiring = React.useMemo(() => findExpiringImages(bodyHtml), [bodyHtml]);
+  const fileRef = React.useRef<HTMLInputElement>(null);
+  const [replacing, setReplacing] = React.useState<string | null>(null);
+  if (removed.length === 0 && textVariables.length === 0 && expiring.length === 0) return null;
+  return (
+    <div className="space-y-2">
+      {removed.length > 0 ? (
+        <Alert variant="warning">
+          {`Removed for safety when you save: ${removed.join(", ")}. Mail clients block these anyway.`}
+        </Alert>
+      ) : null}
+      {textVariables.length > 0 ? (
+        <Alert variant="warning">
+          <span>
+            {`This looks like a variable typed as text: ${textVariables
+              .map((label) => `“${label}”`)
+              .join(", ")}. Each lead would see these words as written.`}
+          </span>
+          {!readOnly ? (
+            <Button size="sm" variant="outline" className="ml-2 mt-1" onClick={onReplaceVariables}>
+              Replace with variables
+            </Button>
+          ) : null}
+        </Alert>
+      ) : null}
+      {expiring.length > 0 ? (
+        <Alert variant="warning">
+          <span>
+            Some images are hot-linked from Google (Photos, Drive or googleusercontent.com). Those
+            links expire or are blocked, so the image may not show for your leads.
+          </span>
+          {!readOnly && canUpload ? (
+            <span className="mt-1 flex flex-wrap gap-2">
+              {expiring.map((src, index) => (
+                <Button
+                  key={src}
+                  size="sm"
+                  variant="outline"
+                  title={src}
+                  onClick={() => {
+                    setReplacing(src);
+                    fileRef.current?.click();
+                  }}
+                >
+                  {expiring.length === 1 ? "Upload to Outly instead" : `Upload image ${index + 1} to Outly instead`}
+                </Button>
+              ))}
+            </span>
+          ) : null}
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/png,image/jpeg,image/gif,image/webp"
+            className="hidden"
+            aria-label="Image to upload instead"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file && replacing) onUploadInstead(file, replacing);
+            }}
+          />
+        </Alert>
+      ) : null}
+    </div>
   );
 }
 

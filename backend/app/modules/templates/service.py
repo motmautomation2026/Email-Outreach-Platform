@@ -7,23 +7,27 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from app.api.deps import WorkspaceContext
+from app.core.config import get_settings
 from app.core.errors import AppError
+from app.modules.campaigns.repository import CampaignRepository
 from app.modules.leads.pagination import decode_cursor, encode_cursor, normalize_limit
 from app.modules.leads.repository import LeadRepository
 from app.modules.templates.rendering import (
     DEFAULT_SAMPLE_DATA,
     build_lead_render_context,
     render_preheader,
-    render_template_content,
     resolve_variable_value,
 )
 from app.modules.templates.repository import TemplateRepository
-from app.modules.templates.sanitizer import sanitize_html_preview
+from app.modules.templates.sanitizer import sanitize_email_html_report
 from app.modules.templates.variables import (
     _PLACEHOLDER_RE,
+    STYLE_BLOCK_RE,
     parse_and_validate_variables,
     validate_template_content,
 )
+from app.modules.tracking.pixel import OPEN_PATH_PREFIX, open_tracking_ready
+from app.modules.unsubscribe.compliance import compose_campaign_body, read_compliance
 from app.schemas.templates import (
     TemplateArchiveIn,
     TemplateCreateIn,
@@ -56,6 +60,7 @@ class TemplateService:
         self.session = session
         self.repo = TemplateRepository(session)
         self.leads_repo = LeadRepository(session)
+        self.campaigns_repo = CampaignRepository(session)
 
     def create_template(
         self, context: WorkspaceContext, payload: TemplateCreateIn
@@ -215,9 +220,11 @@ class TemplateService:
         if not clean_subject:
             raise AppError("validation_error", "Subject is required", status_code=422)
 
-        # Validate variables in subject and body
+        # The sanitizer every saved body goes through (ADR-0025), so the preview
+        # shows exactly what would be stored and sent, and what it removed.
+        body, removed = sanitize_email_html_report(payload.body_html)
         subj_vars, _ = parse_and_validate_variables(clean_subject, "subject")
-        body_vars, _ = parse_and_validate_variables(payload.body_html, "body")
+        body_vars, _ = parse_and_validate_variables(body, "body")
         clean_preheader = (payload.preheader or "").strip()
         preheader_vars, _ = parse_and_validate_variables(clean_preheader, "pre-header")
         detected_vars = sorted(subj_vars | body_vars | preheader_vars)
@@ -237,7 +244,8 @@ class TemplateService:
 
         # Check for missing variables (no value in context and no fallback)
         missing: set[str] = set()
-        for text_source in (clean_subject, payload.body_html, clean_preheader):
+        body_text = STYLE_BLOCK_RE.sub("", body)
+        for text_source in (clean_subject, body_text, clean_preheader):
             for m in _PLACEHOLDER_RE.finditer(text_source):
                 var_name = m.group(1).strip()
                 fallback = m.group(2)
@@ -248,20 +256,42 @@ class TemplateService:
                 ):
                     missing.add(var_name)
 
-        rendered_subject, rendered_body = render_template_content(
+        # The send path's renderer and footer/pixel step; only the per-message
+        # signed links are placeholders here. Imported here: campaigns imports
+        # this package, so a module-level import would be circular.
+        from app.modules.campaigns.message_rendering import render_step_content
+
+        rendered = render_step_content(
             subject=clean_subject,
-            body_html=payload.body_html,
-            context_data=render_context,
+            body_html=body,
+            frozen_variables=render_context,
+            renderer_version=1,
+            preheader=clean_preheader or None,
+        )
+        settings = get_settings()
+        html, text_body = compose_campaign_body(
+            rendered.body_html,
+            unsubscribe_link="#",
+            info=read_compliance(
+                self.campaigns_repo.get_workspace_defaults(
+                    workspace_id=context.workspace_id
+                )
+            ),
+            pixel_url=(
+                f"{settings.tracking_base_url.rstrip('/')}{OPEN_PATH_PREFIX}preview.gif"
+                if open_tracking_ready(settings)
+                else None
+            ),
         )
 
-        sanitized_body = sanitize_html_preview(rendered_body)
-
         return TemplatePreviewOut(
-            subject=rendered_subject,
-            body_html=sanitized_body,
+            subject=rendered.subject,
+            body_html=html,
             preheader=render_preheader(clean_preheader, render_context),
             detected_variables=detected_vars,
             missing_variables=sorted(missing),
+            text_body=text_body,
+            removed_content=removed,
         )
 
     def get_template_versions(

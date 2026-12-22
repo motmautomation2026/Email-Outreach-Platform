@@ -30,7 +30,9 @@ type Props = {
   mapBody?: (html: string) => string;
 };
 
-function buildSrcDoc(bodyHtml: string) {
+export function buildSrcDoc(bodyHtml: string) {
+  // A full email document is shown as it is sent, not inside our defaults.
+  if (/^\s*(?:<!doctype\b|<html\b)/i.test(bodyHtml)) return bodyHtml;
   return `<!doctype html><html><head><meta charset="utf-8"><style>
 body{margin:16px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#0f172a}
 img{max-width:100%;height:auto}p{margin:0 0 .75em}

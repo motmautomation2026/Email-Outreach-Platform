@@ -164,8 +164,13 @@ def _preview(subject: str, body: str, lead: dict[str, Any] | None = None) -> Any
         def get_lead(self, **_: Any) -> dict[str, Any] | None:
             return lead
 
+    class _Campaigns:
+        def get_workspace_defaults(self, **_: Any) -> dict[str, Any]:
+            return {}
+
     service = TemplateService.__new__(TemplateService)
     service.leads_repo = _Leads()  # type: ignore[assignment]
+    service.campaigns_repo = _Campaigns()  # type: ignore[assignment]
     context = WorkspaceContext(
         workspace_id=uuid.uuid4(), user_id=uuid.uuid4(), role_code="MEMBER"
     )

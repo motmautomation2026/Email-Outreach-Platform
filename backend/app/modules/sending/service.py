@@ -60,16 +60,12 @@ from app.modules.sending.repository import (
 from app.modules.sending.retry_policy import classify_and_decide
 from app.modules.sending.schemas import LoadedSendContext, SendOutcome
 from app.modules.tracking.pixel import (
-    inject_open_pixel,
     open_pixel_url,
     open_tracking_ready,
 )
 from app.modules.unsubscribe.compliance import (
     ComplianceInfo,
-    build_footer_html,
-    build_footer_text,
-    html_to_text,
-    inject_footer,
+    compose_campaign_body,
     read_compliance,
     unsubscribe_headers,
     unsubscribe_ready,
@@ -786,13 +782,16 @@ class SendingService:
 
         settings = self.settings
         link = unsubscribe_url(settings, ctx.workspace_id, ctx.message_id)
-        info = compliance or ComplianceInfo()
-        text = html_to_text(body) + "\n\n" + build_footer_text(link, info)
-        html = inject_footer(body, build_footer_html(link, info))
-        if open_tracking_ready(settings):
-            html = inject_open_pixel(
-                html, open_pixel_url(settings, ctx.workspace_id, ctx.message_id)
-            )
+        html, text = compose_campaign_body(
+            body,
+            unsubscribe_link=link,
+            info=compliance or ComplianceInfo(),
+            pixel_url=(
+                open_pixel_url(settings, ctx.workspace_id, ctx.message_id)
+                if open_tracking_ready(settings)
+                else None
+            ),
+        )
         return html, text, unsubscribe_headers(link)
 
     @staticmethod

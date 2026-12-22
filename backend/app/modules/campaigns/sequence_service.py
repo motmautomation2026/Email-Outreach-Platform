@@ -23,11 +23,7 @@ from app.modules.campaigns.schemas import (
     SequenceStepsReorderIn,
     SequenceStepUpdateIn,
 )
-from app.modules.templates.sanitizer import (
-    BRANDED_PROFILE,
-    DEFAULT_PROFILE,
-    sanitize_email_html,
-)
+from app.modules.templates.sanitizer import sanitize_email_html
 from app.modules.templates.variables import validate_template_content
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -204,21 +200,6 @@ class SequenceService:
             },
         )
 
-    @staticmethod
-    def _sanitizer_profile(
-        campaign: RowMapping, sequence: RowMapping | None
-    ) -> str:
-        """The branded sanitizer profile (ADR-0017) applies only to a
-        hyper-personalized campaign whose saved configuration chose HTML. It is
-        decided here, from stored state -- never from the request -- so a client
-        cannot opt in."""
-        if campaign.get("campaign_type") != "HYPER_PERSONALIZED" or sequence is None:
-            return DEFAULT_PROFILE
-        config = sequence.get("personalization_config")
-        if isinstance(config, dict) and config.get("email_format") == "HTML":
-            return BRANDED_PROFILE
-        return DEFAULT_PROFILE
-
     def _ensure_sequence(
         self, context: WorkspaceContext, campaign_id: UUID
     ) -> RowMapping:
@@ -261,7 +242,6 @@ class SequenceService:
         email_body_html: str | None,
         email_preheader: str | None = None,
         sanitize_body: bool = True,
-        profile: str = DEFAULT_PROFILE,
         same_thread: bool = False,
     ) -> tuple[str | None, str, str | None, dict[str, Any]]:
         """Return (subject, body, preheader, variable_schema) for an EMAIL step.
@@ -301,7 +281,7 @@ class SequenceService:
                 status_code=422,
             )
         clean_body = (
-            sanitize_email_html(body or "", profile=profile)
+            sanitize_email_html(body or "")
             if sanitize_body
             else (body or "")
         )
@@ -477,7 +457,6 @@ class SequenceService:
                 email_subject=payload.email_subject,
                 email_body_html=payload.email_body_html,
                 email_preheader=payload.email_preheader,
-                profile=self._sanitizer_profile(campaign, sequence),
                 same_thread=payload.email_same_thread,
             )
             # A brand-new step has no uploaded images yet.
@@ -512,6 +491,7 @@ class SequenceService:
                 wait_duration_minutes=None,
                 source_template_version_id=payload.source_template_version_id,
                 email_same_thread=payload.email_same_thread,
+                email_editor_mode=payload.email_editor_mode,
             )
         else:
             if payload.leading_wait_minutes is not None:
@@ -624,15 +604,6 @@ class SequenceService:
                         if payload.email_preheader is not None
                         else existing["email_preheader"]
                     )
-                profile = DEFAULT_PROFILE
-                if campaign.get("campaign_type") == "HYPER_PERSONALIZED":
-                    profile = self._sanitizer_profile(
-                        campaign,
-                        self.repo.get_sequence(
-                            workspace_id=context.workspace_id,
-                            campaign_id=campaign_id,
-                        ),
-                    )
                 subject, body, preheader, variable_schema = (
                     self._resolve_email_content(
                         context,
@@ -646,7 +617,6 @@ class SequenceService:
                             payload.email_body_html is not None
                             or payload.source_template_version_id is not None
                         ),
-                        profile=profile,
                         same_thread=same_thread,
                     )
                 )
@@ -669,6 +639,7 @@ class SequenceService:
                     payload.source_template_version_id is not None
                 ),
                 email_same_thread=payload.email_same_thread,
+                email_editor_mode=payload.email_editor_mode,
             )
         else:
             row = self.repo.update_step(
@@ -850,6 +821,7 @@ class SequenceService:
             wait_duration_minutes=None,
             source_template_version_id=source["source_template_version_id"],
             email_same_thread=bool(source.get("email_same_thread")),
+            email_editor_mode=source.get("email_editor_mode") or "VISUAL",
         )
         # Same storage objects and content ids: the copied body's image
         # references keep working without rewriting it.
@@ -1006,6 +978,7 @@ class SequenceService:
             email_body_html=row["email_body_html"],
             email_preheader=row.get("email_preheader"),
             email_same_thread=bool(row.get("email_same_thread")),
+            email_editor_mode=row.get("email_editor_mode") or "VISUAL",
             attachments=[to_attachment_out(a) for a in attachments],
             email_variable_schema=row["email_variable_schema"],
             wait_duration_minutes=row["wait_duration_minutes"],

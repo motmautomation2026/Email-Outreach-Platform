@@ -26,6 +26,10 @@ VARIABLE_ALIASES: dict[str, str] = {
 
 _IDENTIFIER_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_.]+)(?:\s*\|\s*([^}]*?))?\s*\}\}")
+# CSS braces (`@media{.a{}}`) are not placeholders, and a lead value must never
+# be written into CSS: <style> blocks are neither validated nor rendered
+# (ADR-0025). Also matches a <style> inside an MSO conditional comment.
+STYLE_BLOCK_RE = re.compile(r"<style\b[^>]*>.*?</style\s*>", re.IGNORECASE | re.DOTALL)
 
 
 def is_valid_variable_name(name: str) -> bool:
@@ -50,6 +54,7 @@ def parse_and_validate_variables(
     - Placeholders are malformed (unclosed '{{', rogue '}}', empty '{{}}')
     - Variables are unsupported or attempt arbitrary property traversal (e.g. __class__)
     """
+    text = STYLE_BLOCK_RE.sub("", text or "")
     if not text:
         return set(), {"standard": [], "custom": []}
 

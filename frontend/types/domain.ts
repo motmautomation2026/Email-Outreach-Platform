@@ -322,6 +322,8 @@ export type TemplateVersion = {
   created_at: string;
 };
 
+export type EmailEditorMode = "VISUAL" | "HTML";
+
 export type TemplatePreviewResult = {
   subject: string;
   body_html: string;
@@ -329,6 +331,10 @@ export type TemplatePreviewResult = {
   preheader?: string;
   detected_variables: string[];
   missing_variables: string[];
+  // The plain-text part sent with the HTML (ADR-0025).
+  text_body?: string;
+  // What the safety sanitizer removed (and saving will remove), e.g. "1 script".
+  removed_content?: string[];
 };
 
 export type MailboxConnectionState =
@@ -634,6 +640,8 @@ export type SequenceStep = {
   email_preheader?: string | null;
   // Follow-up sent as a reply to the previous email, with its subject (ADR-0021).
   email_same_thread?: boolean;
+  // How the step is edited (ADR-0025); absent from older servers = VISUAL.
+  email_editor_mode?: EmailEditorMode;
   attachments?: StepAttachment[];
   email_variable_schema: Record<string, unknown> | null;
   wait_duration_minutes: number | null;

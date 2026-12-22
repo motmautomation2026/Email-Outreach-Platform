@@ -8,9 +8,9 @@ markup; this module is the only place the layout is built.
 Two properties are load-bearing and tested:
 
 * every token is validated *again* here, so a hand-edited row cannot inject
-  markup into an email that skips the default sanitizer profile;
-* the output is a fixed point of ``sanitize_email_html(profile="branded")``, so
-  saving it into a step through SequenceService does not alter it.
+  markup into an email that is never sanitized after this point;
+* the output is a fixed point of ``sanitize_email_html`` (ADR-0025), so saving
+  it into a step through SequenceService does not alter it.
 """
 
 from __future__ import annotations

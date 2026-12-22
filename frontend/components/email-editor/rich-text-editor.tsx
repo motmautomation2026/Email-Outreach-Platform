@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { getHTMLFromFragment } from "@tiptap/core";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import {
   AlignCenter,
@@ -18,16 +19,18 @@ import {
 } from "lucide-react";
 
 import {
+  analyzePastedHtml,
   buildEmailExtensions,
-  canonicalizeHtml,
   cidToEditorHtml,
   editorHtmlToCid,
   EMAIL_FONT_SIZES,
   EMAIL_FONTS,
   insertAtCursor,
+  mapMergeTags,
   normalizeLinkUrl,
 } from "@/components/email-editor/email-html";
 import { EMAIL_IMAGE_DEFAULT_WIDTH } from "@/components/email-editor/email-image";
+import { HtmlCodeEditor } from "@/components/email-editor/html-code-editor";
 import { VariablePicker } from "@/components/email-editor/variable-picker";
 import { Popover } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
@@ -43,9 +46,11 @@ type Props = {
   placeholder?: string;
   // Extra toolbar controls (template picker, attachment/image buttons, ...).
   toolbarExtras?: React.ReactNode;
-  // Fired when switching source -> visual dropped markup the visual editor
-  // can't represent (e.g. a hand-written <table>).
-  onLossy?: () => void;
+  // A paste into the visual editor whose layout it can't keep (tables, styles,
+  // conditional comments...). Receives the whole body with the pasted HTML kept
+  // exactly; the caller switches the step to HTML mode (ADR-0025). Without it
+  // such a paste is simplified by the visual editor.
+  onAdvancedPaste?: (html: string) => void;
   // content id -> temporary display URL for uploaded inline images. The stored
   // HTML keeps cid: references; URLs are only used while editing.
   imageUrls?: Record<string, string>;
@@ -414,7 +419,7 @@ export const EmailBodyEditor = React.forwardRef<EmailBodyEditorHandle, Props>(
       readOnly = false,
       placeholder,
       toolbarExtras,
-      onLossy,
+      onAdvancedPaste,
       imageUrls,
       id,
     },
@@ -435,8 +440,8 @@ export const EmailBodyEditor = React.forwardRef<EmailBodyEditorHandle, Props>(
     const synced = React.useRef<string | null>(mode === "visual" ? value : null);
     const onChangeRef = React.useRef(onChange);
     onChangeRef.current = onChange;
-    const onLossyRef = React.useRef(onLossy);
-    onLossyRef.current = onLossy;
+    const onAdvancedPasteRef = React.useRef(onAdvancedPaste);
+    onAdvancedPasteRef.current = onAdvancedPaste;
     const sourceRef = React.useRef<HTMLTextAreaElement>(null);
 
     const editor = useEditor({
@@ -447,6 +452,35 @@ export const EmailBodyEditor = React.forwardRef<EmailBodyEditorHandle, Props>(
       shouldRerenderOnTransaction: true,
       editorProps: {
         attributes: { "aria-label": "Email body", ...(id ? { id } : {}) },
+        // Merge tags from other tools ({{firstName}}, [First Name], ...) -> ours.
+        transformPastedHTML: mapMergeTags,
+        transformPastedText: mapMergeTags,
+        handlePaste: (view, event) => {
+          const data = event.clipboardData;
+          const plain = data?.getData("text/plain") ?? "";
+          // HTML source pasted as text counts as HTML too.
+          const html =
+            data?.getData("text/html") ||
+            (/^\s*<[!a-z][\s\S]*>\s*$/i.test(plain) && /<\/?[a-z][^>]*>/i.test(plain) ? plain : "");
+          if (!html || !onAdvancedPasteRef.current || !view.editable) return false;
+          const pasted = analyzePastedHtml(html);
+          if (!pasted.advanced) return false;
+          // Keep the pasted HTML exactly, between the top-level blocks around
+          // the cursor, instead of letting the editor flatten it.
+          const { doc, selection, schema } = view.state;
+          let body = pasted.html;
+          const first = doc.firstChild;
+          const empty = doc.childCount === 1 && !!first?.isTextblock && first.content.size === 0;
+          if (!empty) {
+            const split = selection.$from.depth > 0 ? selection.$from.after(1) : doc.content.size;
+            body =
+              getHTMLFromFragment(doc.content.cut(0, split), schema) +
+              pasted.html +
+              getHTMLFromFragment(doc.content.cut(split), schema);
+          }
+          onAdvancedPasteRef.current(editorHtmlToCid(body));
+          return true;
+        },
       },
       onUpdate: ({ editor: e }) => {
         const html = editorHtmlToCid(e.getHTML());
@@ -468,10 +502,9 @@ export const EmailBodyEditor = React.forwardRef<EmailBodyEditorHandle, Props>(
       });
       const normalized = editorHtmlToCid(editor.getHTML());
       synced.current = normalized;
-      if (normalized !== value) {
-        if (canonicalizeHtml(normalized) !== canonicalizeHtml(value)) onLossyRef.current?.();
-        onChangeRef.current(normalized);
-      }
+      // Only content the visual editor can keep reaches here: the caller
+      // confirms a lossy HTML -> visual switch first (ADR-0025).
+      if (normalized !== value) onChangeRef.current(normalized);
     }, [editor, mode, value]);
 
     // Display URLs arrive after the first render (they are fetched); re-render
@@ -553,7 +586,7 @@ export const EmailBodyEditor = React.forwardRef<EmailBodyEditorHandle, Props>(
           {mode === "visual" && editor ? (
             <VisualToolbar editor={editor} disabled={readOnly} />
           ) : (
-            <span className="px-2 text-xs font-medium text-slate-500">HTML source</span>
+            <span className="px-2 text-xs font-medium text-slate-500">HTML mode</span>
           )}
           {toolbarExtras}
           <Divider />
@@ -574,18 +607,29 @@ export const EmailBodyEditor = React.forwardRef<EmailBodyEditorHandle, Props>(
         {mode === "visual" ? (
           <EditorContent editor={editor} className="email-editor" />
         ) : (
-          <textarea
+          <HtmlCodeEditor
             ref={sourceRef}
             id={id}
             aria-label="HTML source"
-            spellCheck={false}
             readOnly={readOnly}
             value={value}
-            onChange={(event) => {
+            onChange={(next) => {
               synced.current = null;
-              onChange(event.target.value);
+              onChange(next);
             }}
-            className="block min-h-[16rem] w-full resize-y rounded-b-md p-3 font-mono text-xs leading-5 text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-600"
+            onPaste={(event) => {
+              if (readOnly) return;
+              const text = event.clipboardData.getData("text/plain");
+              const mapped = mapMergeTags(text);
+              if (mapped === text) return;
+              event.preventDefault();
+              const el = event.currentTarget;
+              const result = insertAtCursor(value, el.selectionStart, el.selectionEnd, mapped);
+              synced.current = null;
+              onChange(result.value);
+              requestAnimationFrame(() => el.setSelectionRange(result.caret, result.caret));
+            }}
+            className="rounded-b-md"
           />
         )}
       </div>

@@ -2,7 +2,8 @@
 
 import * as React from "react";
 
-import type { SequenceStep } from "@/types/domain";
+import { roundTripsCleanly } from "@/components/email-editor/email-html";
+import type { EmailEditorMode, SequenceStep } from "@/types/domain";
 
 export type StepDraft = {
   subject: string;
@@ -13,6 +14,8 @@ export type StepDraft = {
   day: string;
   // Send as a reply to the previous email, with its subject (ADR-0021).
   sameThread: boolean;
+  // VISUAL editor or HTML kept exactly (ADR-0025).
+  editorMode: EmailEditorMode;
 };
 
 export function draftFromStep(step: SequenceStep, day: number): StepDraft {
@@ -22,6 +25,12 @@ export function draftFromStep(step: SequenceStep, day: number): StepDraft {
     bodyHtml: step.email_body_html ?? "",
     day: String(day),
     sameThread: step.email_same_thread ?? false,
+    // A step saved before modes existed opens as HTML when the visual editor
+    // would change it; it is stored as HTML on its next save.
+    editorMode:
+      step.email_editor_mode === "HTML" || !roundTripsCleanly(step.email_body_html ?? "")
+        ? "HTML"
+        : "VISUAL",
   };
 }
 
@@ -37,7 +46,8 @@ export function useStepDraft(initial: StepDraft) {
     draft.preheader !== baseline.preheader ||
     draft.bodyHtml !== baseline.bodyHtml ||
     draft.day !== baseline.day ||
-    draft.sameThread !== baseline.sameThread;
+    draft.sameThread !== baseline.sameThread ||
+    draft.editorMode !== baseline.editorMode;
 
   const update = React.useCallback(
     (patch: Partial<StepDraft>) => setDraft((prev) => ({ ...prev, ...patch })),

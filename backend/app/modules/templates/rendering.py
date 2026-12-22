@@ -8,6 +8,7 @@ from typing import Any
 from app.modules.leads.fields import PROFILE_FIELD_NAMES
 from app.modules.templates.variables import (
     _PLACEHOLDER_RE,
+    STYLE_BLOCK_RE,
     VARIABLE_ALIASES,
 )
 
@@ -95,6 +96,7 @@ _PREHEADER_STYLE = (
     "font-size:1px;line-height:1px;color:transparent"
 )
 _PREHEADER_TARGET_LENGTH = 110
+_BODY_OPEN_RE = re.compile(r"<body\b[^>]*>", re.IGNORECASE)
 
 
 def render_preheader(preheader: str | None, context_data: Mapping[str, Any]) -> str:
@@ -122,7 +124,12 @@ def inject_preheader(body_html: str, rendered_preheader: str) -> str:
     padding = "&zwnj;&nbsp;" * max(
         0, (_PREHEADER_TARGET_LENGTH - len(rendered_preheader)) // 2
     )
-    return f'<div style="{_PREHEADER_STYLE}">{text}{padding}</div>{body_html}'
+    element = f'<div style="{_PREHEADER_STYLE}">{text}{padding}</div>'
+    # A full document keeps it inside <body>, never before <html> (ADR-0025).
+    body_open = _BODY_OPEN_RE.search(body_html)
+    if body_open:
+        return body_html[: body_open.end()] + element + body_html[body_open.end() :]
+    return element + body_html
 
 
 def render_template_content(
@@ -151,6 +158,15 @@ def render_template_content(
     rendered_subject = _PLACEHOLDER_RE.sub(_replace_subject, subject)
     # Before substitution, so a paragraph emptied by a missing value stays hidden.
     body_html = _EMPTY_PARAGRAPH_RE.sub(r"\1<br>\2", body_html)
-    rendered_body = _PLACEHOLDER_RE.sub(_replace_body, body_html)
+    # <style> blocks are copied as they are; placeholders render elsewhere.
+    pieces: list[str] = []
+    last = 0
+    for block in STYLE_BLOCK_RE.finditer(body_html):
+        before = body_html[last : block.start()]
+        pieces.append(_PLACEHOLDER_RE.sub(_replace_body, before))
+        pieces.append(block.group(0))
+        last = block.end()
+    pieces.append(_PLACEHOLDER_RE.sub(_replace_body, body_html[last:]))
+    rendered_body = "".join(pieces)
 
     return rendered_subject, rendered_body

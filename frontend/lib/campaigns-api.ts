@@ -212,6 +212,7 @@ export async function updateSequenceStep(
     email_preheader?: string | null;
     // Omit to leave it unchanged.
     email_same_thread?: boolean;
+    email_editor_mode?: "VISUAL" | "HTML";
     source_template_version_id?: string | null;
     wait_duration_minutes?: number | null;
   },

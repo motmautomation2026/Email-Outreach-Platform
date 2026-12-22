@@ -174,7 +174,7 @@ describe("EmailStepDialog reference mode", () => {
     it("still tells a non-designed table email that it opened as source, without the designed copy", async () => {
       setup(true, false, designed);
       await screen.findByText("Reference email");
-      expect(screen.getByText(/uses HTML the visual editor can.t reproduce/i)).toBeInTheDocument();
+      expect(screen.getByText(/kept in HTML mode to preserve it exactly/i)).toBeInTheDocument();
       expect(screen.queryByText(/designed email in your brand/i)).not.toBeInTheDocument();
     });
   });

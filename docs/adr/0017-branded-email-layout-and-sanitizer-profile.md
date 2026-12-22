@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted — 2026-09-30 (owner approved the plan). Companion to [ADR-0016](0016-api-process-ai-drafting-and-company-analysis.md); builds on [ADR-0010](0010-step-attachments-and-inline-images.md) and [ADR-0012](0012-llm-port-data-handling-and-validation.md).
+Accepted — 2026-09-30 (owner approved the plan). **Decision 3 (the scoped `branded` sanitizer profile) is superseded by [ADR-0025](0025-lossless-email-html.md) (2026-12-22): one sanitizer now keeps email layout HTML for every campaign; the layout remains a fixed point of it.** Companion to [ADR-0016](0016-api-process-ai-drafting-and-company-analysis.md); builds on [ADR-0010](0010-step-attachments-and-inline-images.md) and [ADR-0012](0012-llm-port-data-handling-and-validation.md).
 
 ## Context
 

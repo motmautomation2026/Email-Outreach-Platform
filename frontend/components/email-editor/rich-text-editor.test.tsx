@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import * as React from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -9,12 +9,12 @@ function Harness({
   initial = "<p>Hello</p>",
   initialMode = "visual",
   onValue,
-  onLossy,
+  onAdvancedPaste,
 }: {
   initial?: string;
   initialMode?: EditorMode;
   onValue?: (html: string) => void;
-  onLossy?: () => void;
+  onAdvancedPaste?: (html: string) => void;
 }) {
   const [value, setValue] = React.useState(initial);
   const [mode, setMode] = React.useState<EditorMode>(initialMode);
@@ -28,7 +28,7 @@ function Harness({
         }}
         mode={mode}
         onModeChange={setMode}
-        onLossy={onLossy}
+        onAdvancedPaste={onAdvancedPaste}
       />
       <output data-testid="value">{value}</output>
     </>
@@ -116,18 +116,48 @@ describe("EmailBodyEditor", () => {
     expect(screen.getByTestId("value")).toHaveTextContent("{{first_name|there}}");
   });
 
-  it("warns when leaving source mode drops markup the visual editor can't keep", async () => {
-    const user = userEvent.setup();
-    const onLossy = vi.fn();
-    render(
-      <Harness
-        initial="<table><tr><td>cell</td></tr></table><p>after</p>"
-        initialMode="source"
-        onLossy={onLossy}
-      />,
+  it("keeps a pasted table exactly instead of flattening it", async () => {
+    const onAdvancedPaste = vi.fn();
+    render(<Harness initial="" onAdvancedPaste={onAdvancedPaste} />);
+    const body = await screen.findByLabelText("Email body");
+    const table =
+      '<table cellpadding="0"><tr><td style="width: 24px">▸</td><td>Laser cutting</td></tr></table>';
+    fireEvent.paste(body, {
+      clipboardData: {
+        getData: (type: string) =>
+          type === "text/html"
+            ? `<html><body><!--StartFragment-->Dear {{firstName}},${table}<!--EndFragment--></body></html>`
+            : "",
+      },
+    });
+    await waitFor(() => expect(onAdvancedPaste).toHaveBeenCalledTimes(1));
+    expect(onAdvancedPaste).toHaveBeenCalledWith(`Dear {{first_name}},${table}`);
+    // The visual editor did not take the paste.
+    expect(screen.getByTestId("value")).toHaveTextContent(/^$/);
+  });
+
+  it("puts a pasted layout between the blocks around the cursor", async () => {
+    const onAdvancedPaste = vi.fn();
+    render(<Harness initial="<p>Before</p>" onAdvancedPaste={onAdvancedPaste} />);
+    const body = await screen.findByLabelText("Email body");
+    fireEvent.paste(body, {
+      clipboardData: {
+        getData: (type: string) => (type === "text/html" ? '<div class="sig">Sig</div>' : ""),
+      },
+    });
+    await waitFor(() =>
+      expect(onAdvancedPaste).toHaveBeenCalledWith('<p>Before</p><div class="sig">Sig</div>'),
     );
-    await screen.findByLabelText("HTML source");
-    await user.click(screen.getByRole("button", { name: /switch to visual editor/i }));
-    await waitFor(() => expect(onLossy).toHaveBeenCalled());
+  });
+
+  it("maps merge tags pasted into the HTML source", async () => {
+    render(<Harness initial="" initialMode="source" />);
+    const textarea = await screen.findByLabelText("HTML source");
+    fireEvent.paste(textarea, {
+      clipboardData: { getData: () => "<p>Hi %FIRSTNAME% at [Company Name]</p>" },
+    });
+    expect(screen.getByTestId("value")).toHaveTextContent(
+      "<p>Hi {{first_name}} at {{company}}</p>",
+    );
   });
 });

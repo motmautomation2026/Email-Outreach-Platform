@@ -2,8 +2,8 @@
 
 Everything a user, a website or a model can influence about an email's look is
 reduced to these tokens, and every token is validated here *before* it can reach
-the layout renderer: the renderer is platform-authored HTML that bypasses the
-default sanitizer profile, so an unvalidated token would be an injection path.
+the layout renderer: the renderer is platform-authored HTML that per-lead output
+never sanitizes again, so an unvalidated token would be an injection path.
 """
 
 from __future__ import annotations

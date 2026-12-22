@@ -386,6 +386,13 @@ MIGRATIONS: tuple[Migration, ...] = (
         "FAIL",
         "the accept-invitation screen (GET /invitations/verify)",
     ),
+    Migration(
+        55,
+        "email step editing mode",
+        (column("sequence_steps", "email_editor_mode"),),
+        "FAIL",
+        "saving, adding and duplicating email steps write this column",
+    ),
 )
 
 # Functions whose owner matters (SECURITY DEFINER bodies run with their owner's rights).

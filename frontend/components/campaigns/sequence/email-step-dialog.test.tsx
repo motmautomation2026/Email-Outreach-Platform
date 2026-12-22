@@ -250,6 +250,7 @@ describe("EmailStepDialog", () => {
         expected_version: 4,
         email_subject: "Updated subject",
         email_body_html: "<p>Hi {{first_name|there}},</p>",
+        email_editor_mode: "VISUAL",
         email_preheader: "",
       }),
     );
@@ -648,7 +649,91 @@ describe("EmailStepDialog", () => {
     expect(await screen.findByLabelText("HTML source")).toHaveValue(
       "<table><tr><td>cell</td></tr></table>",
     );
-    expect(screen.getByText(/opened as source/i)).toBeInTheDocument();
+    expect(screen.getByText(/kept in HTML mode to preserve it exactly/i)).toBeInTheDocument();
+  });
+
+  it("keeps a step saved in HTML mode in HTML mode even when the visual editor could show it", async () => {
+    setup({ step: makeStep({ email_editor_mode: "HTML" }) });
+    expect(await screen.findByLabelText("HTML source")).toHaveValue("<p>Hi {{first_name|there}},</p>");
+    expect(screen.queryByText(/kept in HTML mode/i)).not.toBeInTheDocument();
+  });
+
+  it("switches HTML to visual only after confirming what would be lost", async () => {
+    const user = userEvent.setup();
+    const table = '<table width="600"><tr><td bgcolor="#eeeeee" class="x">cell</td></tr></table>';
+    setup({ step: makeStep({ email_body_html: table, email_editor_mode: "HTML" }) });
+    await screen.findByLabelText("HTML source");
+
+    vi.mocked(window.confirm).mockReturnValue(false);
+    await user.click(screen.getByRole("button", { name: /switch to visual editor/i }));
+    const message = vi.mocked(window.confirm).mock.calls.at(-1)?.[0] ?? "";
+    expect(message).toMatch(/1 table\b/);
+    expect(message).toMatch(/1 table cell/);
+    expect(message).toMatch(/1 class attribute/);
+    expect(message).toMatch(/background colour/);
+    // Cancelled: still HTML, untouched.
+    expect(screen.getByLabelText("HTML source")).toHaveValue(table);
+    expect(screen.getByRole("button", { name: /^save$/i })).toBeDisabled();
+
+    vi.mocked(window.confirm).mockReturnValue(true);
+    await user.click(screen.getByRole("button", { name: /switch to visual editor/i }));
+    await waitFor(() => expect(screen.queryByLabelText("HTML source")).not.toBeInTheDocument());
+  });
+
+  it("saves the HTML mode chosen by switching, with the body unchanged", async () => {
+    const user = userEvent.setup();
+    setup();
+    campaignsApi.updateSequenceStep.mockResolvedValue(makeStep({ version: 5, email_editor_mode: "HTML" }));
+    await user.click(await screen.findByRole("button", { name: /edit html source/i }));
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() =>
+      expect(campaignsApi.updateSequenceStep).toHaveBeenCalledWith(
+        "ws-1",
+        "camp-1",
+        "e2",
+        expect.objectContaining({
+          email_body_html: "<p>Hi {{first_name|there}},</p>",
+          email_editor_mode: "HTML",
+        }),
+      ),
+    );
+  });
+
+  it("shows what the safety sanitizer will remove", async () => {
+    templatesApi.previewTemplate.mockResolvedValue({
+      subject: "s",
+      body_html: "<p>x</p>",
+      preheader: "",
+      detected_variables: [],
+      missing_variables: [],
+      removed_content: ["1 script", "2 onclick attributes"],
+    });
+    setup();
+    expect(
+      await screen.findByText(/Removed for safety when you save: 1 script, 2 onclick attributes/),
+    ).toBeInTheDocument();
+  });
+
+  it("warns about a variable typed as text and replaces it in one click", async () => {
+    const user = userEvent.setup();
+    setup({
+      step: makeStep({ email_body_html: "<p>Dear First Name ,</p>", email_editor_mode: "HTML" }),
+    });
+    expect(await screen.findByText(/looks like a variable typed as text: “First Name”/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /replace with variables/i }));
+    expect(screen.getByLabelText("HTML source")).toHaveValue("<p>Dear {{first_name}} ,</p>");
+    expect(screen.queryByText(/looks like a variable typed as text/)).not.toBeInTheDocument();
+  });
+
+  it("warns about images hot-linked from Google and offers an upload", async () => {
+    setup({
+      step: makeStep({
+        email_body_html: '<p><img src="https://lh3.googleusercontent.com/abc=s96"></p>',
+        email_editor_mode: "HTML",
+      }),
+    });
+    expect(await screen.findByText(/hot-linked from Google/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /upload to outly instead/i })).toBeInTheDocument();
   });
 
   it("closes on Escape through the same unsaved-changes guard", async () => {
@@ -707,6 +792,7 @@ describe("EmailStepDialog: send in same thread", () => {
       expect(campaignsApi.updateSequenceStep).toHaveBeenCalledWith("ws-1", "camp-1", "e2", {
         expected_version: 4,
         email_body_html: "<p>Hi {{first_name|there}},</p>",
+        email_editor_mode: "VISUAL",
         email_preheader: "",
         email_same_thread: true,
       }),

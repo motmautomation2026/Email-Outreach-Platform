@@ -216,3 +216,207 @@ export function roundTripsCleanly(html: string): boolean {
   if (out === null) return false;
   return canonicalizeHtml(out) === canonicalizeHtml(html);
 }
+
+// --- lossless HTML (ADR-0025) ----------------------------------------------
+
+export const ADVANCED_LAYOUT_NOTE =
+  "This email uses advanced layout, so it’s kept in HTML mode to preserve it exactly.";
+
+const STYLE_BLOCK = /<style\b[^>]*>[\s\S]*?<\/style\s*>/gi;
+
+// Normalized tag name (case, spaces, underscores, dashes ignored) -> our variable.
+const MERGE_FIELDS: Record<string, string> = {
+  firstname: "first_name",
+  lastname: "last_name",
+  company: "company",
+  companyname: "company",
+  email: "email",
+  emailaddress: "email",
+  phone: "phone",
+  phonenumber: "phone",
+  website: "website",
+};
+
+function mergeField(name: string): string | undefined {
+  return MERGE_FIELDS[name.toLowerCase().replace(/[\s_-]/g, "")];
+}
+
+function mapTagsInText(text: string): string {
+  const simple = (match: string, name: string) => {
+    const field = mergeField(name);
+    return field ? `{{${field}}}` : match;
+  };
+  return (
+    text
+      // {{firstName}}, {{ First Name | there }}: the fallback is kept.
+      .replace(
+        /\{\{\s*([A-Za-z][A-Za-z _-]*?)\s*(?:\|([^{}]*))?\}\}/g,
+        (match: string, name: string, fallback?: string) => {
+          const field = mergeField(name);
+          if (!field) return match;
+          const clean = fallback?.trim();
+          return clean ? `{{${field}|${clean}}}` : `{{${field}}}`;
+        },
+      )
+      .replace(/(?<!\{)\{\s*([A-Za-z][A-Za-z _-]*?)\s*\}(?!\})/g, simple)
+      .replace(/\[\s*([A-Za-z][A-Za-z _-]*?)\s*\]/g, simple)
+      .replace(/%([A-Za-z][A-Za-z_]*)%/g, simple)
+  );
+}
+
+// Merge tags from other tools -> ours, case-insensitive, outside <style>
+// (CSS braces are not tags). Unknown tags are left for the server's
+// unknown-variable check.
+export function mapMergeTags(html: string): string {
+  let out = "";
+  let last = 0;
+  for (const block of html.matchAll(STYLE_BLOCK)) {
+    out += mapTagsInText(html.slice(last, block.index)) + block[0];
+    last = (block.index ?? 0) + block[0].length;
+  }
+  return out + mapTagsInText(html.slice(last));
+}
+
+const LOSS_LABELS: Record<string, [string, string]> = {
+  table: ["table", "tables"],
+  cell: ["table cell", "table cells"],
+  style: ["<style> block", "<style> blocks"],
+  block: ["styled block (div)", "styled blocks (div)"],
+  center: ["centered block", "centered blocks"],
+  font: ["<font> tag", "<font> tags"],
+  image: ["image", "images"],
+  class: ["class attribute", "class attributes"],
+  width: ["width", "widths"],
+  height: ["height", "heights"],
+  background: ["background colour", "background colours"],
+  conditional: ["Outlook conditional comment", "Outlook conditional comments"],
+};
+
+function layoutFeatures(html: string): Record<string, number> {
+  const counts: Record<string, number> = {};
+  const add = (key: string) => (counts[key] = (counts[key] ?? 0) + 1);
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  for (const el of Array.from(doc.querySelectorAll("*"))) {
+    const tag = el.tagName.toLowerCase();
+    if (tag === "table") add("table");
+    else if (tag === "td" || tag === "th") add("cell");
+    else if (tag === "style") add("style");
+    else if (tag === "center") add("center");
+    else if (tag === "font") add("font");
+    else if (tag === "img") add("image");
+    // A bare <div> (Gmail's dir="ltr" wrapper) reads the same as a paragraph.
+    else if (tag === "div" && Array.from(el.attributes).some((a) => a.name !== "dir")) {
+      add("block");
+    }
+    const style = (el.getAttribute("style") ?? "").toLowerCase();
+    if (el.hasAttribute("class")) add("class");
+    if (el.hasAttribute("width") || /(^|;)\s*(max-)?width\s*:/.test(style)) add("width");
+    if (el.hasAttribute("height") || /(^|;)\s*height\s*:/.test(style)) add("height");
+    if (el.hasAttribute("bgcolor") || el.hasAttribute("background") || /(^|;)\s*background/.test(style)) {
+      add("background");
+    }
+  }
+  const walker = doc.createTreeWalker(doc, NodeFilter.SHOW_COMMENT);
+  while (walker.nextNode()) {
+    if (/^\s*(\[if\b|<?!?\[endif\])/i.test(walker.currentNode.textContent ?? "")) add("conditional");
+  }
+  return counts;
+}
+
+// What `normalized` (the visual editor's version of `original`) no longer has,
+// e.g. ["3 tables", "12 table cells", "1 <style> block"]. Spacing, fonts and
+// other clipboard trivia are not listed.
+export function describeVisualLoss(original: string, normalized: string): string[] {
+  const before = layoutFeatures(original);
+  const after = layoutFeatures(normalized);
+  return Object.keys(LOSS_LABELS).flatMap((key) => {
+    const lost = (before[key] ?? 0) - (after[key] ?? 0);
+    if (lost <= 0) return [];
+    const [one, many] = LOSS_LABELS[key];
+    return [`${lost} ${lost === 1 ? one : many}`];
+  });
+}
+
+// Pasted clipboard HTML: merge tags mapped, and whether the visual editor would
+// lose its layout (then it is kept as HTML instead of being simplified).
+export function analyzePastedHtml(html: string): { html: string; advanced: boolean } {
+  // Browsers wrap copied HTML in <html><body><!--StartFragment-->…; only the
+  // fragment is the content.
+  const fragment =
+    /<!--StartFragment-->([\s\S]*?)<!--EndFragment-->/.exec(html)?.[1] ??
+    html.replace(/^\s*<meta charset=[^>]*>/i, "");
+  const mapped = mapMergeTags(fragment);
+  const normalized = normalizeThroughEditor(mapped);
+  return {
+    html: mapped,
+    advanced: normalized === null || describeVisualLoss(mapped, normalized).length > 0,
+  };
+}
+
+// --- variables typed as text -----------------------------------------------
+
+const TEXT_VARIABLES: Record<string, string> = {
+  "first name": "{{first_name}}",
+  "last name": "{{last_name}}",
+  "company name": "{{company}}",
+};
+const LABEL = "(First Name|Last Name|Company Name)";
+const GREETING_TEXT_VARIABLE = new RegExp(
+  `\\b(Hi|Hello|Hey|Dear|Good (?:morning|afternoon|evening))([ \\t]*,?[ \\t]+)${LABEL}\\b`,
+  "gi",
+);
+const BRACKETED_TEXT_VARIABLE = new RegExp(
+  `(?:\\[|\\(|\\{|&lt;)[ \\t]*${LABEL}[ \\t]*(?:\\]|\\)|\\}|&gt;)`,
+  "gi",
+);
+
+// Plain text such as "Dear First Name ," (an Instantly variable chip pasted as
+// its label) where a variable was meant. Returns the labels found.
+export function findTextVariables(html: string): string[] {
+  const found = new Set<string>();
+  for (const re of [GREETING_TEXT_VARIABLE, BRACKETED_TEXT_VARIABLE]) {
+    for (const match of html.matchAll(re)) found.add(match[match.length - 1].toLowerCase());
+  }
+  return Array.from(found).map((label) => label.replace(/\b\w/g, (c) => c.toUpperCase()));
+}
+
+export function replaceTextVariables(html: string): string {
+  return html
+    .replace(
+      GREETING_TEXT_VARIABLE,
+      (_m: string, greeting: string, gap: string, label: string) =>
+        `${greeting}${gap}${TEXT_VARIABLES[label.toLowerCase()]}`,
+    )
+    .replace(
+      BRACKETED_TEXT_VARIABLE,
+      (_m: string, label: string) => TEXT_VARIABLES[label.toLowerCase()],
+    );
+}
+
+// --- images that stop loading -----------------------------------------------
+
+const EXPIRING_IMAGE_HOST =
+  /^(?:lh\d*\.googleusercontent\.com|photos\.google\.com|photos\.app\.goo\.gl|drive\.google\.com|drive\.usercontent\.google\.com|docs\.google\.com)$/i;
+const IMG_SRC = /<img\b[^>]*?\bsrc=(["'])(.*?)\1/gi;
+
+// External image sources (as written in the HTML) on hosts that expire their
+// links or block hot-linking.
+export function findExpiringImages(html: string): string[] {
+  const found = new Set<string>();
+  for (const match of html.matchAll(IMG_SRC)) {
+    try {
+      if (EXPIRING_IMAGE_HOST.test(new URL(match[2].replace(/&amp;/g, "&")).hostname)) {
+        found.add(match[2]);
+      }
+    } catch {
+      // Not an absolute URL (cid:, relative): nothing to warn about.
+    }
+  }
+  return Array.from(found);
+}
+
+export function replaceImageSrc(html: string, oldSrc: string, newSrc: string): string {
+  return html.replace(IMG_SRC, (tag: string, quote: string, src: string) =>
+    src === oldSrc ? tag.replace(`${quote}${src}${quote}`, `${quote}${newSrc}${quote}`) : tag,
+  );
+}

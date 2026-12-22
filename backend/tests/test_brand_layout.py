@@ -1,5 +1,5 @@
-"""Brand tokens, the branded layout, the scoped sanitizer profile and the
-backward-compatible config schema (ADR-0016 / ADR-0017)."""
+"""Brand tokens, the branded layout, the email sanitizer it must pass unchanged
+and the backward-compatible config schema (ADR-0016 / ADR-0017 / ADR-0025)."""
 
 from __future__ import annotations
 
@@ -106,7 +106,7 @@ class TestBrandKit:
 
 
 class TestLayout:
-    def test_layout_is_a_fixed_point_of_the_branded_sanitizer(self) -> None:
+    def test_layout_is_a_fixed_point_of_the_sanitizer(self) -> None:
         brand = BrandKit.model_validate(FULL_BRAND)
         fragment = sanitize_email_html(
             '<p>Hi {{first_name|there}}, see <a href="https://acme.example/x?a=1&amp;b=2">this</a></p>'
@@ -118,7 +118,7 @@ class TestLayout:
             site_url="https://acme.example",
             cta_label="Book a demo",
         )
-        assert sanitize_email_html(rendered, profile="branded") == rendered
+        assert sanitize_email_html(rendered) == rendered
 
     @pytest.mark.parametrize(
         "brand",
@@ -135,15 +135,7 @@ class TestLayout:
             company_name="O'Brien <Co>",
             site_url="https://acme.example",
         )
-        assert sanitize_email_html(rendered, profile="branded") == rendered
-
-    def test_default_profile_would_strip_the_layout(self) -> None:
-        rendered = render_layout_preview(
-            BrandKit.model_validate(FULL_BRAND), company_name="Acme"
-        )
-        stripped = sanitize_email_html(rendered)
-        assert stripped != rendered
-        assert "padding" not in stripped and "border-radius" not in stripped
+        assert sanitize_email_html(rendered) == rendered
 
     def test_renders_expected_structure(self) -> None:
         brand = BrandKit.model_validate(FULL_BRAND)
@@ -221,82 +213,41 @@ class TestLayout:
         assert 0 < len(long) <= 40
 
 
-class TestBrandedSanitizerProfile:
-    def test_default_profile_output_is_unchanged(self) -> None:
-        source = (
-            '<table width="600" bgcolor="#fff" cellpadding="4"><tr><td '
-            'style="padding: 4px; color: red; border-radius: 3px">x</td></tr></table>'
-            '<p style="color: #123456; display: block">y</p>'
-        )
-        assert sanitize_email_html(source) == sanitize_email_html(
-            source, profile="default"
-        )
-        out = sanitize_email_html(source)
-        assert "padding" not in out and "bgcolor" not in out and "width" not in out
-        assert "color: red" in out and "color: #123456" in out
+class TestSanitizerOnLayoutMarkup:
+    """ADR-0025 replaced the scoped branded profile with one sanitizer for every
+    email; layout markup is kept and only active content is removed."""
 
-    def test_branded_profile_keeps_layout_properties(self) -> None:
+    def test_keeps_layout_properties(self) -> None:
         source = (
             '<table role="presentation" width="600" cellpadding="0" cellspacing="0" '
             'border="0" bgcolor="#ABCDEF" style="max-width: 600px; margin: 0 auto">'
             '<tr><td valign="top" style="padding: 12px 24px; border-radius: 6px; '
             'border: 1px solid #cccccc">x</td></tr></table>'
         )
-        out = sanitize_email_html(source, profile="branded")
-        for fragment in (
-            'role="presentation"',
-            'width="600"',
-            'cellpadding="0"',
-            'bgcolor="#abcdef"',
-            'valign="top"',
-            "padding: 12px 24px",
-            "border-radius: 6px",
-            "border: 1px solid #cccccc",
-            "max-width: 600px",
-            "margin: 0 auto",
-        ):
-            assert fragment in out
+        assert sanitize_email_html(source) == source
 
     @pytest.mark.parametrize(
         "source,forbidden",
         [
-            ('<td style="background: url(https://evil.example/x)">a</td>', "url("),
             ('<td style="padding: 1px; behavior: url(x)">a</td>', "behavior"),
             ('<td style="width: expression(alert(1))">a</td>', "expression"),
-            ('<td style="width: 10px !important">a</td>', "important"),
-            ('<td style="display: none">a</td>', "display"),
-            ('<td style="display: flex">a</td>', "flex"),
-            ('<td style="padding: 1px; margin: 5px\\41">a</td>', "\\"),
-            ('<td style="border: 1px solid url(x)">a</td>', "url"),
-            ('<td style="border-radius: 6px}body{color:red">a</td>', "body"),
-            ('<table bgcolor="red">a</table>', "bgcolor"),
-            ('<table bgcolor="#12345">a</table>', "bgcolor"),
-            ('<table cellpadding="100">a</table>', "cellpadding"),
-            ('<table role="button">a</table>', "role"),
-            ('<td width="9999999">a</td>', "width"),
+            ('<td style="width: e\\78 pression(alert(1))">a</td>', "pression"),
+            ('<td style="background: url(javascript:alert(1))">a</td>', "javascript"),
             ('<td onclick="alert(1)" style="padding: 1px">a</td>', "onclick"),
-            ("<style>td{padding:1px}</style><td>a</td>", "<style"),
+            ("<style>td{background:url(javascript:x)}</style><td>a</td>", "javascript"),
             ("<script>alert(1)</script><td>a</td>", "script"),
             ('<a href="javascript:alert(1)" style="padding: 1px">a</a>', "javascript"),
-            ('<img src="http://evil.example/x.png" width="10">', "<img"),
-            ('<img src="data:image/png;base64,AAAA" width="10">', "<img"),
+            ('<img src="data:image/png;base64,AAAA" width="10">', "data:"),
             ("<button>x</button>", "button"),
             ("<svg><circle/></svg>", "svg"),
-            ('<div class="x" id="y" data-a="b">a</div>', "class"),
-            ('<link rel="stylesheet" href="https://evil.example/a.css">', "<link"),
         ],
     )
-    def test_branded_profile_still_blocks_unsafe_input(
-        self, source: str, forbidden: str
-    ) -> None:
-        assert forbidden not in sanitize_email_html(source, profile="branded")
-
-    def test_unknown_profile_is_rejected(self) -> None:
-        with pytest.raises(ValueError):
-            sanitize_email_html("<p>x</p>", profile="everything")
+    def test_still_blocks_unsafe_input(self, source: str, forbidden: str) -> None:
+        assert forbidden not in sanitize_email_html(source)
 
     def test_empty_input(self) -> None:
-        assert sanitize_email_html("", profile="branded") == ""
+        assert sanitize_email_html("") == ""
+
 
 
 class TestConfigSchemaCompatibility:
@@ -433,66 +384,27 @@ class TestConfigSchemaCompatibility:
         assert profile.company_name == "Acme" and profile.services == ["A"]
 
 
-class TestSequenceServiceProfileSelection:
-    """The branded profile is chosen from stored state, never from the request."""
-
-    HTML_CONFIG = {**CONFIG, "email_format": "HTML"}
-
-    def _service(self):
+class TestSequenceServiceKeepsLayout:
+    def test_resolve_email_content_keeps_the_layout(self) -> None:
         from unittest.mock import MagicMock
-
-        from app.modules.campaigns.sequence_service import SequenceService
-
-        return SequenceService(MagicMock())
-
-    @pytest.mark.parametrize(
-        "campaign_type,config,expected",
-        [
-            ("HYPER_PERSONALIZED", {**CONFIG, "email_format": "HTML"}, "branded"),
-            ("HYPER_PERSONALIZED", {**CONFIG, "email_format": "TEXT"}, "default"),
-            ("HYPER_PERSONALIZED", CONFIG, "default"),
-            ("HYPER_PERSONALIZED", None, "default"),
-            ("STANDARD", {**CONFIG, "email_format": "HTML"}, "default"),
-            (None, {**CONFIG, "email_format": "HTML"}, "default"),
-        ],
-    )
-    def test_profile(self, campaign_type, config, expected) -> None:
-        service = self._service()
-        campaign = {"campaign_type": campaign_type}
-        sequence = None if config is None else {"personalization_config": config}
-        assert service._sanitizer_profile(campaign, sequence) == expected
-
-    def test_no_sequence_means_default(self) -> None:
-        assert (
-            self._service()._sanitizer_profile(
-                {"campaign_type": "HYPER_PERSONALIZED"}, None
-            )
-            == "default"
-        )
-
-    def test_resolve_email_content_applies_the_profile(self) -> None:
         from uuid import uuid4
 
         from app.api.deps import WorkspaceContext
+        from app.modules.campaigns.sequence_service import SequenceService
 
-        service = self._service()
         context = WorkspaceContext(
             workspace_id=uuid4(), user_id=uuid4(), role_code="MEMBER"
         )
         layout = render_layout_preview(
             BrandKit.model_validate(FULL_BRAND), company_name="Acme"
         )
-        kwargs = dict(
+        _, body, _, _ = SequenceService(MagicMock())._resolve_email_content(
+            context,
             source_template_version_id=None,
             email_subject="Hello {{first_name|there}}",
             email_body_html=layout,
         )
-        _, branded, _, _ = service._resolve_email_content(
-            context, profile="branded", **kwargs
-        )
-        _, default, _, _ = service._resolve_email_content(context, **kwargs)
-        assert branded == layout
-        assert default != layout and "padding" not in default
+        assert body == layout
 
 
 class TestAttemptBranding:
