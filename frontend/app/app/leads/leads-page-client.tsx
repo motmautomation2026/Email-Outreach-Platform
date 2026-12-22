@@ -34,7 +34,7 @@ import { CreateListDialog } from "@/components/leads/create-list-dialog";
 import { CreateListFromFilterDialog } from "@/components/leads/create-list-from-filter-dialog";
 import { ImportLeadsDialog } from "@/components/leads/import-leads-dialog";
 import { formatLocation } from "@/lib/lead-fields";
-import { summarizeBulk, summarizeLeadDelete } from "@/lib/bulk-summary";
+import { leadDeletePhrase, summarizeBulk, summarizeLeadDelete } from "@/lib/bulk-summary";
 import { BULK_DELETE_PHRASE, bulkDeleteLeads } from "@/lib/erasure-api";
 import { errorMessage } from "@/lib/errors";
 import {
@@ -619,7 +619,7 @@ export function LeadsPageClient() {
             future emails. This can&apos;t be undone.
           </>
         }
-        phrase={BULK_DELETE_PHRASE}
+        phrase={leadDeletePhrase(deletePreview?.matched ?? 0)}
         confirmLabel="Delete permanently"
         loading={bulkDeleteMutation.isPending}
         error={bulkDeleteError}

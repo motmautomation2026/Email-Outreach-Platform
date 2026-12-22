@@ -19,7 +19,7 @@ import { StatusBadge, type Tone } from "@/components/ui/status-badge";
 import { useToast } from "@/components/ui/toast";
 import { TypeToConfirmDialog } from "@/components/ui/type-to-confirm-dialog";
 import { ApiError } from "@/lib/api-client";
-import { summarizeLeadDelete } from "@/lib/bulk-summary";
+import { leadDeletePhrase, summarizeLeadDelete } from "@/lib/bulk-summary";
 import {
   getCampaignLeadsSheet,
   removeCampaignLeads,
@@ -747,7 +747,7 @@ export function CampaignLeadsSheet({
             list and conversation. This can&apos;t be undone.
           </>
         }
-        phrase={BULK_DELETE_PHRASE}
+        phrase={leadDeletePhrase(deletePreview?.matched ?? 0)}
         confirmLabel="Delete permanently"
         loading={deleteMutation.isPending}
         onCancel={() => setDeletePreview(null)}

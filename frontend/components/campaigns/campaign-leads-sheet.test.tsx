@@ -155,6 +155,25 @@ describe("CampaignLeadsSheet", () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Removing 1 lead from the campaign."));
   });
 
+  it("asks for the typed count before deleting more than 50 leads", async () => {
+    const user = userEvent.setup();
+    api.getCampaignLeadsSheet.mockResolvedValue(sheet());
+    erasure.bulkDeleteLeads.mockResolvedValue({
+      dry_run: true, matched: 51, in_active_campaigns: 0, deleted: 0, skipped: 0, skipped_reasons: {},
+    });
+    renderSheet();
+
+    await user.click(await screen.findByRole("checkbox", { name: "Select sarah@acme.test" }));
+    await user.click(screen.getByRole("button", { name: "Delete lead" }));
+    const dialog = await screen.findByRole("dialog");
+    const confirm = within(dialog).getByRole("button", { name: "Delete permanently" });
+    await user.type(within(dialog).getByRole("textbox"), "DELETE");
+    expect(confirm).toBeDisabled();
+    await user.clear(within(dialog).getByRole("textbox"));
+    await user.type(within(dialog).getByRole("textbox"), "51");
+    expect(confirm).toBeEnabled();
+  });
+
   it("asks the server for the filtered page when a status tile is clicked", async () => {
     const user = userEvent.setup();
     api.getCampaignLeadsSheet.mockResolvedValue(sheet());

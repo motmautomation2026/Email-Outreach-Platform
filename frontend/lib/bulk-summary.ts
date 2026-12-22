@@ -1,3 +1,4 @@
+import { BULK_DELETE_PHRASE } from "@/lib/erasure-api";
 import type { BulkActionResult, LeadBulkDeleteResult } from "@/types/domain";
 
 // One sentence for a toast. A partial result names the first reason so the user
@@ -20,6 +21,13 @@ const SKIP_LABELS: Record<string, string> = {
   in_use: "in use by a list being captured; try again shortly",
   busy: "the database was busy; try again",
 };
+
+/** What the user types to confirm deleting `count` leads: above 50 the count itself,
+ * so a large delete is never one reflexive word (owner decision, I-86). The server
+ * still checks only the fixed word, which the caller sends. */
+export function leadDeletePhrase(count: number): string {
+  return count > 50 ? String(count) : BULK_DELETE_PHRASE;
+}
 
 /** One sentence for a bulk lead delete (I-86), with why any were skipped. */
 export function summarizeLeadDelete(result: LeadBulkDeleteResult): string {

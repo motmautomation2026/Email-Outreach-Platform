@@ -457,8 +457,20 @@ describe("LeadsPageClient", () => {
       expect(screen.queryByRole("button", { name: "Archive selected" })).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "Delete selected" }));
       expect(await screen.findByText("Delete 120 leads permanently?")).toBeInTheDocument();
-      await user.click(screen.getByRole("button", { name: "Clear selection" }));
-      expect(screen.queryByText("120 selected")).not.toBeInTheDocument();
+      // Above 50 leads the word is not enough: the count must be typed.
+      const dialog = screen.getByRole("dialog");
+      const confirm = within(dialog).getByRole("button", { name: "Delete permanently" });
+      const input = within(dialog).getByRole("textbox");
+      await user.type(input, "DELETE");
+      expect(confirm).toBeDisabled();
+      await user.clear(input);
+      await user.type(input, "120");
+      expect(confirm).toBeEnabled();
+      await user.click(confirm);
+      await waitFor(() =>
+        expect(bulkDeleteLeads).toHaveBeenCalledWith("ws-1", filter, { confirm: "DELETE" }),
+      );
+      await waitFor(() => expect(screen.queryByText("120 selected")).not.toBeInTheDocument());
     });
 
     it("offers no permanent delete to a manager", async () => {
