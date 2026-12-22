@@ -7,7 +7,7 @@ import redis
 from redis.exceptions import RedisError
 from sqlalchemy.orm import Session
 
-from app.core.config import Settings
+from app.core.config import REDIS_SOCKET_TIMEOUT_SECONDS, Settings
 from app.modules.rate_limit import key_builder
 from app.modules.rate_limit.limiter import SHORT_WINDOW_THRESHOLD_SECONDS
 from app.modules.rate_limit.repository import RateControlRepository
@@ -50,7 +50,10 @@ class RateController:
         self.session = session
         settings = settings or Settings.current()
         self._redis = redis_client or redis.Redis.from_url(
-            settings.redis_url, decode_responses=True
+            settings.redis_url,
+            decode_responses=True,
+            socket_timeout=REDIS_SOCKET_TIMEOUT_SECONDS,
+            socket_connect_timeout=REDIS_SOCKET_TIMEOUT_SECONDS,
         )
         self.repository = RateControlRepository(session)
 

@@ -10,7 +10,7 @@ from pathlib import Path
 import redis
 from redis.exceptions import RedisError
 
-from app.core.config import Settings
+from app.core.config import REDIS_SOCKET_TIMEOUT_SECONDS, Settings
 from app.modules.rate_limit import key_builder
 from app.modules.rate_limit.schemas import (
     RateDenial,
@@ -75,7 +75,10 @@ class RedisRateLimiter:
     ) -> None:
         settings = settings or Settings.current()
         self._client = client or redis.Redis.from_url(
-            settings.redis_url, decode_responses=True
+            settings.redis_url,
+            decode_responses=True,
+            socket_timeout=REDIS_SOCKET_TIMEOUT_SECONDS,
+            socket_connect_timeout=REDIS_SOCKET_TIMEOUT_SECONDS,
         )
         self._reserve_script = self._client.register_script(
             (_LUA_DIR / "reserve.lua").read_text(encoding="utf-8")

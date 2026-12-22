@@ -14,6 +14,8 @@ from typing import Protocol, cast
 import redis
 from redis.exceptions import RedisError
 
+from app.core.config import REDIS_SOCKET_TIMEOUT_SECONDS
+
 
 class RpmLimiter(Protocol):
     def allow(self) -> bool: ...
@@ -38,7 +40,12 @@ class RedisRpmLimiter:
         client: redis.Redis | None = None,
     ) -> None:
         self._limit = limit_per_minute
-        self._client = client or redis.Redis.from_url(redis_url, decode_responses=True)
+        self._client = client or redis.Redis.from_url(
+            redis_url,
+            decode_responses=True,
+            socket_timeout=REDIS_SOCKET_TIMEOUT_SECONDS,
+            socket_connect_timeout=REDIS_SOCKET_TIMEOUT_SECONDS,
+        )
 
     def allow(self) -> bool:
         key = f"personalization:rpm:{int(time.time() // 60)}"

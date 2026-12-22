@@ -24,6 +24,11 @@ def _split_origins(value: str | list[str]) -> list[str]:
     return [origin.strip() for origin in value.split(",") if origin.strip()]
 
 
+# Every long-lived Redis client: a stalled Redis must fail fast (each caller treats
+# a RedisError as unavailable) instead of hanging a worker (I-90).
+REDIS_SOCKET_TIMEOUT_SECONDS = 5.0
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=(_REPO_ROOT_ENV, ".env"),
