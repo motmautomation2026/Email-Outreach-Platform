@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from html.parser import HTMLParser
 
 _DISALLOWED_TAGS = frozenset({
@@ -169,7 +170,9 @@ _CSS_CHUNK_RE = re.compile(r"@import[^;]*;?|[^;{}]+", re.IGNORECASE)
 _COMMENT_DANGER_RE = re.compile(
     r"<\s*/?\s*(?:script|iframe|object|embed|applet|form|input|button|select|"
     r"textarea|svg|math|meta|base|frame|frameset)\b"
-    r"|\bon[a-z]+\s*=|javascript:|vbscript:|data:|expression\s*\(|@import|--!>",
+    r"|\bon[a-z]+\s*=|javascript:|vbscript:|data:|expression\s*\(|@import|--!>"
+    # The footer goes before the last </body>; one inside a comment would hide it.
+    r"|<\s*/\s*body\b",
     re.IGNORECASE,
 )
 _DOWNLEVEL_DECL_RE = re.compile(r"^(?:if\s[^<>]*|endif)$", re.IGNORECASE)
@@ -244,6 +247,17 @@ class _EmailHTMLParser(HTMLParser):
         self.removed: dict[str, int] = {}
         self._skip_depth = 0
         self._in_style = False
+        # Elements still open at the end are closed there, so nothing left
+        # open (<style>, <title>, a display:none <div>) swallows the footer.
+        self._open: list[str] = []
+        self._open_count: Counter[str] = Counter()
+        self._open_downlevel = 0
+
+    def closing_markup(self) -> str:
+        # An unclosed <p> is left: a stray </p> adds a blank paragraph, and the
+        # footer's <div> closes the <p> anyway.
+        closers = "".join(f"</{tag}>" for tag in reversed(self._open) if tag != "p")
+        return closers + "<![endif]>" * self._open_downlevel
 
     def _note(self, label: str) -> None:
         self.removed[label] = self.removed.get(label, 0) + 1
@@ -314,6 +328,9 @@ class _EmailHTMLParser(HTMLParser):
             self.output.append(f"<{tag}{attr_str} />")
             return
         self.output.append(f"<{tag}{attr_str}>")
+        if tag not in _EMAIL_VOID_TAGS:
+            self._open.append(tag)
+            self._open_count[tag] += 1
         if tag == "style":
             self._in_style = True
 
@@ -335,6 +352,11 @@ class _EmailHTMLParser(HTMLParser):
             self._in_style = False
         if tag in _EMAIL_VOID_TAGS:
             return
+        if self._open_count[tag]:
+            # Like a browser: the end tag closes everything opened after it.
+            while (closed := self._open.pop()) != tag:
+                self._open_count[closed] -= 1
+            self._open_count[tag] -= 1
         self.output.append(f"</{tag}>")
 
     def handle_data(self, data: str) -> None:
@@ -357,6 +379,11 @@ class _EmailHTMLParser(HTMLParser):
     def handle_comment(self, data: str) -> None:
         if self._skip_depth > 0:
             return
+        # Browsers end "<!-->" and "<!--->" at once; Python reads on to the next
+        # "-->", so the markup in between would skip this sanitizer.
+        if data.startswith((">", "->")):
+            self._note("malformed comment")
+            return
         if _COMMENT_DANGER_RE.search(data):
             self._note("comment with active content")
             return
@@ -366,6 +393,10 @@ class _EmailHTMLParser(HTMLParser):
         # Word's downlevel-revealed <![if !supportLists]> ... <![endif]>.
         if self._skip_depth == 0 and _DOWNLEVEL_DECL_RE.match(data.strip()):
             self.output.append(f"<![{data}]>")
+            if data.strip().lower() == "endif":
+                self._open_downlevel = max(0, self._open_downlevel - 1)
+            else:
+                self._open_downlevel += 1
 
     def handle_decl(self, decl: str) -> None:
         if self._skip_depth == 0 and _DOCTYPE_RE.match(decl.strip()):
@@ -381,7 +412,7 @@ def sanitize_email_html_report(html_content: str) -> tuple[str, list[str]]:
     parser.feed(html_content)
     parser.close()
     removed = [_plural(count, label) for label, count in parser.removed.items()]
-    return "".join(parser.output), removed
+    return "".join(parser.output) + parser.closing_markup(), removed
 
 
 def sanitize_email_html(html_content: str) -> str:

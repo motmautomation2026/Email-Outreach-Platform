@@ -29,7 +29,35 @@ _PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_.]+)(?:\s*\|\s*([^}]*?))?\s*\}
 # CSS braces (`@media{.a{}}`) are not placeholders, and a lead value must never
 # be written into CSS: <style> blocks are neither validated nor rendered
 # (ADR-0025). Also matches a <style> inside an MSO conditional comment.
-STYLE_BLOCK_RE = re.compile(r"<style\b[^>]*>.*?</style\s*>", re.IGNORECASE | re.DOTALL)
+_STYLE_OPEN_RE = re.compile(r"<style\b[^<>]*>", re.IGNORECASE)
+_STYLE_CLOSE_RE = re.compile(r"</style\s*>", re.IGNORECASE)
+
+
+def style_block_spans(text: str) -> list[tuple[int, int]]:
+    """(start, end) of each <style>...</style> block, in order.
+
+    A scan, not one lazy regex: `<style>.*?</style>` re-reads to the end from
+    every unclosed `<style>` and turns quadratic on a 200 KB body.
+    """
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    while (opened := _STYLE_OPEN_RE.search(text, pos)) is not None:
+        closed = _STYLE_CLOSE_RE.search(text, opened.end())
+        if closed is None:
+            break
+        spans.append((opened.start(), closed.end()))
+        pos = closed.end()
+    return spans
+
+
+def strip_style_blocks(text: str) -> str:
+    pieces: list[str] = []
+    last = 0
+    for start, end in style_block_spans(text):
+        pieces.append(text[last:start])
+        last = end
+    pieces.append(text[last:])
+    return "".join(pieces)
 
 
 def is_valid_variable_name(name: str) -> bool:
@@ -54,7 +82,7 @@ def parse_and_validate_variables(
     - Placeholders are malformed (unclosed '{{', rogue '}}', empty '{{}}')
     - Variables are unsupported or attempt arbitrary property traversal (e.g. __class__)
     """
-    text = STYLE_BLOCK_RE.sub("", text or "")
+    text = strip_style_blocks(text or "")
     if not text:
         return set(), {"standard": [], "custom": []}
 

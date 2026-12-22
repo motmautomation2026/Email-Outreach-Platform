@@ -20,6 +20,7 @@ import {
   Tag,
 } from "lucide-react";
 
+import { EmailFrame } from "@/components/campaigns/personalization/email-frame";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -116,15 +117,6 @@ function formatFullTime(dateString: string): string {
 function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   return "An unexpected error occurred. Please try again.";
-}
-
-function SafeHtmlViewer({ html }: { html: string }) {
-  return (
-    <div
-      className="prose prose-sm max-w-none text-slate-800 break-words font-sans"
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
-  );
 }
 
 export function InboxPageClient() {
@@ -785,7 +777,7 @@ export function InboxPageClient() {
                               {msg.content_text || "No text content available."}
                             </div>
                           ) : msg.content_html ? (
-                            <SafeHtmlViewer html={msg.content_html} />
+                            <EmailFrame html={msg.content_html} title={`Sent email: ${msg.subject || "no subject"}`} />
                           ) : (
                             <div className="whitespace-pre-wrap font-sans leading-relaxed text-slate-600">
                               {msg.subject}

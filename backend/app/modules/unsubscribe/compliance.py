@@ -113,6 +113,15 @@ def validate_compliance_section(section: Any) -> dict[str, str]:
     return clean
 
 
+# Inline !important beats any rule in the body's own <style>, so authored CSS
+# (`div:last-child{display:none!important}`) cannot hide the footer.
+_FOOTER_KEEP_VISIBLE = (
+    "visibility:visible!important;opacity:1!important;position:static!important;"
+    "transform:none!important;clip-path:none!important;font-size:12px!important;"
+    "color:#6b7280!important;"
+)
+
+
 def build_footer_html(url: str, info: ComplianceInfo) -> str:
     lines = [escape(info.footer_text or DEFAULT_FOOTER_TEXT)]
     if info.postal_address:
@@ -120,12 +129,17 @@ def build_footer_html(url: str, info: ComplianceInfo) -> str:
             "<br>".join(escape(part) for part in info.postal_address.splitlines())
         )
     lines.append(
-        f'<a href="{escape(url, quote=True)}" style="color:#6b7280">Unsubscribe</a>'
+        f'<a href="{escape(url, quote=True)}" style="display:inline!important;'
+        f'{_FOOTER_KEEP_VISIBLE}">Unsubscribe</a>'
     )
     return (
-        '<div style="margin-top:24px;padding-top:12px;border-top:1px solid #e5e7eb;'
-        "font-family:Arial,Helvetica,sans-serif;font-size:12px;line-height:1.5;"
-        'color:#6b7280">' + "<br>".join(lines) + "</div>"
+        '<div style="display:block!important;height:auto!important;'
+        "max-height:none!important;overflow:visible!important;"
+        f"{_FOOTER_KEEP_VISIBLE}"
+        "margin-top:24px;padding-top:12px;border-top:1px solid #e5e7eb;"
+        'font-family:Arial,Helvetica,sans-serif;line-height:1.5">'
+        + "<br>".join(lines)
+        + "</div>"
     )
 
 
@@ -174,7 +188,7 @@ _VOID_TAGS = {"br", "hr", "img", "meta", "link", "col", "wbr", "input"}
 _HIDDEN_STYLE_RE = re.compile(r"display\s*:\s*none", re.IGNORECASE)
 # A paragraph holding only <br> or &nbsp; is a blank line the author typed.
 _BLANK_PARAGRAPH_RE = re.compile(
-    r"<p(?:\s[^>]*)?>\s*(?:<br\s*/?>|&nbsp;|\xa0)\s*</p>", re.IGNORECASE
+    r"<p(?:\s[^<>]*)?>\s*(?:<br\s*/?>|&nbsp;|\xa0)\s*</p>", re.IGNORECASE
 )
 _BLANK_LINE_MARK = "\x00"  # cannot occur in stored text
 

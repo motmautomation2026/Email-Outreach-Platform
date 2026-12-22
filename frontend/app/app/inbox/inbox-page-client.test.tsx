@@ -205,6 +205,64 @@ describe("InboxPageClient", () => {
     expect(screen.queryByRole("button", { name: /^archive$/i })).not.toBeInTheDocument();
   });
 
+  it("renders a sent email's HTML only inside a sandboxed iframe (I-88-sec)", async () => {
+    mockWorkspace("MEMBER");
+    searchParamsMock = new URLSearchParams("cid=conv-1");
+    listConversations.mockResolvedValue({ items: [], next_cursor: null, unread_count: 0 });
+    getInboxSyncStatus.mockResolvedValue({ mailboxes: [] });
+    const overlay =
+      '<a id="overlay" href="https://evil.example" style="position:fixed;inset:0;z-index:99999">Session expired</a>';
+    getConversation.mockResolvedValue({
+      id: "conv-1",
+      workspace_id: "ws-1",
+      mailbox_id: "mb-1",
+      mailbox_address: "sales@company.com",
+      mailbox_provider: "GMAIL",
+      campaign_id: null,
+      campaign_name: null,
+      subject: "Hello",
+      latest_activity_at: "2026-09-24T10:00:00Z",
+      created_at: "2026-09-24T09:00:00Z",
+      is_read: true,
+      read_at: null,
+      archived_at: null,
+      reply_status: "NONE",
+      participant_email: "bob@acme.com",
+      participant_name: "Bob",
+      lead_id: null,
+      lead_company: null,
+      messages: [
+        {
+          id: "msg-1",
+          direction: "OUTBOUND",
+          sender_email: "sales@company.com",
+          sender_name: "Sales",
+          recipient_email: "bob@acme.com",
+          recipient_name: null,
+          subject: "Hello",
+          content_text: null,
+          content_html: `<p>Hi Bob</p>${overlay}`,
+          timestamp: "2026-09-24T10:00:00Z",
+          status: "SENT",
+          sequence_step_id: null,
+          association_status: null,
+          classification: null,
+        },
+      ],
+    });
+
+    const { container } = renderWithClient(<InboxPageClient />);
+
+    const frame = await screen.findByTitle("Sent email: Hello");
+    expect(frame.tagName).toBe("IFRAME");
+    // No scripts and no same-origin access: an empty sandbox.
+    expect(frame.getAttribute("sandbox")).toBe("");
+    expect(frame.getAttribute("srcdoc")).toContain(overlay);
+    // The email's markup never enters the app's own document.
+    expect(container.querySelector("#overlay")).toBeNull();
+    expect(screen.queryByText("Hi Bob")).not.toBeInTheDocument();
+  });
+
   it("shows Archive button for MANAGER role and executes archive mutation", async () => {
     mockWorkspace("MANAGER");
     searchParamsMock = new URLSearchParams("cid=conv-1");

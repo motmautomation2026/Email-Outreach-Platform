@@ -22,8 +22,8 @@ from app.modules.templates.repository import TemplateRepository
 from app.modules.templates.sanitizer import sanitize_email_html_report
 from app.modules.templates.variables import (
     _PLACEHOLDER_RE,
-    STYLE_BLOCK_RE,
     parse_and_validate_variables,
+    strip_style_blocks,
     validate_template_content,
 )
 from app.modules.tracking.pixel import OPEN_PATH_PREFIX, open_tracking_ready
@@ -244,7 +244,7 @@ class TemplateService:
 
         # Check for missing variables (no value in context and no fallback)
         missing: set[str] = set()
-        body_text = STYLE_BLOCK_RE.sub("", body)
+        body_text = strip_style_blocks(body)
         for text_source in (clean_subject, body_text, clean_preheader):
             for m in _PLACEHOLDER_RE.finditer(text_source):
                 var_name = m.group(1).strip()

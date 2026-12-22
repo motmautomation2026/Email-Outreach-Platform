@@ -8,8 +8,8 @@ from typing import Any
 from app.modules.leads.fields import PROFILE_FIELD_NAMES
 from app.modules.templates.variables import (
     _PLACEHOLDER_RE,
-    STYLE_BLOCK_RE,
     VARIABLE_ALIASES,
+    style_block_spans,
 )
 
 DEFAULT_SAMPLE_DATA: dict[str, Any] = {
@@ -89,7 +89,8 @@ def resolve_variable_value(
     return ""
 
 
-_EMPTY_PARAGRAPH_RE = re.compile(r"(<p(?:\s[^>]*)?>)[ \t\r\n]*(</p>)", re.IGNORECASE)
+# [^<>]: [^>] re-scans to the end from every "<p " and is quadratic.
+_EMPTY_PARAGRAPH_RE = re.compile(r"(<p(?:\s[^<>]*)?>)[ \t\r\n]*(</p>)", re.IGNORECASE)
 
 _PREHEADER_STYLE = (
     "display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;"
@@ -161,11 +162,11 @@ def render_template_content(
     # <style> blocks are copied as they are; placeholders render elsewhere.
     pieces: list[str] = []
     last = 0
-    for block in STYLE_BLOCK_RE.finditer(body_html):
-        before = body_html[last : block.start()]
+    for start, end in style_block_spans(body_html):
+        before = body_html[last:start]
         pieces.append(_PLACEHOLDER_RE.sub(_replace_body, before))
-        pieces.append(block.group(0))
-        last = block.end()
+        pieces.append(body_html[start:end])
+        last = end
     pieces.append(_PLACEHOLDER_RE.sub(_replace_body, body_html[last:]))
     rendered_body = "".join(pieces)
 
