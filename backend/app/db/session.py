@@ -4,11 +4,12 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import lru_cache
 
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
 from app.core.config import Settings
+from app.db.connect_failures import on_engine_error
 
 _created_engines: list[Engine] = []
 
@@ -37,9 +38,9 @@ def get_engine(
                     "pool_size": pool_size,
                     "max_overflow": max_overflow,
                     "pool_timeout": pool_timeout,
-                    # A connection older than 5 minutes is replaced at its next checkout,
-                    # so a stale or half-dead pooler connection does not live on. Idle
-                    # connections (up to pool_size) still hold their slots.
+                    # A connection older than 5 minutes is replaced at its next
+                    # checkout, so a stale pooler connection does not live on.
+                    # Idle connections (up to pool_size) still hold their slots.
                     "pool_recycle": 300,
                 }
             )
@@ -54,6 +55,8 @@ def get_engine(
             "keepalives_count": 3,
         }
     engine = create_engine(database_url, **kwargs)
+    # A refused/failed connect gets one clear log line and a count /ready shows.
+    event.listen(engine, "handle_error", on_engine_error)
     _created_engines.append(engine)
     return engine
 

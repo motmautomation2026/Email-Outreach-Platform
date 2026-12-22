@@ -3,9 +3,8 @@ touched."""
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
+from sqlalchemy import create_engine
 from sqlalchemy.pool import NullPool, QueuePool
 
 from app.core.config import Settings
@@ -40,8 +39,9 @@ def test_zero_pool_size_still_sets_connect_timeout_and_keepalives(monkeypatch) -
 
     def fake_create_engine(url, **kwargs):
         captured.update(kwargs)
-        return SimpleNamespace(dispose=lambda: None)
+        return real_create_engine("sqlite://")
 
+    real_create_engine = create_engine
     monkeypatch.setattr("app.db.session.create_engine", fake_create_engine)
     get_engine(URL, 0, 0, 15, 7)
     assert captured["poolclass"] is NullPool
