@@ -284,7 +284,10 @@ class CampaignRepository:
         description_provided: bool,
         actor_id: UUID,
         may_edit_paused: bool = False,
+        copies: dict[str, Any] | None = None,
     ) -> RowMapping | None:
+        """`copies` (ADR-0027): only the given keys of email_cc, email_bcc and
+        stop_on_participant_reply change."""
         # ADR-0020: a paused campaign's name/description may change, but the row
         # policy only lets campaigns.execute update an activated campaign, and it
         # would hide the row from FOR UPDATE (a misleading 404) -- so answer
@@ -323,13 +326,20 @@ class CampaignRepository:
         new_description = (
             description if description_provided else existing["description"]
         )
+        changed = dict(copies or {})
+        new_copies = {
+            key: changed.get(key, existing[key])
+            for key in ("email_cc", "email_bcc", "stop_on_participant_reply")
+        }
 
         row = (
             self.session.execute(
                 text(
                     """
                     UPDATE campaigns
-                    SET name = :name, description = :description
+                    SET name = :name, description = :description,
+                        email_cc = :email_cc, email_bcc = :email_bcc,
+                        stop_on_participant_reply = :stop_on_participant_reply
                     WHERE workspace_id = :workspace_id AND id = :campaign_id
                       AND version = :expected_version
                     RETURNING *
@@ -341,6 +351,7 @@ class CampaignRepository:
                     "name": new_name,
                     "description": new_description,
                     "expected_version": expected_version,
+                    **new_copies,
                 },
             )
             .mappings()
@@ -358,9 +369,40 @@ class CampaignRepository:
             action="campaign.update",
             target_id=campaign_id,
             before_state={"name": existing["name"], "version": existing["version"]},
-            after_state={"name": new_name, "version": row["version"]},
+            # Field names only: CC/BCC addresses are personal data (D15).
+            after_state={
+                "name": new_name,
+                "version": row["version"],
+                **({"changed": sorted(changed)} if changed else {}),
+            },
         )
         return row
+
+    def audience_lead_canonicals(
+        self, *, workspace_id: UUID, campaign_id: UUID, canonical_addresses: set[str]
+    ) -> set[str]:
+        """Which of these addresses are accepted leads of the campaign (D2)."""
+        if not canonical_addresses:
+            return set()
+        rows = self.session.execute(
+            text(
+                """
+                SELECT DISTINCT ra.canonical_address
+                FROM campaign_audience_members am
+                JOIN recipient_addresses ra
+                  ON ra.workspace_id = am.workspace_id AND ra.id = am.address_id
+                WHERE am.workspace_id = :workspace_id AND am.campaign_id = :campaign_id
+                  AND am.eligibility_status = 'ACCEPTED'
+                  AND ra.canonical_address = ANY(:addresses)
+                """
+            ),
+            {
+                "workspace_id": str(workspace_id),
+                "campaign_id": str(campaign_id),
+                "addresses": sorted(canonical_addresses),
+            },
+        ).all()
+        return {r[0] for r in rows}
 
     def archive_campaign(
         self,
@@ -892,6 +934,9 @@ class CampaignRepository:
         email_preheader: str | None = None,
         email_same_thread: bool = False,
         email_editor_mode: str = "VISUAL",
+        email_cc_mode: str = "INHERIT",
+        email_cc: list[str] | None = None,
+        email_bcc: list[str] | None = None,
     ) -> RowMapping:
         existing = self.list_steps_ordered(
             workspace_id=workspace_id, sequence_id=sequence_id
@@ -917,14 +962,16 @@ class CampaignRepository:
                          email_subject, email_body_html, email_preheader,
                          email_variable_schema,
                          wait_duration_minutes, source_template_version_id,
-                         email_same_thread, email_editor_mode)
+                         email_same_thread, email_editor_mode,
+                         email_cc_mode, email_cc, email_bcc)
                     VALUES
                         (:id, :workspace_id, :sequence_id, :campaign_id, :position,
                          :kind,
                          :email_subject, :email_body_html, :email_preheader,
                          CAST(:email_variable_schema AS jsonb),
                          :wait_duration_minutes, :source_template_version_id,
-                         :email_same_thread, :email_editor_mode)
+                         :email_same_thread, :email_editor_mode,
+                         :email_cc_mode, :email_cc, :email_bcc)
                     RETURNING *
                     """
                 ),
@@ -940,6 +987,9 @@ class CampaignRepository:
                     "email_preheader": email_preheader,
                     "email_same_thread": email_same_thread,
                     "email_editor_mode": email_editor_mode,
+                    "email_cc_mode": email_cc_mode,
+                    "email_cc": list(email_cc or []),
+                    "email_bcc": list(email_bcc or []),
                     "email_variable_schema": (
                         json.dumps(email_variable_schema)
                         if email_variable_schema is not None
@@ -975,7 +1025,10 @@ class CampaignRepository:
         email_preheader_provided: bool = False,
         email_same_thread: bool | None = None,
         email_editor_mode: str | None = None,
+        copies: dict[str, Any] | None = None,
     ) -> RowMapping | None:
+        """`copies` (ADR-0027): only the given keys of email_cc_mode, email_cc and
+        email_bcc change (EMAIL steps)."""
         existing = self.get_step(
             workspace_id=workspace_id, step_id=step_id, for_update=True
         )
@@ -1029,6 +1082,9 @@ class CampaignRepository:
                             email_preheader = :email_preheader,
                             email_same_thread = :email_same_thread,
                             email_editor_mode = :email_editor_mode,
+                            email_cc_mode = :email_cc_mode,
+                            email_cc = :email_cc,
+                            email_bcc = :email_bcc,
                             email_variable_schema =
                                 CAST(:email_variable_schema AS jsonb),
                             source_template_version_id = :source_template_version_id
@@ -1045,6 +1101,10 @@ class CampaignRepository:
                         "email_body_html": new_body,
                         "email_preheader": new_preheader,
                         "email_same_thread": new_same_thread,
+                        **{
+                            key: (copies or {}).get(key, existing[key])
+                            for key in ("email_cc_mode", "email_cc", "email_bcc")
+                        },
                         "email_editor_mode": email_editor_mode
                         or existing.get("email_editor_mode")
                         or "VISUAL",

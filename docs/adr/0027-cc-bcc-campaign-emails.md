@@ -117,6 +117,15 @@ CC/BCC is content. Step columns follow the existing guard (content columns may c
 - **Step test send** has an opt-in checkbox "Include CC/BCC in this test" (default off). Off: the test goes to the tester only. On: CC and BCC go **only to addresses typed in the test dialog** (same syntax and limits as D2, literal addresses only), never to the step's configuration or resolved lead variables, so a test can never email a real third party by accident. This is how the owner runs the Gmail BCC check (D5).
 - The preview returns the resolved and filtered CC/BCC for the sample lead, with drop reasons; review/preflight lists the configuration and the recipient count (D7).
 
+Implementation notes (API):
+- Save warnings come back as `cc_warnings` on the campaign and step responses.
+- Preflight re-runs the save check against the mailboxes assigned at that moment (`copies_invalid`), lists lead overlaps (`copies_lead_overlap`, a warning) and refuses Gmail BCC when the switch is off (`copies_gmail_bcc_refused`).
+- The sequence response carries `max_recipients_per_email` for the "counts as N recipients" note.
+- The preview is `POST .../steps/{id}/copies-preview`: unsaved editor values are allowed, and the response lists drop reasons. It applies the render-time filters only; suppression and other-lead checks happen at send.
+- In the test dialog, a typed address a campaign send would drop (the test recipient, the sender, a duplicate, a suppressed address) is refused with a message, not silently dropped. The copies are part of the idempotency fingerprint.
+- The leads sheet keeps the lead's status (it was sent) and sets `bounce_recipient_unclear` on the row, so the counts and filters do not change.
+- Content digests include a step's CC/BCC only when it differs from the default (INHERIT with nothing of its own). Campaign-level CC/BCC is guarded by `app_guard_campaign_snapshot` instead.
+
 ### D13 Inbox
 
 The conversation detail shows the CC of outbound messages (from the attempt) and of inbound messages (already stored). **The reply composer with CC/BCC is out of scope** (owner decision): there is no composer to extend (Context 1), and a manual-reply send path is a feature of its own. It is issue I-97 and will reuse D2, D4 and D5.

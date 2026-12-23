@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, time
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -18,6 +18,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 
 CampaignType = Literal["STANDARD", "HYPER_PERSONALIZED"]
+# CC/BCC entries (ADR-0027 D2): an address or exactly one variable, validated by
+# campaigns/cc_recipients.py; here only the size is bounded.
+CcEntry = Annotated[str, Field(max_length=320)]
+CcList = Annotated[list[CcEntry], Field(max_length=5)]
+CcMode = Literal["INHERIT", "REPLACE", "NONE"]
 # Optional orderings of the campaign list. With none given the list keeps its
 # original id order (and its original cursors).
 CampaignSort = Literal["updated_desc", "created_desc", "name_asc"]
@@ -38,6 +43,10 @@ class CampaignUpdateIn(BaseModel):
     expected_version: int = Field(ge=1)
     name: str | None = Field(default=None, min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
+    # ADR-0027: None leaves each unchanged; [] clears. DRAFT or PAUSED only.
+    email_cc: CcList | None = None
+    email_bcc: CcList | None = None
+    stop_on_participant_reply: bool | None = None
 
 
 class CampaignArchiveIn(BaseModel):
@@ -126,6 +135,12 @@ class CampaignDetailOut(BaseModel):
     # Only set on the response to a pause command: messages that were already
     # QUEUED/SENDING/UNKNOWN_OUTCOME and cannot be recalled.
     outstanding_attempts: int | None = None
+    # ADR-0027: campaign-level CC/BCC, and whether a CC'd person's reply stops
+    # the lead's sequence. cc_warnings is only set on the response to a save.
+    email_cc: list[str] = Field(default_factory=list)
+    email_bcc: list[str] = Field(default_factory=list)
+    stop_on_participant_reply: bool = True
+    cc_warnings: list[str] = Field(default_factory=list)
     version: int
     created_at: datetime
     updated_at: datetime
@@ -149,6 +164,10 @@ class SequenceStepCreateIn(BaseModel):
     email_same_thread: bool = False
     # How the step is edited (ADR-0025): the visual editor, or HTML kept exactly.
     email_editor_mode: Literal["VISUAL", "HTML"] = "VISUAL"
+    # ADR-0027 D1: use the campaign's CC/BCC, this step's own, or none.
+    email_cc_mode: CcMode = "INHERIT"
+    email_cc: CcList = Field(default_factory=list)
+    email_bcc: CcList = Field(default_factory=list)
     source_template_version_id: UUID | None = None
     # EMAIL only: also insert a WAIT of this many minutes directly before the
     # new step, atomically, so alternation can never be left half-built.
@@ -167,6 +186,10 @@ class SequenceStepUpdateIn(BaseModel):
     email_same_thread: bool | None = None
     # None leaves it unchanged.
     email_editor_mode: Literal["VISUAL", "HTML"] | None = None
+    # None leaves each unchanged (ADR-0027 D1).
+    email_cc_mode: CcMode | None = None
+    email_cc: CcList | None = None
+    email_bcc: CcList | None = None
     source_template_version_id: UUID | None = None
     wait_duration_minutes: int | None = Field(default=None, gt=0, le=525_600)
 
@@ -208,6 +231,11 @@ class SequenceStepOut(BaseModel):
     email_preheader: str | None = None
     email_same_thread: bool = False
     email_editor_mode: str = "VISUAL"
+    email_cc_mode: str = "INHERIT"
+    email_cc: list[str] = Field(default_factory=list)
+    email_bcc: list[str] = Field(default_factory=list)
+    # Set only on the response to a save (ADR-0027 D2).
+    cc_warnings: list[str] = Field(default_factory=list)
     attachments: list[StepAttachmentOut] = Field(default_factory=list)
     email_variable_schema: dict[str, Any] | None = None
     wait_duration_minutes: int | None = None
@@ -239,6 +267,9 @@ class SequenceOut(BaseModel):
     # Steps at or before this position were already reached by a lead: their
     # content and waits may change, their place in the sequence may not.
     structure_locked_through: int = 0
+    # ADR-0027 D7: To + the most CC/BCC any email is configured with; each email
+    # counts as this many recipients toward a mailbox's limit.
+    max_recipients_per_email: int = 1
 
 
 class PreviewRecipientOut(BaseModel):
@@ -273,6 +304,34 @@ class StepTestSendIn(BaseModel):
     email_subject: str | None = Field(default=None, min_length=1, max_length=500)
     email_body_html: str | None = Field(default=None, max_length=200_000)
     email_preheader: str | None = Field(default=None, max_length=255)
+    # ADR-0027 D12: off by default. When on, CC/BCC go only to these typed
+    # addresses, never to the step's configuration or a lead's data.
+    include_cc_bcc: bool = False
+    test_cc: CcList = Field(default_factory=list)
+    test_bcc: CcList = Field(default_factory=list)
+
+
+class CopiesPreviewIn(BaseModel):
+    """ADR-0027 D12: the CC/BCC one step would send for a sample lead. Unsaved
+    editor values override the saved step; None keeps the saved value."""
+
+    audience_member_id: UUID | None = None
+    email_cc_mode: CcMode | None = None
+    email_cc: CcList | None = None
+    email_bcc: CcList | None = None
+
+
+class DroppedCopyOut(BaseModel):
+    field: Literal["cc", "bcc"]
+    entry: str
+    reason: str
+
+
+class CopiesPreviewOut(BaseModel):
+    cc: list[str]
+    bcc: list[str]
+    dropped: list[DroppedCopyOut]
+    recipient_count: int
 
 
 # ---------------------------------------------------------------------------

@@ -18,6 +18,11 @@ from app.modules.templates.variables import is_valid_variable_name
 logger = logging.getLogger(__name__)
 
 MAX_PER_FIELD = 5
+# D5: shown when GMAIL_BCC_ALLOWED is off (preflight and the test dialog).
+GMAIL_BCC_REFUSED = (
+    "BCC isn't available for Gmail mailboxes: Gmail would show BCC addresses to "
+    "the other recipients"
+)
 CC_MODES = ("INHERIT", "REPLACE", "NONE")
 # Exactly one placeholder, nothing around it and no fallback: an address must
 # never be assembled from lead data (D2).
@@ -112,6 +117,32 @@ def validate_cc_bcc(
     return clean_cc, clean_bcc
 
 
+def checked_copies(
+    repo: Any,
+    *,
+    workspace_id: Any,
+    campaign_id: Any,
+    cc: Sequence[str] | None,
+    bcc: Sequence[str] | None,
+) -> tuple[list[str], list[str], list[str]]:
+    """Save-time check for a campaign or step configuration (D2): validated
+    lists, refusing the campaign's own mailboxes, plus the lead-overlap
+    warnings. `repo` is a CampaignRepository."""
+    senders = [
+        row["original_address"]
+        for row in repo.list_campaign_mailboxes(
+            workspace_id=workspace_id, campaign_id=campaign_id
+        )
+    ]
+    clean_cc, clean_bcc = validate_cc_bcc(cc, bcc, sender_addresses=senders)
+    leads = repo.audience_lead_canonicals(
+        workspace_id=workspace_id,
+        campaign_id=campaign_id,
+        canonical_addresses=literal_canonicals(clean_cc, clean_bcc),
+    )
+    return clean_cc, clean_bcc, lead_overlap_warnings(clean_cc, clean_bcc, leads)
+
+
 def validate_typed_addresses(
     cc: Sequence[str] | None, bcc: Sequence[str] | None
 ) -> tuple[list[str], list[str]]:
@@ -140,6 +171,66 @@ def effective_cc_bcc(
         return list(step_cc), list(step_bcc)
     cc = list(parent_cc) if parent_cc is not None else list(campaign_cc)
     return cc, list(campaign_bcc)
+
+
+def max_recipients_per_email(
+    campaign_cc: Sequence[str] | None,
+    campaign_bcc: Sequence[str] | None,
+    steps: Iterable[Mapping[str, Any]],
+) -> int:
+    """1 + the most CC+BCC any EMAIL step is configured with (D7). Variables
+    that resolve empty can only lower it.
+    shortcut: a same-thread step that inherits is counted with the campaign CC,
+    not the earlier email's; the limiter stays the authority if that is larger."""
+    counts = [
+        sum(
+            map(
+                len,
+                effective_cc_bcc(
+                    campaign_cc or (),
+                    campaign_bcc or (),
+                    step.get("email_cc_mode") or "INHERIT",
+                    step.get("email_cc") or (),
+                    step.get("email_bcc") or (),
+                ),
+            )
+        )
+        for step in steps
+        if step.get("kind") == "EMAIL"
+    ]
+    return 1 + max(counts, default=0)
+
+
+def lead_overlap_warnings(
+    cc: Sequence[str], bcc: Sequence[str], lead_canonicals: Iterable[str]
+) -> list[str]:
+    """D2: a fixed address that is also a lead of the campaign is allowed but
+    never copied (D4 drops it), so the save says so."""
+    leads = set(lead_canonicals)
+    return [
+        f"{entry} is also a lead in this campaign, so it won't be copied on "
+        "these emails"
+        for entry in (*cc, *bcc)
+        if not _SINGLE_VARIABLE_RE.match(entry) and _canonical(entry) in leads
+    ]
+
+
+def literal_canonicals(*lists: Sequence[str]) -> set[str]:
+    """Canonical forms of the fixed addresses (not the variables) in lists."""
+    return canonical_addresses(
+        [e for values in lists for e in values if not _SINGLE_VARIABLE_RE.match(e)]
+    )
+
+
+def step_copies_identity(step: Mapping[str, Any]) -> dict[str, Any]:
+    """A step's CC/BCC for content digests (D11): empty for the default
+    (INHERIT, nothing of its own), so existing digests do not change."""
+    mode = step.get("email_cc_mode") or "INHERIT"
+    cc = list(step.get("email_cc") or [])
+    bcc = list(step.get("email_bcc") or [])
+    if mode == "INHERIT" and not cc and not bcc:
+        return {}
+    return {"email_cc_mode": mode, "email_cc": cc, "email_bcc": bcc}
 
 
 def resolve_entries(
@@ -242,8 +333,9 @@ def recipients_for_message(
     result = filter_recipients(
         cc, bcc, to_address=to_address, sender_address=sender_address, blocked={}
     )
-    log_dropped(message_id, "render", [*dropped_cc, *dropped_bcc, *result.dropped])
-    return result
+    dropped = (*dropped_cc, *dropped_bcc, *result.dropped)
+    log_dropped(message_id, "render", dropped)
+    return FilteredRecipients(result.cc, result.bcc, dropped)
 
 
 def recipients_for_row(row: Mapping[str, Any]) -> FilteredRecipients:

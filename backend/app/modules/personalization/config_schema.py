@@ -18,6 +18,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.modules.campaigns.cc_recipients import step_copies_identity
 from app.modules.personalization.brand_kit import (
     MAX_URL_CHARS,
     BrandKit,
@@ -188,6 +189,8 @@ def compute_approval_digest(
             "preheader": step.get("email_preheader") or None,
             # Only when on (ADR-0021), so every existing approval stays valid.
             **({"same_thread": True} if step.get("email_same_thread") else {}),
+            # ADR-0027 D11: likewise only when the step has its own CC/BCC.
+            **step_copies_identity(step),
         }
         for step in sorted(steps, key=lambda s: s["position"])
         if step["kind"] == "EMAIL"

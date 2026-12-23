@@ -201,3 +201,52 @@ def test_digest_is_unchanged_without_cc_and_covers_cc_when_present() -> None:
     with_cc = compute_content_digest("S", "<p>B</p>", 1, cc=("a@x.test",), bcc=())
     with_bcc = compute_content_digest("S", "<p>B</p>", 1, cc=(), bcc=("a@x.test",))
     assert len({plain, with_cc, with_bcc}) == 3
+
+
+def test_digests_change_only_for_a_step_with_its_own_copies() -> None:
+    from app.modules.campaigns.message_rendering import compute_sequence_content_digest
+    from app.modules.personalization.config_schema import compute_approval_digest
+
+    base = [
+        {
+            "position": 1,
+            "kind": "EMAIL",
+            "email_subject": "s",
+            "email_body_html": "b",
+            "wait_duration_minutes": None,
+        }
+    ]
+    inherit = [{**base[0], "email_cc_mode": "INHERIT", "email_cc": [], "email_bcc": []}]
+    replace = [
+        {
+            **base[0],
+            "email_cc_mode": "REPLACE",
+            "email_cc": ["a@x.test"],
+            "email_bcc": [],
+        }
+    ]
+    seq = compute_sequence_content_digest
+    assert seq(base) == seq(inherit) != seq(replace)
+
+    def approval(steps):
+        return compute_approval_digest(config=None, steps=steps, model="m")
+
+    assert approval(base) == approval(inherit) != approval(replace)
+
+
+def test_max_recipients_per_email() -> None:
+    from app.modules.campaigns.cc_recipients import max_recipients_per_email
+
+    steps = [
+        {"kind": "EMAIL", "email_cc_mode": "INHERIT"},
+        {"kind": "WAIT"},
+        {
+            "kind": "EMAIL",
+            "email_cc_mode": "REPLACE",
+            "email_cc": ["a", "b", "c"],
+            "email_bcc": ["d"],
+        },
+        {"kind": "EMAIL", "email_cc_mode": "NONE"},
+    ]
+    assert max_recipients_per_email(["x"], ["y"], steps) == 5
+    assert max_recipients_per_email([], [], [{"kind": "EMAIL"}]) == 1

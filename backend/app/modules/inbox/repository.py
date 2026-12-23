@@ -78,6 +78,11 @@ def _safe_parse_json(val: Any) -> dict[str, Any]:
     return {}
 
 
+def _cc_list(value: Any) -> list[str]:
+    """messages.cc_addresses: a Postgres array (a list); NULL in SQLite tests."""
+    return [str(a) for a in value] if isinstance(value, list) else []
+
+
 def _address(entry: Any) -> str:
     """Address of a stored participant. The reply pipeline stores
     {"address": ..., "name": ...}; older fixtures used "email"."""
@@ -566,6 +571,7 @@ class InboxRepository:
             SELECT id, mailbox_id, campaign_id, enrollment_id, sequence_id, step_id,
                    rfc_message_id, content_subject, content_body_html, frozen_destination,
                    frozen_sender_address, frozen_sender_name, status, accepted_at, created_at,
+                   cc_addresses,
                    (SELECT st.position FROM public.sequence_steps st
                      WHERE st.workspace_id = messages.workspace_id
                        AND st.id = messages.step_id) AS step_position
@@ -631,6 +637,9 @@ class InboxRepository:
                     sender_name=sender_name,
                     recipient_email=recipient_email,
                     recipient_name=recipient_name,
+                    cc_emails=[
+                        a for a in (_address(c) for c in parts.get("cc") or []) if a
+                    ],
                     subject=str(im["subject"] or ""),
                     content_text=im["content_text"],
                     content_html=None,
@@ -664,6 +673,7 @@ class InboxRepository:
                     sender_name=om["frozen_sender_name"],
                     recipient_email=str(om["frozen_destination"] or ""),
                     recipient_name=None,
+                    cc_emails=_cc_list(om["cc_addresses"]),
                     subject=str(om["content_subject"] or ""),
                     content_text=None,
                     content_html=clean_html,

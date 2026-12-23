@@ -53,6 +53,9 @@ class SpreadWorld(FakeWorld):
     def list_mailbox_limit_policies(self, *, workspace_id, mailbox_ids):
         return self.policies
 
+    def max_recipients_per_email(self, *, workspace_id, campaign_id):
+        return 1
+
     def list_mailbox_unsent_hourly(self, *, workspace_id, campaign_id, from_at, **_):
         hourly: Counter = Counter()
         for message in self.messages.values():

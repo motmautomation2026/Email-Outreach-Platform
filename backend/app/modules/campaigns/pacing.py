@@ -47,7 +47,9 @@ def daily_equivalent(limit_value: int, window_seconds: int) -> int:
 
 
 def pacing_from_policies(
-    policies: Iterable[Mapping[str, int]], default: MailboxPacing
+    policies: Iterable[Mapping[str, int]],
+    default: MailboxPacing,
+    recipients: int = 1,
 ) -> MailboxPacing:
     """One mailbox's pacing from its MAILBOX policy rows.
 
@@ -55,7 +57,10 @@ def pacing_from_policies(
     not cap). The tightest cap wins; spacing is the largest any row asks for. A
     mailbox with no cap row gets `default` here. At send time such a mailbox is
     refused instead, so this only decides how widely its messages are spread.
+    A mailbox cap counts recipients (ADR-0027 D7): with CC/BCC each email uses
+    `recipients` of it, so fewer emails fit in a day.
     """
+    per_email = max(1, recipients)
     caps: list[int] = []
     spacing = 0
     for row in policies:
@@ -65,9 +70,10 @@ def pacing_from_policies(
             caps.append(daily_equivalent(int(row["limit_value"]), window))
     if not caps:
         return MailboxPacing(
-            default.daily_cap, max(spacing, default.min_spacing_seconds)
+            max(1, default.daily_cap // per_email),
+            max(spacing, default.min_spacing_seconds),
         )
-    return MailboxPacing(min(caps), spacing)
+    return MailboxPacing(max(1, min(caps) // per_email), spacing)
 
 
 def per_mailbox_daily(

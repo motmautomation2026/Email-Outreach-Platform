@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import json
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import RowMapping
@@ -11,6 +12,7 @@ from app.api.deps import WorkspaceContext
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.permissions import has_permission
+from app.modules.campaigns.cc_recipients import checked_copies
 from app.modules.campaigns.leads_sheet import campaign_list_stats
 from app.modules.campaigns.repository import CampaignRepository
 from app.modules.campaigns.schemas import (
@@ -212,6 +214,33 @@ class CampaignService:
         self, context: WorkspaceContext, campaign_id: UUID, payload: CampaignUpdateIn
     ) -> CampaignDetailOut:
         clean_name = _validate_name(payload.name) if payload.name is not None else None
+        copies: dict[str, Any] = {}
+        warnings: list[str] = []
+        if payload.email_cc is not None or payload.email_bcc is not None:
+            current = self.repo.get_campaign(
+                workspace_id=context.workspace_id, campaign_id=campaign_id
+            )
+            if current is None:
+                raise AppError("not_found", "Campaign not found", status_code=404)
+            cc = (
+                payload.email_cc
+                if payload.email_cc is not None
+                else current["email_cc"]
+            )
+            bcc = (
+                payload.email_bcc
+                if payload.email_bcc is not None
+                else current["email_bcc"]
+            )
+            copies["email_cc"], copies["email_bcc"], warnings = checked_copies(
+                self.repo,
+                workspace_id=context.workspace_id,
+                campaign_id=campaign_id,
+                cc=cc,
+                bcc=bcc,
+            )
+        if payload.stop_on_participant_reply is not None:
+            copies["stop_on_participant_reply"] = payload.stop_on_participant_reply
         row = self.repo.update_campaign(
             workspace_id=context.workspace_id,
             campaign_id=campaign_id,
@@ -221,10 +250,11 @@ class CampaignService:
             description_provided="description" in payload.model_fields_set,
             actor_id=context.user_id,
             may_edit_paused=has_permission(context.role_code, "campaigns.execute"),
+            copies=copies,
         )
         if row is None:
             raise AppError("not_found", "Campaign not found", status_code=404)
-        return self._to_detail_out(row)
+        return self._to_detail_out(row).model_copy(update={"cc_warnings": warnings})
 
     def archive_campaign(
         self, context: WorkspaceContext, campaign_id: UUID, expected_version: int
@@ -289,6 +319,23 @@ class CampaignService:
             campaign_type=source_type,
         )
         new_campaign_id = UUID(str(new_campaign["id"]))
+        copies = {
+            key: source[key]
+            for key in ("email_cc", "email_bcc", "stop_on_participant_reply")
+            if key in source and source[key] != new_campaign.get(key)
+        }
+        if copies:
+            # Copied as configured; the new campaign's mailboxes are the source's.
+            new_campaign = self.repo.update_campaign(
+                workspace_id=context.workspace_id,
+                campaign_id=new_campaign_id,
+                expected_version=new_campaign["version"],
+                name=None,
+                description=None,
+                description_provided=False,
+                actor_id=context.user_id,
+                copies=copies,
+            )
 
         source_sequence = self.repo.get_sequence(
             workspace_id=context.workspace_id, campaign_id=campaign_id
@@ -321,6 +368,9 @@ class CampaignService:
                     email_preheader=step["email_preheader"],
                     email_same_thread=bool(step.get("email_same_thread")),
                     email_editor_mode=step.get("email_editor_mode") or "VISUAL",
+                    email_cc_mode=step.get("email_cc_mode") or "INHERIT",
+                    email_cc=step.get("email_cc") or [],
+                    email_bcc=step.get("email_bcc") or [],
                     email_variable_schema=step["email_variable_schema"],
                     wait_duration_minutes=step["wait_duration_minutes"],
                     source_template_version_id=(
@@ -412,6 +462,9 @@ class CampaignService:
             paused_at=row.get("paused_at"),
             paused_total_seconds=int(row.get("paused_total_seconds") or 0),
             last_resumed_at=row.get("last_resumed_at"),
+            email_cc=list(row.get("email_cc") or []),
+            email_bcc=list(row.get("email_bcc") or []),
+            stop_on_participant_reply=row.get("stop_on_participant_reply") is not False,
             version=row["version"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],

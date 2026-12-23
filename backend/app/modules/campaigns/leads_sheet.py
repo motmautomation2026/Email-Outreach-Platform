@@ -104,6 +104,9 @@ class SheetRow(BaseModel):
     # REMOVED/DELETED only: removed (from this campaign), archived (after capture,
     # so never enrolled) or deleted (erased everywhere).
     removal_reason: Literal["removed", "archived", "deleted"] | None = None
+    # ADR-0027 D9: the sequence stopped because a bounce on a CC'd email named
+    # no recipient. Shown as "Bounce, recipient unclear" for review.
+    bounce_recipient_unclear: bool = False
     erased: bool
 
 
@@ -204,6 +207,7 @@ rows AS (
            l.erased_at IS NOT NULL AS erased, l.erased_at,
            l.archived_at AS lead_archived_at,
            e.updated_at AS enrollment_updated_at,
+           e.stop_reason = 'BOUNCE_RECIPIENT_UNCLEAR' AS bounce_recipient_unclear,
            GREATEST(s.last_sent_at, oc.last_outcome_at) AS last_activity_at,
            CASE
                WHEN l.erased_at IS NOT NULL OR e.stop_reason = 'ERASED' THEN 'deleted'
@@ -677,5 +681,6 @@ def _row(r: Any, columns: list[SheetColumn]) -> SheetRow:
         removed_at=r["removed_at"],
         removed_by=r["removed_by"],
         removal_reason=r["removal_reason"],
+        bounce_recipient_unclear=bool(r.get("bounce_recipient_unclear")),
         erased=bool(r["erased"]),
     )

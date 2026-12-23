@@ -119,6 +119,9 @@ def _build_due_planner(
     policies = repo.list_mailbox_limit_policies(
         workspace_id=workspace_id, mailbox_ids=mailbox_ids
     )
+    recipients = repo.max_recipients_per_email(
+        workspace_id=workspace_id, campaign_id=campaign_id
+    )
     return DuePlanner(
         WindowCalendar(
             ctx["start_at"],
@@ -130,7 +133,9 @@ def _build_due_planner(
         mailbox_count=len(mailbox_ids),
         campaign_daily_limit=ctx["daily_limit"],
         pacing_by_mailbox={
-            mailbox_id: pacing_from_policies(policies.get(mailbox_id, []), default)
+            mailbox_id: pacing_from_policies(
+                policies.get(mailbox_id, []), default, recipients
+            )
             for mailbox_id in mailbox_ids
         },
         default=default,

@@ -5,6 +5,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
+from app.modules.campaigns.cc_recipients import step_copies_identity
 from app.modules.templates.rendering import (
     inject_preheader,
     render_preheader,
@@ -121,6 +122,8 @@ def compute_sequence_content_digest(
         # Same rule for the same-thread switch (ADR-0021): only when on.
         if step.get("email_same_thread"):
             entry["email_same_thread"] = True
+        # And for a step's own CC/BCC (ADR-0027 D11): only when not the default.
+        entry.update(step_copies_identity(step))
         # Attachment identity (not bytes): content id + sha256 pin the exact files
         # the frozen sequence will send. Absent when there are none.
         if step.get("attachments"):

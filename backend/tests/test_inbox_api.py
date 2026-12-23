@@ -157,6 +157,7 @@ def test_setup():
         CREATE TABLE public.messages (
             id TEXT PRIMARY KEY,
             workspace_id TEXT NOT NULL,
+            cc_addresses TEXT,
             mailbox_id TEXT NOT NULL,
             campaign_id TEXT,
             enrollment_id TEXT,

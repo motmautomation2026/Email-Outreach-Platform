@@ -690,6 +690,8 @@ class MailboxRepository:
         frozen_sender_address: str,
         frozen_sender_name: str | None,
         status: str = "SENDING",
+        cc_addresses: list[str] | None = None,
+        bcc_addresses: list[str] | None = None,
     ) -> dict[str, Any]:
         _safe_set_role(self.session, "app_worker_general")
         now = datetime.now(UTC)
@@ -700,13 +702,13 @@ class MailboxRepository:
                 mailbox_id, address_id, rfc_message_id, content_subject,
                 content_body_html, content_digest, rendered_at,
                 frozen_destination, frozen_sender_address, frozen_sender_name,
-                due_at, anchor_at, status
+                due_at, anchor_at, status, cc_addresses, bcc_addresses
             ) VALUES (
                 :id, :workspace_id, 'CONTROLLED_TEST', :auth_id,
                 :mailbox_id, :address_id, :rfc_message_id, :subject,
                 :body_html, :digest, :rendered_at,
                 :frozen_dest, :frozen_sender_addr, :frozen_sender_name,
-                :due_at, :anchor_at, :status
+                :due_at, :anchor_at, :status, :cc_addresses, :bcc_addresses
             )
             RETURNING *
             """
@@ -731,6 +733,8 @@ class MailboxRepository:
                     "due_at": now,
                     "anchor_at": now,
                     "status": status,
+                    "cc_addresses": list(cc_addresses or []),
+                    "bcc_addresses": list(bcc_addresses or []),
                 },
             )
             .mappings()

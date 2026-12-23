@@ -70,6 +70,8 @@ class MessageThreadItem(BaseModel):
     sender_name: str | None = None
     recipient_email: str
     recipient_name: str | None = None
+    # CC'd addresses (ADR-0027 D13); BCC is never shown.
+    cc_emails: list[str] = []
     subject: str
     content_text: str | None = None
     content_html: str | None = None

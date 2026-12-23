@@ -58,6 +58,8 @@ from app.modules.campaigns.schemas import (
     CampaignSort,
     CampaignType,
     CampaignUpdateIn,
+    CopiesPreviewIn,
+    CopiesPreviewOut,
     PauseIn,
     PreflightResult,
     PreviewRecipientsOut,
@@ -329,6 +331,21 @@ def list_sequence_preview_recipients(
     return SequenceService(db).list_preview_recipients(
         context, campaign_id, limit=limit, after_ordinal=after_ordinal
     )
+
+
+@router.post(
+    "/campaigns/{campaign_id}/sequence/steps/{step_id}/copies-preview",
+    response_model=CopiesPreviewOut,
+)
+def preview_sequence_step_copies(
+    campaign_id: UUID,
+    step_id: UUID,
+    payload: CopiesPreviewIn,
+    context: WorkspaceContext = Depends(get_workspace_context),
+    db: Session = Depends(get_db),
+) -> CopiesPreviewOut:
+    """Read-only: the CC/BCC a step would send for one lead (ADR-0027 D12)."""
+    return SequenceService(db).preview_copies(context, campaign_id, step_id, payload)
 
 
 @router.post(

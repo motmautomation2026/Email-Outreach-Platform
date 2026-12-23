@@ -64,6 +64,10 @@ class ReconcileRepository(Protocol):
         self, *, workspace_id: UUID, campaign_id: UUID
     ) -> Sequence[Mapping[str, Any]]: ...
 
+    def max_recipients_per_email(
+        self, *, workspace_id: UUID, campaign_id: UUID
+    ) -> int: ...
+
     def list_mailbox_limit_policies(
         self, *, workspace_id: UUID, mailbox_ids: list[UUID]
     ) -> dict[UUID, list[dict[str, int]]]: ...
@@ -175,9 +179,12 @@ class ReconcileService:
         policies = self.repo.list_mailbox_limit_policies(
             workspace_id=workspace_id, mailbox_ids=mailbox_ids
         )
+        recipients = self.repo.max_recipients_per_email(
+            workspace_id=workspace_id, campaign_id=campaign_id
+        )
         pacing = {
             mailbox_id: pacing_from_policies(
-                policies.get(mailbox_id, []), self.default_pacing
+                policies.get(mailbox_id, []), self.default_pacing, recipients
             )
             for mailbox_id in mailbox_ids
         }

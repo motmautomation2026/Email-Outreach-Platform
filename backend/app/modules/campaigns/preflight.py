@@ -13,6 +13,11 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.modules.campaigns.attachments import extract_cid_references
 from app.modules.campaigns.audience_service import AudienceService
+from app.modules.campaigns.cc_recipients import (
+    GMAIL_BCC_REFUSED,
+    checked_copies,
+    effective_cc_bcc,
+)
 from app.modules.campaigns.mailbox_service import CampaignMailboxService
 from app.modules.campaigns.repository import CampaignRepository
 from app.modules.campaigns.scheduling import project_into_window
@@ -77,6 +82,7 @@ class PreflightService:
         if campaign.get("campaign_type") == CAMPAIGN_TYPE_HYPER:
             self._check_personalization(context, campaign, errors, warnings)
         self._check_mailboxes(context, campaign_id, errors, warnings)
+        self._check_copies(context, campaign, errors, warnings)
         self._check_audience(context, campaign_id, errors, warnings)
         self._check_settings(campaign, errors)
         self._check_compliance(context, errors)
@@ -436,6 +442,90 @@ class PreflightService:
                         "website adds more, they will receive your reference "
                         "email with normal variable substitution.",
                         field_path="audience",
+                    )
+                )
+
+    def _check_copies(
+        self,
+        context: WorkspaceContext,
+        campaign: RowMapping,
+        errors: list[PreflightIssue],
+        warnings: list[PreflightIssue],
+    ) -> None:
+        """ADR-0027: every CC/BCC configuration re-checked against the mailboxes
+        assigned now (one added after the save may be copied), the lead-overlap
+        warning, and BCC refused on Gmail when GMAIL_BCC_ALLOWED is off (D5)."""
+        campaign_id = UUID(str(campaign["id"]))
+        sequence = self.repo.get_sequence(
+            workspace_id=context.workspace_id, campaign_id=campaign_id
+        )
+        steps = (
+            self.repo.list_steps_ordered(
+                workspace_id=context.workspace_id,
+                sequence_id=UUID(str(sequence["id"])),
+            )
+            if sequence is not None
+            else []
+        )
+        configs = [("campaign", campaign["email_cc"], campaign["email_bcc"])] + [
+            (f"sequence.steps[{s['position']}]", s["email_cc"], s["email_bcc"])
+            for s in steps
+            if s["kind"] == "EMAIL" and s["email_cc_mode"] == "REPLACE"
+        ]
+        for field_path, cc, bcc in configs:
+            if not cc and not bcc:
+                continue
+            try:
+                _, _, overlap = checked_copies(
+                    self.repo,
+                    workspace_id=context.workspace_id,
+                    campaign_id=campaign_id,
+                    cc=cc,
+                    bcc=bcc,
+                )
+            except AppError as exc:
+                errors.append(
+                    PreflightIssue(
+                        code="copies_invalid",
+                        message=f"CC/BCC: {exc.message}",
+                        field_path=field_path,
+                    )
+                )
+                continue
+            warnings.extend(
+                PreflightIssue(
+                    code="copies_lead_overlap", message=text, field_path=field_path
+                )
+                for text in overlap
+            )
+        any_bcc = any(
+            bcc
+            for _, bcc in (
+                effective_cc_bcc(
+                    campaign["email_cc"],
+                    campaign["email_bcc"],
+                    s["email_cc_mode"],
+                    s["email_cc"],
+                    s["email_bcc"],
+                )
+                for s in steps
+                if s["kind"] == "EMAIL"
+            )
+        )
+        if any_bcc and not Settings.current().gmail_bcc_allowed:
+            gmail = [
+                m
+                for m in self.repo.list_campaign_mailboxes(
+                    workspace_id=context.workspace_id, campaign_id=campaign_id
+                )
+                if m["provider"] == "GMAIL"
+            ]
+            if gmail:
+                errors.append(
+                    PreflightIssue(
+                        code="copies_gmail_bcc_refused",
+                        message=GMAIL_BCC_REFUSED,
+                        field_path="campaign.email_bcc",
                     )
                 )
 

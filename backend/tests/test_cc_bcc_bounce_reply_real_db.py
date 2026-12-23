@@ -189,6 +189,20 @@ class TestParticipantBounces:
                 )["bounced"]
                 == 0
             )
+        # The leads sheet flags it for review; the lead is not counted as bounced.
+        from app.modules.campaigns.leads_sheet import CampaignLeadsSheetService
+        from tests.support.pause_support import api
+
+        session, ctx = api(session_factory, w, "OWNER")
+        try:
+            sheet = CampaignLeadsSheetService(session).get_sheet(
+                ctx, w.campaign_id, view="all"
+            )
+        finally:
+            session.rollback()
+            session.close()
+        flagged = [r for r in sheet.rows if r.bounce_recipient_unclear]
+        assert len(flagged) == 1 and flagged[0].status != "BOUNCED"
 
     def test_a_mailbox_dsn_naming_a_stranger_cannot_suppress_anyone(
         self, session_factory, su

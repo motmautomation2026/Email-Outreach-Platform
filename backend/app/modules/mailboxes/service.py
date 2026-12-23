@@ -4,7 +4,7 @@ import base64
 import hashlib
 import re
 import secrets
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID, uuid4
@@ -18,6 +18,13 @@ from app.core.crypto import (
 )
 from app.core.errors import PROVIDER_AUTH_REJECTED_STATUS, AppError
 from app.db.context import set_transaction_context
+from app.modules.campaigns.cc_recipients import EMPTY as EMPTY_COPIES
+from app.modules.campaigns.cc_recipients import (
+    GMAIL_BCC_REFUSED,
+    FilteredRecipients,
+    filter_recipients,
+)
+from app.modules.leads.normalization import normalize_email
 from app.modules.mailboxes.providers.base import (
     EnvelopeAttachment,
     OutboundMessageEnvelope,
@@ -1166,6 +1173,46 @@ class MailboxService:
         )
         session.commit()
 
+    @staticmethod
+    def _test_copies(
+        mailbox: Mapping[str, Any],
+        target_email: str,
+        cc: Sequence[str],
+        bcc: Sequence[str],
+    ) -> FilteredRecipients:
+        """A test's typed CC/BCC (ADR-0027 D12), already syntax-checked by the
+        caller. Anything a campaign send would drop is refused here instead,
+        so the tester sees exactly who gets the test."""
+        if not cc and not bcc:
+            return EMPTY_COPIES
+        if (
+            bcc
+            and mailbox["provider"] == "GMAIL"
+            and not Settings.current().gmail_bcc_allowed
+        ):
+            raise AppError("validation_error", GMAIL_BCC_REFUSED, status_code=422)
+        copies = filter_recipients(
+            cc,
+            bcc,
+            to_address=target_email,
+            sender_address=mailbox["original_address"],
+            blocked={},
+        )
+        if copies.dropped:
+            why = {
+                "is_recipient": "is already the test recipient",
+                "is_sender": "is the sending mailbox",
+                "duplicate": "appears more than once",
+            }
+            first = copies.dropped[0]
+            raise AppError(
+                "validation_error",
+                f"CC/BCC: {first.entry} "
+                f"{why.get(first.reason, 'is not a valid email address')}",
+                status_code=422,
+            )
+        return copies
+
     def send_controlled_test_email(
         self,
         workspace_id: UUID,
@@ -1179,6 +1226,8 @@ class MailboxService:
         operation: str = "mailbox.test_send",
         payload_fingerprint: str | None = None,
         attachments: tuple[EnvelopeAttachment, ...] = (),
+        cc_addresses: Sequence[str] = (),
+        bcc_addresses: Sequence[str] = (),
     ) -> MailboxTestSendResult:
         """Send one controlled test email through the mailbox.
 
@@ -1227,6 +1276,7 @@ class MailboxService:
             )
 
         canonical_email = target_email.lower()
+        copies = self._test_copies(mailbox, target_email, cc_addresses, bcc_addresses)
 
         # 3. Check Suppression
         address_id = self.repo.ensure_recipient_address(workspace_id, canonical_email)
@@ -1236,6 +1286,16 @@ class MailboxService:
                 "Recipient email address is suppressed and cannot receive email",
                 status_code=400,
             )
+        for copy in (*copies.cc, *copies.bcc):
+            copy_id = self.repo.ensure_recipient_address(
+                workspace_id, normalize_email(copy).canonical
+            )
+            if self.repo.is_address_suppressed(workspace_id, copy_id):
+                raise AppError(
+                    "suppressed_recipient",
+                    "A CC/BCC address is suppressed and cannot receive email",
+                    status_code=400,
+                )
 
         # 4. Resolve Membership & Idempotency
         membership_id = self.repo.get_user_membership_id(workspace_id, user_id)
@@ -1397,6 +1457,8 @@ class MailboxService:
             frozen_sender_address=mailbox["original_address"],
             frozen_sender_name=mailbox["sender_display_name"],
             status="SENDING",
+            cc_addresses=list(copies.cc),
+            bcc_addresses=list(copies.bcc),
         )
 
         self.repo.insert_message_attempt(
@@ -1419,6 +1481,8 @@ class MailboxService:
             body_html=body_html,
             rfc_message_id=rfc_message_id,
             attachments=attachments,
+            cc_addresses=copies.cc,
+            bcc_addresses=copies.bcc,
         )
 
         send_result = provider.send_message(credential, envelope)

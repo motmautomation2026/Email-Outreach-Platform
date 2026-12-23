@@ -13,8 +13,17 @@ from app.core.errors import AppError
 from app.core.permissions import has_permission
 from app.modules.campaigns.attachment_service import to_attachment_out
 from app.modules.campaigns.attachments import extract_cid_references
+from app.modules.campaigns.cc_recipients import (
+    checked_copies,
+    max_recipients_per_email,
+    recipients_for_message,
+    validate_cc_bcc,
+)
 from app.modules.campaigns.repository import CampaignRepository
 from app.modules.campaigns.schemas import (
+    CopiesPreviewIn,
+    CopiesPreviewOut,
+    DroppedCopyOut,
     PreviewRecipientOut,
     PreviewRecipientsOut,
     SequenceOut,
@@ -23,6 +32,7 @@ from app.modules.campaigns.schemas import (
     SequenceStepsReorderIn,
     SequenceStepUpdateIn,
 )
+from app.modules.templates.rendering import DEFAULT_SAMPLE_DATA
 from app.modules.templates.sanitizer import sanitize_email_html
 from app.modules.templates.variables import validate_template_content
 
@@ -350,6 +360,9 @@ class SequenceService:
                 if paused
                 else 0
             ),
+            max_recipients_per_email=max_recipients_per_email(
+                campaign.get("email_cc"), campaign.get("email_bcc"), steps
+            ),
         )
 
     def list_preview_recipients(
@@ -444,6 +457,7 @@ class SequenceService:
                     "the new email after the last step they have received."
                 )
 
+        cc_warnings: list[str] = []
         if payload.kind == "EMAIL":
             if payload.wait_duration_minutes is not None:
                 raise AppError(
@@ -451,6 +465,13 @@ class SequenceService:
                     "wait_duration_minutes must not be set for an EMAIL step",
                     status_code=422,
                 )
+            step_cc, step_bcc, cc_warnings = checked_copies(
+                self.repo,
+                workspace_id=context.workspace_id,
+                campaign_id=campaign_id,
+                cc=payload.email_cc,
+                bcc=payload.email_bcc,
+            )
             subject, body, preheader, variable_schema = self._resolve_email_content(
                 context,
                 source_template_version_id=payload.source_template_version_id,
@@ -492,6 +513,9 @@ class SequenceService:
                 source_template_version_id=payload.source_template_version_id,
                 email_same_thread=payload.email_same_thread,
                 email_editor_mode=payload.email_editor_mode,
+                email_cc_mode=payload.email_cc_mode,
+                email_cc=step_cc,
+                email_bcc=step_bcc,
             )
         else:
             if payload.leading_wait_minutes is not None:
@@ -510,6 +534,9 @@ class SequenceService:
                 payload.email_subject
                 or payload.email_body_html
                 or payload.email_preheader
+                or payload.email_cc
+                or payload.email_bcc
+                or payload.email_cc_mode != "INHERIT"
             ):
                 raise AppError(
                     "validation_error",
@@ -537,7 +564,7 @@ class SequenceService:
                 operation="add_step",
                 step_id=UUID(str(row["id"])),
             )
-        return self._to_step_out(row)
+        return self._to_step_out(row).model_copy(update={"cc_warnings": cc_warnings})
 
     def update_step(
         self,
@@ -623,6 +650,9 @@ class SequenceService:
                 self._validate_cid_references(context, step_id, body)
             else:
                 subject, body, preheader, variable_schema = None, None, None, None
+            copies, cc_warnings = self._step_copies(
+                context, campaign_id, existing, payload
+            )
             row = self.repo.update_step(
                 workspace_id=context.workspace_id,
                 step_id=step_id,
@@ -640,8 +670,16 @@ class SequenceService:
                 ),
                 email_same_thread=payload.email_same_thread,
                 email_editor_mode=payload.email_editor_mode,
+                copies=copies,
             )
         else:
+            if {"email_cc_mode", "email_cc", "email_bcc"} & payload.model_fields_set:
+                raise AppError(
+                    "validation_error",
+                    "A WAIT step has no CC or BCC",
+                    status_code=422,
+                )
+            cc_warnings = []
             row = self.repo.update_step(
                 workspace_id=context.workspace_id,
                 step_id=step_id,
@@ -673,6 +711,91 @@ class SequenceService:
             self.repo.list_step_attachments(
                 workspace_id=context.workspace_id, step_id=step_id
             ),
+        ).model_copy(update={"cc_warnings": cc_warnings})
+
+    def _step_copies(
+        self,
+        context: WorkspaceContext,
+        campaign_id: UUID,
+        existing: RowMapping,
+        payload: SequenceStepUpdateIn,
+    ) -> tuple[dict[str, Any], list[str]]:
+        """The CC/BCC columns an EMAIL step update changes (ADR-0027 D1/D2)."""
+        copies: dict[str, Any] = {}
+        warnings: list[str] = []
+        if payload.email_cc is not None or payload.email_bcc is not None:
+            copies["email_cc"], copies["email_bcc"], warnings = checked_copies(
+                self.repo,
+                workspace_id=context.workspace_id,
+                campaign_id=campaign_id,
+                cc=(
+                    payload.email_cc
+                    if payload.email_cc is not None
+                    else existing["email_cc"]
+                ),
+                bcc=(
+                    payload.email_bcc
+                    if payload.email_bcc is not None
+                    else existing["email_bcc"]
+                ),
+            )
+        if payload.email_cc_mode is not None:
+            copies["email_cc_mode"] = payload.email_cc_mode
+        return copies, warnings
+
+    def preview_copies(
+        self,
+        context: WorkspaceContext,
+        campaign_id: UUID,
+        step_id: UUID,
+        payload: CopiesPreviewIn,
+    ) -> CopiesPreviewOut:
+        """ADR-0027 D12: the CC/BCC this step would be rendered with for one
+        lead (or sample data), and why any entry was left out. Suppressed
+        addresses and other leads are only checked when the email is sent."""
+        campaign = self._require_campaign(context, campaign_id)
+        step = self.repo.get_step(workspace_id=context.workspace_id, step_id=step_id)
+        if step is None or str(step["campaign_id"]) != str(campaign_id):
+            raise AppError("not_found", "Sequence step not found", status_code=404)
+        step_cc = payload.email_cc if payload.email_cc is not None else step["email_cc"]
+        step_bcc = (
+            payload.email_bcc if payload.email_bcc is not None else step["email_bcc"]
+        )
+        validate_cc_bcc(step_cc, step_bcc)
+        if payload.audience_member_id is not None:
+            member = self.repo.get_accepted_audience_member(
+                workspace_id=context.workspace_id,
+                campaign_id=campaign_id,
+                member_id=payload.audience_member_id,
+            )
+            if member is None:
+                raise AppError(
+                    "not_found", "Prospect not found in this campaign", status_code=404
+                )
+            variables = dict(member["frozen_variables"] or {})
+        else:
+            variables = dict(DEFAULT_SAMPLE_DATA)
+        mailboxes = self.repo.list_campaign_mailboxes(
+            workspace_id=context.workspace_id, campaign_id=campaign_id
+        )
+        result = recipients_for_message(
+            campaign_cc=campaign["email_cc"],
+            campaign_bcc=campaign["email_bcc"],
+            step_mode=payload.email_cc_mode or step["email_cc_mode"],
+            step_cc=step_cc,
+            step_bcc=step_bcc,
+            variables=variables,
+            to_address=str(variables.get("email") or ""),
+            sender_address=mailboxes[0]["original_address"] if mailboxes else None,
+        )
+        return CopiesPreviewOut(
+            cc=list(result.cc),
+            bcc=list(result.bcc),
+            dropped=[
+                DroppedCopyOut(field=d.field, entry=d.entry, reason=d.reason)
+                for d in result.dropped
+            ],
+            recipient_count=result.recipient_count,
         )
 
     def delete_step(
@@ -822,6 +945,9 @@ class SequenceService:
             source_template_version_id=source["source_template_version_id"],
             email_same_thread=bool(source.get("email_same_thread")),
             email_editor_mode=source.get("email_editor_mode") or "VISUAL",
+            email_cc_mode=source.get("email_cc_mode") or "INHERIT",
+            email_cc=source.get("email_cc") or [],
+            email_bcc=source.get("email_bcc") or [],
         )
         # Same storage objects and content ids: the copied body's image
         # references keep working without rewriting it.
@@ -979,6 +1105,9 @@ class SequenceService:
             email_preheader=row.get("email_preheader"),
             email_same_thread=bool(row.get("email_same_thread")),
             email_editor_mode=row.get("email_editor_mode") or "VISUAL",
+            email_cc_mode=row.get("email_cc_mode") or "INHERIT",
+            email_cc=list(row.get("email_cc") or []),
+            email_bcc=list(row.get("email_bcc") or []),
             attachments=[to_attachment_out(a) for a in attachments],
             email_variable_schema=row["email_variable_schema"],
             wait_duration_minutes=row["wait_duration_minutes"],

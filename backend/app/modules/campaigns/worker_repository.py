@@ -10,6 +10,7 @@ from uuid import UUID
 from sqlalchemy import RowMapping, text
 from sqlalchemy.orm import Session
 
+from app.modules.campaigns.cc_recipients import max_recipients_per_email
 from app.modules.leads.fields import PROFILE_FIELD_NAMES
 from app.modules.templates.rendering import build_lead_render_context
 
@@ -549,6 +550,42 @@ class CampaignWorkerRepository:
             .all()
         )
         return list(rows)
+
+    def max_recipients_per_email(
+        self, *, workspace_id: UUID, campaign_id: UUID
+    ) -> int:
+        """To + the most CC/BCC any of the campaign's emails is configured with
+        (ADR-0027 D7), for pacing. 1 when it has none."""
+        _safe_set_role(self.session, "app_worker_general")
+        params = {"workspace_id": str(workspace_id), "campaign_id": str(campaign_id)}
+        campaign = (
+            self.session.execute(
+                text(
+                    "SELECT email_cc, email_bcc FROM campaigns "
+                    "WHERE workspace_id = :workspace_id AND id = :campaign_id"
+                ),
+                params,
+            )
+            .mappings()
+            .first()
+        )
+        if campaign is None:
+            return 1
+        steps = (
+            self.session.execute(
+                text(
+                    "SELECT kind, email_cc_mode, email_cc, email_bcc "
+                    "FROM sequence_steps "
+                    "WHERE workspace_id = :workspace_id AND campaign_id = :campaign_id"
+                ),
+                params,
+            )
+            .mappings()
+            .all()
+        )
+        return max_recipients_per_email(
+            campaign["email_cc"], campaign["email_bcc"], steps
+        )
 
     def list_mailbox_limit_policies(
         self, *, workspace_id: UUID, mailbox_ids: list[UUID]

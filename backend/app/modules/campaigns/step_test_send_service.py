@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import WorkspaceContext
 from app.core.errors import AppError
 from app.modules.campaigns.attachment_service import default_storage_client
+from app.modules.campaigns.cc_recipients import validate_typed_addresses
 from app.modules.campaigns.message_rendering import render_step_content, reply_subject
 from app.modules.campaigns.repository import CampaignRepository
 from app.modules.campaigns.schemas import StepTestSendIn
@@ -164,6 +165,13 @@ class StepTestSendService:
                 status_code=422,
             )
 
+        # ADR-0027 D12: only addresses typed in the dialog, and only when asked.
+        test_cc, test_bcc = (
+            validate_typed_addresses(payload.test_cc, payload.test_bcc)
+            if payload.include_cc_bcc
+            else ([], [])
+        )
+
         if payload.audience_member_id is not None:
             member = self.repo.get_accepted_audience_member(
                 workspace_id=context.workspace_id,
@@ -227,8 +235,13 @@ class StepTestSendService:
 
         # Binds the idempotency receipt to this step and this exact content, so
         # the same key is never reused for a different message.
+        copies = (
+            f"\x00cc:{','.join(test_cc)}\x00bcc:{','.join(test_bcc)}"
+            if test_cc or test_bcc
+            else ""
+        )
         fingerprint = hashlib.sha256(
-            f"{step_id}\x00{test_subject}\x00{rendered.body_html}".encode()
+            f"{step_id}\x00{test_subject}\x00{rendered.body_html}{copies}".encode()
         ).hexdigest()
 
         mailbox_service = MailboxService(MailboxRepository(self.session))
@@ -243,4 +256,6 @@ class StepTestSendService:
             operation="campaign.step_test_send",
             payload_fingerprint=fingerprint,
             attachments=attachments,
+            cc_addresses=test_cc,
+            bcc_addresses=test_bcc,
         )
