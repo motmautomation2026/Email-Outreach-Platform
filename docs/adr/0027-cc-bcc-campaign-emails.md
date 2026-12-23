@@ -62,7 +62,7 @@ In the send authorization transaction (where the lead's own suppression is check
 | is the destination of **another** enrollment in the same campaign | `other_lead` |
 | fails `validate_header_value` / `normalize_email` | `invalid` |
 
-Dropping never fails the send. The lists actually used are stored on the attempt (`message_attempts.cc_addresses`, `bcc_addresses`) when the attempt is inserted, before the provider call, so an UNKNOWN_OUTCOME attempt still records who may have received it. Inbox display, reply corroboration and bounce attribution read the attempt's lists.
+Dropping never fails the send. The same filters already run at render, so the frozen lists on the message are what is sent unless something changed in between (typically a new suppression); a send-time drop is logged with the message id, reason and count, and the capacity debit's `quantity` (D7) records how many recipients the attempt was sent to. Inbox display, reply corroboration and bounce attribution read the message's lists (a dropped address never received the email, so it can neither reply nor bounce). *Implementation note:* an earlier draft also stored the lists on `message_attempts`; that was dropped because it duplicated the message's lists and widened erasure for no extra evidence.
 
 ### D5 Providers
 
@@ -125,8 +125,8 @@ All new columns default empty / `INHERIT` / `true`; digests and MIME include CC/
 
 ### D15 Data, security, erasure
 
-- Migration 0058: the columns above with CHECKs (cardinality ≤ 5, mode values); `app_api` INSERT/UPDATE column grants on `campaigns`/`sequence_steps` like 0048/0055; `app_worker_general` INSERT on the `messages` columns (no UPDATE); `app_worker_send` INSERT on the `message_attempts` columns; snapshot guard updated; `app_guard_campaign_snapshot` updated (D11); RLS unchanged (new columns on existing tables already under workspace RLS).
-- Lead erasure and purge clear `messages.cc_addresses/bcc_addresses` and the attempt lists for the erased lead, because a resolved variable may hold the lead's personal data (the 0033 functions are updated in 0058).
+- Migration 0058: the columns above with CHECKs (cardinality ≤ 5, mode values); `app_api` INSERT/UPDATE column grants on `campaigns`/`sequence_steps` like 0048/0055; `app_worker_general` INSERT/UPDATE (render and the paused re-render) and `app_api` INSERT (test sends) on the `messages` columns, `app_erasure` UPDATE; snapshot guard updated; `app_guard_campaign_snapshot` updated (D11); RLS unchanged (new columns on existing tables already under workspace RLS).
+- Lead and campaign erasure clear `messages.cc_addresses/bcc_addresses` (`app_erase_recipient_records`); purge deletes the messages, because a resolved variable may hold the lead's personal data (the 0033 functions are updated in 0058).
 - Addresses are never logged in full; logs carry the message id, the reason and a count.
 
 ## Alternatives considered
