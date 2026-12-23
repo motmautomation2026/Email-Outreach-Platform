@@ -104,7 +104,8 @@ class PreflightService:
         warnings: list[PreflightIssue] = []
 
         self._check_resume_mailboxes(context, campaign_id, errors, warnings)
-        # CC/BCC and mailbox limits may both have changed while paused.
+        # CC/BCC, mailboxes and their limits may all have changed while paused.
+        self._check_copies(context, campaign, errors, warnings)
         self._check_recipient_caps(context, campaign, errors)
         self._check_settings(campaign, errors)
         if campaign["current_settings_id"] is not None:
@@ -459,6 +460,8 @@ class PreflightService:
         """ADR-0027: every CC/BCC configuration re-checked against the mailboxes
         assigned now (one added after the save may be copied), the lead-overlap
         warning, and BCC refused on Gmail when GMAIL_BCC_ALLOWED is off (D5)."""
+        if "email_cc" not in campaign:  # before 0058: nothing can be configured
+            return
         campaign_id = UUID(str(campaign["id"]))
         sequence = self.repo.get_sequence(
             workspace_id=context.workspace_id, campaign_id=campaign_id

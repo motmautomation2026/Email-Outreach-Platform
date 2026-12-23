@@ -126,6 +126,19 @@ describe("SendingLimitsCard", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows why a limit too low for a campaign's CC/BCC was refused", async () => {
+    getMailboxLimits.mockResolvedValue(BASE);
+    const why = "This limit is too low for emails with CC/BCC in: Q1 outreach (3 recipients).";
+    setMailboxLimits.mockRejectedValue(new ApiError(why, 409, "state_conflict", null));
+    const user = userEvent.setup();
+    renderCard();
+
+    await screen.findByLabelText("Emails per day");
+    await user.click(screen.getByRole("button", { name: /save limits/i }));
+
+    expect(await screen.findByText(why)).toBeInTheDocument();
+  });
+
   it("says so when the limits cannot be loaded", async () => {
     getMailboxLimits.mockRejectedValue(new Error("boom"));
     renderCard();

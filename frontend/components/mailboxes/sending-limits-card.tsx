@@ -73,7 +73,7 @@ export function SendingLimitsCard({
         text:
           err instanceof ApiError && err.status === 403
             ? "You don't have permission to change sending limits."
-            : err instanceof ApiError && err.status === 422
+            : err instanceof ApiError && (err.status === 422 || err.status === 409)
               ? err.message || "Those limits aren't valid."
               : "We couldn't save the limits. Please try again.",
       });

@@ -11,6 +11,7 @@ from app.api.deps import WorkspaceContext
 from app.core.audit import record_user_audit
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.modules.campaigns.cc_recipients import max_recipients_per_email
 from app.modules.rate_limit.schemas import RatePolicySpec, RateScopeKind
 
 # The unit the send path reserves capacity in (sending/service.py CAPACITY_UNIT;
@@ -166,10 +167,60 @@ class MailboxLimitsService:
         )
         return self._out(row)
 
+    def _refuse_below_copied_campaigns(
+        self, workspace_id: UUID, mailbox_id: UUID, daily_cap: int
+    ) -> None:
+        """ADR-0027 D7: a mailbox limit counts recipients. Below the To + CC + BCC
+        of an activated campaign's emails, the limiter could never send them, so
+        the save is refused. Drafts are checked by preflight at activation."""
+        campaigns = self.session.execute(
+            text(
+                """
+                SELECT c.name, c.email_cc, c.email_bcc,
+                       COALESCE(pg_catalog.array_agg(pg_catalog.jsonb_build_object(
+                           'kind', ss.kind, 'email_cc_mode', ss.email_cc_mode,
+                           'email_cc', ss.email_cc, 'email_bcc', ss.email_bcc))
+                         FILTER (WHERE ss.id IS NOT NULL), '{}') AS steps
+                FROM public.campaign_mailboxes cm
+                JOIN public.campaigns c
+                  ON c.workspace_id = cm.workspace_id AND c.id = cm.campaign_id
+                LEFT JOIN public.sequence_steps ss
+                  ON ss.workspace_id = c.workspace_id
+                 AND ss.sequence_id = c.activated_sequence_id
+                WHERE cm.workspace_id = :workspace_id AND cm.mailbox_id = :mailbox_id
+                  AND c.status IN ('SCHEDULED', 'RUNNING', 'PAUSED')
+                GROUP BY c.id, c.name, c.email_cc, c.email_bcc
+                """
+            ),
+            {"workspace_id": str(workspace_id), "mailbox_id": str(mailbox_id)},
+        ).mappings()
+        blocked = sorted(
+            (row["name"], needed)
+            for row in campaigns
+            if (
+                needed := max_recipients_per_email(
+                    row["email_cc"], row["email_bcc"], row["steps"]
+                )
+            )
+            > daily_cap
+        )
+        if blocked:
+            names = ", ".join(f"{name} ({n} recipients)" for name, n in blocked)
+            raise AppError(
+                "state_conflict",
+                f"This limit is too low for emails with CC/BCC in: {names}. Each "
+                "email counts every recipient, so it could never be sent. Raise "
+                "the limit, or remove CC/BCC from those campaigns first.",
+                status_code=409,
+            )
+
     def set(
         self, context: WorkspaceContext, mailbox_id: UUID, payload: MailboxLimitsIn
     ) -> MailboxLimitsOut:
         self._require_mailbox(context.workspace_id, mailbox_id)
+        self._refuse_below_copied_campaigns(
+            context.workspace_id, mailbox_id, payload.daily_cap
+        )
         row = (
             self.session.execute(
                 _UPSERT_LIMIT,

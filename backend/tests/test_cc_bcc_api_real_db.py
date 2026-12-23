@@ -346,3 +346,101 @@ class TestInboxAndPacing:
             ) == 3
         finally:
             session.close()
+
+
+# --- Review follow-ups F3/F4: limits and CC/BCC re-checked for activated campaigns ---
+
+
+def set_mailbox_cap(su, w, cap: int) -> None:
+    su.execute("DELETE FROM public.tenant_rate_policies WHERE mailbox_id=%s AND kind='MAILBOX'", [w.mailbox_id])
+    su.execute(
+        "INSERT INTO public.tenant_rate_policies (workspace_id, mailbox_id, kind, unit, window_seconds, limit_value, window_kind, min_spacing_seconds) "
+        "VALUES (%s,%s,'MAILBOX','MESSAGE',86400,%s,'ROLLING',0)",
+        [w.ws, w.mailbox_id, cap],
+    )
+
+
+def paused_with(session_factory, su, **copies):
+    w = world(su, status="PAUSED")
+    su.execute("UPDATE public.campaigns SET paused_at=now() WHERE id=%s", [w.campaign_id])
+    update(session_factory, su, w, **copies)
+    return w
+
+
+def resume_codes(session_factory, w) -> set[str]:
+    from app.modules.campaigns.repository import CampaignRepository
+
+    def run(s, c):
+        row = CampaignRepository(s).get_campaign(workspace_id=c.workspace_id, campaign_id=w.campaign_id)
+        return PreflightService(s).run_for_resume(c, row)
+
+    result = call(session_factory, w, run)
+    return {e.code for e in result.errors}
+
+
+def set_limit(session_factory, w, cap: int):
+    from app.modules.rate_limit.policy_service import (
+        MailboxLimitsIn,
+        MailboxLimitsService,
+    )
+
+    return call(
+        session_factory, w,
+        lambda s, c: MailboxLimitsService(s).set(c, w.mailbox_id, MailboxLimitsIn(daily_cap=cap, min_spacing_seconds=0)),
+    )
+
+
+class TestResumeRechecksCopies:
+    def test_gmail_bcc_added_while_paused_fails_resume(self, session_factory, su, monkeypatch):
+        w = paused_with(session_factory, su, email_bcc=["audit@client.test"])
+        su.execute("SET session_replication_role = replica")
+        su.execute("UPDATE public.mailboxes SET provider='GMAIL' WHERE id=%s", [w.mailbox_id])
+        su.execute("SET session_replication_role = origin")
+        monkeypatch.setattr("app.modules.campaigns.preflight.unsubscribe_ready", lambda s: True)
+        assert "copies_gmail_bcc_refused" not in resume_codes(session_factory, w)
+        monkeypatch.setattr(Settings.current(), "gmail_bcc_allowed", False)
+        assert "copies_gmail_bcc_refused" in resume_codes(session_factory, w)
+
+    def test_a_copied_mailbox_fails_resume(self, session_factory, su, monkeypatch):
+        w = paused_with(session_factory, su, email_cc=["other@acme.test"])
+        su.execute("SET session_replication_role = replica")
+        su.execute("UPDATE public.mailboxes SET original_address='other@acme.test' WHERE id=%s", [w.mailbox_id])
+        su.execute("SET session_replication_role = origin")
+        monkeypatch.setattr("app.modules.campaigns.preflight.unsubscribe_ready", lambda s: True)
+        assert "copies_invalid" in resume_codes(session_factory, w)
+
+    def test_cc_added_while_paused_above_the_limit_fails_resume(self, session_factory, su, monkeypatch):
+        w = paused_with(session_factory, su, email_cc=["a@client.test", "b@client.test"])
+        set_mailbox_cap(su, w, 2)
+        monkeypatch.setattr("app.modules.campaigns.preflight.unsubscribe_ready", lambda s: True)
+        assert "copies_exceed_mailbox_limit" in resume_codes(session_factory, w)
+        set_mailbox_cap(su, w, 3)
+        assert "copies_exceed_mailbox_limit" not in resume_codes(session_factory, w)
+
+
+class TestLoweringAMailboxLimit:
+    @pytest.mark.parametrize("status", ["PAUSED", "RUNNING"])
+    def test_refused_below_an_activated_campaigns_recipients(self, session_factory, su, status):
+        w = paused_with(session_factory, su, email_cc=["a@client.test", "b@client.test"])  # 3 recipients
+        if status == "RUNNING":
+            su.execute("UPDATE public.campaigns SET status='RUNNING', paused_at=NULL WHERE id=%s", [w.campaign_id])
+        set_mailbox_cap(su, w, 50)
+        name = su.execute("SELECT name FROM public.campaigns WHERE id=%s", [w.campaign_id]).fetchone()[0]
+
+        with pytest.raises(AppError) as exc:
+            set_limit(session_factory, w, 2)
+        assert exc.value.status_code == 409 and name in exc.value.message
+        cap = su.execute("SELECT limit_value FROM public.tenant_rate_policies WHERE mailbox_id=%s AND kind='MAILBOX'", [w.mailbox_id]).fetchone()[0]
+        assert cap == 50  # nothing saved
+
+        assert set_limit(session_factory, w, 3).daily_cap == 3
+
+    def test_no_copies_or_a_draft_never_blocks(self, session_factory, su):
+        w = world(su)  # RUNNING, no CC/BCC
+        set_mailbox_cap(su, w, 50)
+        assert set_limit(session_factory, w, 1).daily_cap == 1
+
+        d = draft(su)  # drafts are checked by preflight at activation
+        update(session_factory, su, d, email_cc=["a@client.test", "b@client.test"])
+        set_mailbox_cap(su, d, 50)
+        assert set_limit(session_factory, d, 1).daily_cap == 1
