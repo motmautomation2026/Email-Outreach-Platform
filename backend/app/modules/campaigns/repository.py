@@ -1322,6 +1322,29 @@ class CampaignRepository:
         )
         return rows
 
+    def smallest_mailbox_caps(
+        self, *, workspace_id: UUID, campaign_id: UUID
+    ) -> dict[str, int]:
+        """Each campaign mailbox's smallest MAILBOX limit (ADR-0027 D7): a CC'd
+        email needs that many recipient units free in one window."""
+        rows = self.session.execute(
+            text(
+                """
+                SELECT m.original_address, MIN(p.limit_value) AS cap
+                FROM campaign_mailboxes cm
+                JOIN mailboxes m
+                  ON m.workspace_id = cm.workspace_id AND m.id = cm.mailbox_id
+                JOIN tenant_rate_policies p
+                  ON p.workspace_id = cm.workspace_id AND p.mailbox_id = cm.mailbox_id
+                 AND p.kind = 'MAILBOX'
+                WHERE cm.workspace_id = :workspace_id AND cm.campaign_id = :campaign_id
+                GROUP BY m.original_address
+                """
+            ),
+            {"workspace_id": str(workspace_id), "campaign_id": str(campaign_id)},
+        ).all()
+        return {str(r[0]): int(r[1]) for r in rows}
+
     def insert_campaign_mailbox(
         self,
         *,

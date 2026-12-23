@@ -281,6 +281,22 @@ class TestPreviewAndPreflight:
         result = call(session_factory, w, lambda s, c: PreflightService(s).run(c, w.campaign_id))
         assert "copies_invalid" in {e.code for e in result.errors}
 
+    def test_a_mailbox_limit_below_the_recipients_per_email_fails_preflight(self, session_factory, su, monkeypatch):
+        # 1 + 2 CC + 1 BCC = 4 recipients; a limit of 3 could never send one.
+        w = draft(su)
+        update(session_factory, su, w, email_cc=["a@client.test", "b@client.test"], email_bcc=["c@client.test"])
+        su.execute(
+            "INSERT INTO public.tenant_rate_policies (workspace_id, mailbox_id, kind, unit, window_seconds, limit_value, window_kind, min_spacing_seconds) "
+            "VALUES (%s,%s,'MAILBOX','MESSAGE',86400,3,'ROLLING',0)",
+            [w.ws, w.mailbox_id],
+        )
+        monkeypatch.setattr("app.modules.campaigns.preflight.unsubscribe_ready", lambda s: True)
+        run = lambda s, c: PreflightService(s).run(c, w.campaign_id)  # noqa: E731
+        assert "copies_exceed_mailbox_limit" in {e.code for e in call(session_factory, w, run).errors}
+
+        su.execute("UPDATE public.tenant_rate_policies SET limit_value=4 WHERE mailbox_id=%s", [w.mailbox_id])
+        assert "copies_exceed_mailbox_limit" not in {e.code for e in call(session_factory, w, run).errors}
+
     def test_no_copies_no_new_issues(self, session_factory, su, monkeypatch):
         w = draft(su)
         monkeypatch.setattr("app.modules.campaigns.preflight.unsubscribe_ready", lambda s: True)

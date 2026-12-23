@@ -17,6 +17,7 @@ from app.modules.campaigns.cc_recipients import (
     GMAIL_BCC_REFUSED,
     checked_copies,
     effective_cc_bcc,
+    max_recipients_per_email,
 )
 from app.modules.campaigns.mailbox_service import CampaignMailboxService
 from app.modules.campaigns.repository import CampaignRepository
@@ -83,6 +84,7 @@ class PreflightService:
             self._check_personalization(context, campaign, errors, warnings)
         self._check_mailboxes(context, campaign_id, errors, warnings)
         self._check_copies(context, campaign, errors, warnings)
+        self._check_recipient_caps(context, campaign, errors)
         self._check_audience(context, campaign_id, errors, warnings)
         self._check_settings(campaign, errors)
         self._check_compliance(context, errors)
@@ -102,6 +104,8 @@ class PreflightService:
         warnings: list[PreflightIssue] = []
 
         self._check_resume_mailboxes(context, campaign_id, errors, warnings)
+        # CC/BCC and mailbox limits may both have changed while paused.
+        self._check_recipient_caps(context, campaign, errors)
         self._check_settings(campaign, errors)
         if campaign["current_settings_id"] is not None:
             self._check_resume_window(context, campaign, errors)
@@ -526,6 +530,49 @@ class PreflightService:
                         code="copies_gmail_bcc_refused",
                         message=GMAIL_BCC_REFUSED,
                         field_path="campaign.email_bcc",
+                    )
+                )
+
+    def _check_recipient_caps(
+        self,
+        context: WorkspaceContext,
+        campaign: RowMapping,
+        errors: list[PreflightIssue],
+    ) -> None:
+        """ADR-0027 D7: a mailbox limit counts recipients, so a limit below one
+        email's recipients can never be met and the limiter would defer those
+        emails forever. Refuse it here instead."""
+        campaign_id = UUID(str(campaign["id"]))
+        sequence = self.repo.get_sequence(
+            workspace_id=context.workspace_id, campaign_id=campaign_id
+        )
+        steps = (
+            self.repo.list_steps_ordered(
+                workspace_id=context.workspace_id,
+                sequence_id=UUID(str(sequence["id"])),
+            )
+            if sequence is not None
+            else []
+        )
+        needed = max_recipients_per_email(
+            campaign.get("email_cc"), campaign.get("email_bcc"), steps
+        )
+        if needed <= 1:
+            return
+        caps = self.repo.smallest_mailbox_caps(
+            workspace_id=context.workspace_id, campaign_id=campaign_id
+        )
+        for address, cap in caps.items():
+            if cap < needed:
+                errors.append(
+                    PreflightIssue(
+                        code="copies_exceed_mailbox_limit",
+                        message=(
+                            f"Each email goes to {needed} recipients (with CC/BCC), "
+                            f"but {address} may send to only {cap}. Raise its "
+                            "limit or copy fewer people."
+                        ),
+                        field_path="campaign.email_cc",
                     )
                 )
 
