@@ -136,6 +136,28 @@ def test_smtp_without_cc_sends_to_the_lead_only(monkeypatch: pytest.MonkeyPatch)
     assert rcpt == ["lead@example.com"] and _stable(raw) == GOLDEN_MIME
 
 
+@pytest.mark.parametrize(
+    ("refused", "status"),
+    [
+        # The lead refused while a copy is accepted: smtplib does not raise.
+        ({"lead@example.com": (550, b"no such user")}, "DEFINITIVELY_REJECTED"),
+        # Only a copy refused: the lead got the email.
+        ({"pa@example.com": (550, b"no such user")}, "ACCEPTED"),
+    ],
+)
+def test_smtp_lead_refused_while_a_copy_is_accepted_is_a_rejection(
+    monkeypatch: pytest.MonkeyPatch, refused: dict, status: str
+) -> None:
+    conn = _Conn()
+    monkeypatch.setattr(conn, "send_message", lambda *a, **k: refused)
+    monkeypatch.setattr(SmtpProvider, "_connect_and_auth", lambda self, credential: conn)
+    monkeypatch.setattr(smtp_module, "_safe_quit", lambda c: None)
+    result = SmtpProvider().send_message({}, COPIED)
+    assert result.status == status
+    if status != "ACCEPTED":
+        assert result.error_code == "recipient_refused"
+
+
 # --- Microsoft Graph -----------------------------------------------------------------
 
 

@@ -277,7 +277,7 @@ class SmtpProvider(EmailProvider):
         # connection loss/timeout with no final response is genuinely
         # ambiguous (message may have been accepted before the drop).
         try:
-            conn.send_message(
+            refused = conn.send_message(
                 msg,
                 from_addr=envelope.from_address,
                 to_addrs=[
@@ -311,6 +311,15 @@ class SmtpProvider(EmailProvider):
             )
 
         _safe_quit(conn)
+        # smtplib raises only when EVERY recipient is refused. With CC/BCC
+        # (ADR-0027) the lead's address can be refused while a copy is accepted:
+        # that is still the lead's rejection, as it was before copies existed.
+        if envelope.to_address in (refused or {}):
+            return ProviderSendResult(
+                status="DEFINITIVELY_REJECTED",
+                error_category=ErrorCategory.PERMANENT_RECIPIENT_FAILURE,
+                error_code="recipient_refused",
+            )
         # SMTP returns no provider id, so the Message-ID we set is the only
         # handle for correlating replies/bounces (and the acceptance evidence).
         return ProviderSendResult(
