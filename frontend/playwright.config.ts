@@ -47,6 +47,8 @@ export default defineConfig({
         NEXT_PUBLIC_SUPABASE_URL: MOCK,
         NEXT_PUBLIC_SUPABASE_ANON_KEY: "e2e-anon-key",
         NEXT_TELEMETRY_DISABLED: "1",
+        // E2E_NEW_EMAIL_EDITOR=true runs the app with the document editor (I-100).
+        NEXT_PUBLIC_NEW_EMAIL_EDITOR: process.env.E2E_NEW_EMAIL_EDITOR ?? "",
       },
     },
   ],

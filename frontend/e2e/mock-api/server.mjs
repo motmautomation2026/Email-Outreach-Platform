@@ -12,6 +12,7 @@
 //   POST /__reset    -> back to the initial state; body {"scenario": "..."} picks a variant
 //   GET  /__requests -> every request received, for assertions about what the UI sent
 
+import { readFileSync } from "node:fs";
 import http from "node:http";
 
 const PORT = Number(process.argv[2] ?? process.env.MOCK_API_PORT ?? 4010);
@@ -33,8 +34,16 @@ const uid = () => `b0000000-0000-4000-8000-${String(++counter).padStart(12, "0")
 let state;
 let requests;
 
+// The "editor" scenario (I-100 document editor): a paused campaign whose unsent
+// step 2 holds a production-modelled email as an HTML step.
+const STANCOR = readFileSync(
+  new URL("../../../tests/fixtures/email-editor/stancor-two-column.html", import.meta.url),
+  "utf8",
+);
+
 function initialState(scenario = "standard") {
   const hyper = scenario === "hyper";
+  const editor = scenario === "editor";
   const step = (id, position, kind, extra) => ({
     id,
     sequence_id: SEQUENCE,
@@ -63,7 +72,7 @@ function initialState(scenario = "standard") {
       name: "Founders outreach",
       description: null,
       creator_id: USER,
-      status: "RUNNING",
+      status: editor ? "PAUSED" : "RUNNING",
       campaign_type: hyper ? "HYPER_PERSONALIZED" : "STANDARD",
       start_at: null,
       draft_sequence_id: SEQUENCE,
@@ -74,7 +83,7 @@ function initialState(scenario = "standard") {
       error_reason: null,
       is_activated: true,
       erased_at: null,
-      paused_at: null,
+      paused_at: editor ? NOW() : null,
       paused_total_seconds: 0,
       last_resumed_at: null,
       outstanding_attempts: null,
@@ -94,7 +103,8 @@ function initialState(scenario = "standard") {
       step(WAIT, 2, "WAIT", { wait_duration_minutes: 2880 }),
       step(STEP2, 3, "EMAIL", {
         email_subject: "A different angle",
-        email_body_html: "<p>Following up, {{first_name}}.</p>",
+        email_body_html: editor ? STANCOR : "<p>Following up, {{first_name}}.</p>",
+        ...(editor ? { email_editor_mode: "HTML" } : {}),
         // Nobody has reached this step yet in a standard campaign; a personalized one has
         // its follow-ups planned (but not yet written) for the leads that were sent step 1.
         sent: 0,
@@ -489,7 +499,7 @@ async function route(req, res) {
         "Emails for this step have already been written, so its wording can't change.",
       );
     }
-    for (const key of ["email_subject", "email_body_html", "email_preheader", "wait_duration_minutes"]) {
+    for (const key of ["email_subject", "email_body_html", "email_preheader", "email_editor_mode", "wait_duration_minutes"]) {
       if (payload[key] !== undefined && payload[key] !== null) step[key] = payload[key];
     }
     step.version += 1;

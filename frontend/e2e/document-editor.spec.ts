@@ -1,0 +1,205 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+
+// I-100 / ADR-0029: the document email editor in a real browser (Chromium's own
+// editing: typing, bold, insertHTML, Enter), against the stateful mock in
+// e2e/mock-api ("editor" scenario: a paused campaign whose unsent step 2 holds
+// the Stancor fixture as an HTML step). No database, mailbox or email.
+//
+//   E2E_NEW_EMAIL_EDITOR=true npx playwright test e2e/document-editor.spec.ts
+
+test.skip(process.env.E2E_NEW_EMAIL_EDITOR !== "true", "needs E2E_NEW_EMAIL_EDITOR=true");
+
+const MOCK = `http://127.0.0.1:${process.env.MOCK_API_PORT ?? 4010}`;
+const WORKSPACE = "11111111-1111-4111-8111-111111111111";
+const CAMPAIGN = "33333333-3333-4333-8333-333333333333";
+const STEP2 = "a0000000-0000-4000-8000-000000000003";
+const STANCOR = readFileSync(
+  path.resolve(__dirname, "../../tests/fixtures/email-editor/stancor-two-column.html"),
+  "utf8",
+);
+
+function base64Url(value: string): string {
+  return Buffer.from(value, "utf8").toString("base64url");
+}
+
+async function signIn(context: BrowserContext) {
+  const jwt = [
+    base64Url(JSON.stringify({ alg: "none", typ: "JWT" })),
+    base64Url(
+      JSON.stringify({ sub: "22222222-2222-4222-8222-222222222222", role: "authenticated", aud: "authenticated", exp: 4_102_444_800 }),
+    ),
+    "signature",
+  ].join(".");
+  const session = {
+    access_token: jwt,
+    refresh_token: "refresh",
+    token_type: "bearer",
+    expires_in: 3_600_000,
+    expires_at: 4_102_444_800,
+    user: {
+      id: "22222222-2222-4222-8222-222222222222",
+      aud: "authenticated",
+      role: "authenticated",
+      email: "manager@example.test",
+      app_metadata: {},
+      user_metadata: {},
+      created_at: "2026-01-01T00:00:00Z",
+    },
+  };
+  await context.addCookies([
+    { name: "sb-127-auth-token", value: `base64-${base64Url(JSON.stringify(session))}`, domain: "127.0.0.1", path: "/" },
+  ]);
+  await context.addInitScript((id) => window.localStorage.setItem("active-workspace-id", id), WORKSPACE);
+}
+
+type SavedStep = { email_body_html: string; email_editor_mode: string };
+
+async function lastSavedBody(): Promise<SavedStep> {
+  const requests = (await (await fetch(`${MOCK}/__requests`)).json()) as { method: string; path: string; body: SavedStep }[];
+  const patch = requests.filter((r) => r.method === "PATCH" && r.path.includes(`/sequence/steps/${STEP2}`)).at(-1);
+  if (!patch) throw new Error("no PATCH of step 2 was sent");
+  return patch.body;
+}
+
+async function openStep2(page: Page) {
+  await page.goto(`/app/campaigns/${CAMPAIGN}/sequence`);
+  await page.getByRole("article", { name: "Step 2: Email" }).getByRole("button", { name: /edit/i }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.frameLocator('iframe[title="Email body"]').locator("body")).toContainText("Worth a short call");
+  return dialog;
+}
+
+async function save(dialog: ReturnType<Page["getByRole"]>) {
+  await dialog.getByRole("button", { name: /^save$/i }).click();
+  await expect(dialog).toBeHidden();
+}
+
+function features(page: Page, html: string) {
+  return page.evaluate((h) => {
+    const d = new DOMParser().parseFromString(h, "text/html");
+    const q = (s: string) => d.querySelectorAll(s).length;
+    return { table: q("table"), td: q("td"), img: q("img"), a: q("a[href]"), style: q("[style]"), font: q("font"), cls: q("[class]") };
+  }, html);
+}
+
+test.beforeEach(async ({ context }) => {
+  await signIn(context);
+  await fetch(`${MOCK}/__reset`, { method: "POST", body: JSON.stringify({ scenario: "editor" }) });
+});
+
+test("opening and closing changes nothing; typing changes only the typed text", async ({ page }) => {
+  const dialog = await openStep2(page);
+  await expect(dialog.getByRole("button", { name: /^save$/i })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: /edit html source|switch to visual|edit text/i })).toHaveCount(0);
+
+  const body = dialog.frameLocator('iframe[title="Email body"]');
+  await body.getByText("Worth a short call this week?").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" Or next?");
+  await save(dialog);
+  const saved = await lastSavedBody();
+  expect(saved.email_editor_mode).toBe("HTML");
+  const expected = (space: string) =>
+    STANCOR.replace("Worth a short call this week?", `Worth a short call this week?${space}Or next?`);
+  expect([expected(" "), expected("&nbsp;")]).toContain(saved.email_body_html);
+});
+
+test("bold, a button and an Instantly paste keep every table, style and link", async ({ page }) => {
+  const dialog = await openStep2(page);
+  const body = dialog.frameLocator('iframe[title="Email body"]');
+  await body.getByText(/structural steel sections/).dblclick({ position: { x: 5, y: 5 } });
+  await dialog.getByRole("button", { name: "Text formatting" }).click();
+  await page.getByRole("button", { name: "Bold" }).click();
+  await page.keyboard.press("Escape");
+
+  await body.getByText("Worth a short call this week?").click();
+  await page.keyboard.press("End");
+  await dialog.getByRole("button", { name: "Button", exact: true }).click();
+  await page.getByLabel("Button text").fill("Book a call");
+  await page.getByLabel("Button link").fill("example.com/book");
+  await page.getByRole("button", { name: "Insert button" }).click();
+
+  // Paste HTML copied from Instantly (real ClipboardEvent with a DataTransfer).
+  await body.getByText("Kind regards,").click();
+  await page.keyboard.press("End");
+  await body.locator("body").evaluate((el) => {
+    const data = new DataTransfer();
+    data.setData("text/html", "<!--StartFragment--> <b>{{firstName}}</b> of {{companyName}}<!--EndFragment-->");
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+  await save(dialog);
+
+  const saved = (await lastSavedBody()).email_body_html;
+  expect(saved).toMatch(/<b>We ?<\/b>/); // the bolded word
+  // Inserted exactly as written (no style rewriting by the browser).
+  expect(saved).toContain(
+    'style="display:inline-block;padding:12px 24px;font-family:Arial,Helvetica,sans-serif;font-size:16px;font-weight:bold;line-height:20px;color:#ffffff;text-decoration:none;border-radius:6px;background-color:#2563eb;"',
+  );
+  expect(saved).toContain("<!--[if mso]><v:roundrect");
+  expect(saved).toContain('href="https://example.com/book"');
+  expect(saved).toContain("<b>{{first_name}}</b> of {{company}}");
+  const before = await features(page, STANCOR);
+  const after = await features(page, saved);
+  // The button adds one table and cell, a link and styled elements; nothing is lost.
+  expect(after.table).toBe(before.table + 1);
+  expect(after.td).toBe(before.td + 1);
+  expect(after.a).toBe(before.a + 1);
+  expect(after.img).toBe(before.img);
+  expect(after.font).toBe(before.font);
+  expect(after.cls).toBeGreaterThanOrEqual(before.cls);
+  expect(after.style).toBeGreaterThan(before.style);
+});
+
+test("Enter makes <p> lines and blank lines are <p><br></p> (I-83)", async ({ page }) => {
+  const dialog = await openStep2(page);
+  await dialog.getByRole("button", { name: "Code view" }).click();
+  await dialog.getByLabel("HTML source").fill("");
+  await dialog.getByRole("button", { name: "Back to the editor" }).click();
+  await dialog.frameLocator('iframe[title="Email body"]').locator("body").click();
+  await page.keyboard.type("Line one");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("Line two");
+  await save(dialog);
+  expect((await lastSavedBody()).email_body_html).toBe("<p>Line one</p><p><br></p><p>Line two</p>");
+});
+
+test("typing in a 50 KB email stays fast", async ({ page }) => {
+  const dialog = await openStep2(page);
+  let large = "";
+  while (large.length < 50 * 1024) large += STANCOR;
+  await dialog.getByRole("button", { name: "Code view" }).click();
+  await dialog.getByLabel("HTML source").fill(large);
+  await dialog.getByRole("button", { name: "Back to the editor" }).click();
+  const body = dialog.frameLocator('iframe[title="Email body"]');
+  await body.getByText("Worth a short call this week?").nth(10).click();
+  // From the parent page: the sandboxed frame runs no scripts of its own
+  // (listeners made in its realm never fire), the editor's come from here too.
+  await page.evaluate(() => {
+    const w = window as unknown as { __lat: number[] };
+    w.__lat = [];
+    const frame = document.querySelector<HTMLIFrameElement>('iframe[title="Email body"]')!;
+    frame.contentDocument!.addEventListener(
+      "keydown",
+      () => {
+        const t = performance.now();
+        requestAnimationFrame(() => setTimeout(() => w.__lat.push(performance.now() - t), 0));
+      },
+      true,
+    );
+  });
+  for (const ch of "steady typing check ".repeat(2)) {
+    await page.keyboard.type(ch);
+    await page.waitForTimeout(25);
+  }
+  await page.waitForTimeout(600); // the save after typing stops
+  await expect(body.getByText("steady typing check steady typing check", { exact: false })).toBeVisible();
+  const lat = await page.evaluate(() => (window as unknown as { __lat: number[] }).__lat.sort((a, b) => a - b));
+  expect(lat.length).toBeGreaterThan(30);
+  const pick = (q: number) => lat[Math.min(lat.length - 1, Math.floor(q * lat.length))];
+  console.log(`50 KB typing: n=${lat.length} median=${pick(0.5).toFixed(1)}ms p95=${pick(0.95).toFixed(1)}ms max=${lat.at(-1)!.toFixed(1)}ms`);
+  expect(pick(0.95)).toBeLessThan(50);
+});
