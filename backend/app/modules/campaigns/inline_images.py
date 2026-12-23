@@ -20,9 +20,9 @@ Decoding runs on untrusted bytes, in the API process, so it is bounded:
   capped lower (MAX_PIXELS, MAX_WEBP_PIXELS: about 230 MB peak each);
 - the image is resized before it is rotated or converted, so no second
   full-size copy is made;
-- at most DECODE_SLOTS images are decoded at once per API process, which caps
-  memory under concurrent uploads; a caller that cannot get a slot within
-  DECODE_WAIT_SECONDS gets ImageBusyError.
+- at most IMAGE_DECODE_SLOTS images (setting, default 1) are decoded at once
+  per API process, which caps memory under concurrent uploads; a caller that
+  cannot get a slot within DECODE_WAIT_SECONDS gets ImageBusyError.
 Pillow cannot be interrupted mid-decode, so time is bounded by these pixel
 caps rather than a timer: the measured worst case is about 0.65 s (ADR-0028).
 Request handlers are sync, so this runs on the server's worker threads, never
@@ -37,6 +37,7 @@ from dataclasses import dataclass
 
 from PIL import Image, ImageOps
 
+from app.core.config import get_settings
 from app.modules.campaigns.attachments import sniff_image
 
 MAX_IMAGE_WIDTH = 1200
@@ -48,13 +49,13 @@ JPEG_QUALITY = 80
 MAX_PIXELS = 25_000_000
 MAX_WEBP_PIXELS = 12_000_000
 MAX_JPEG_PIXELS = 80_000_000
-DECODE_SLOTS = 2
 DECODE_WAIT_SECONDS = 20.0
 # Existing inline images below this are not re-processed on save: they are
 # already light, and every save would otherwise download them again.
 RESIZE_MIN_BYTES = 150_000
 
-_decode_slots = threading.BoundedSemaphore(DECODE_SLOTS)
+_decode_slots: threading.BoundedSemaphore | None = None
+_decode_slots_lock = threading.Lock()
 _PIL_FORMAT = {"jpeg": "JPEG", "png": "PNG", "gif": "GIF", "webp": "WEBP"}
 _ORIENTATION = 0x0112
 _TRANSPOSE = {
@@ -79,6 +80,17 @@ class OptimisedImage:
     # Same name with the extension of the new format (validate_upload checks
     # that the bytes match the extension).
     filename: str
+
+
+def _slots() -> threading.BoundedSemaphore:
+    """The process's decode gate, sized by IMAGE_DECODE_SLOTS on first use."""
+    global _decode_slots
+    with _decode_slots_lock:
+        if _decode_slots is None:
+            _decode_slots = threading.BoundedSemaphore(
+                get_settings().image_decode_slots
+            )
+        return _decode_slots
 
 
 def _open(data: bytes, kind: str) -> Image.Image:
@@ -142,14 +154,15 @@ def optimise_image(data: bytes, filename: str) -> OptimisedImage | None:
     kind = sniff_image(data)
     if kind is None:
         return None
-    if not _decode_slots.acquire(timeout=DECODE_WAIT_SECONDS):
+    slots = _slots()
+    if not slots.acquire(timeout=DECODE_WAIT_SECONDS):
         raise ImageBusyError
     try:
         encoded = _encode(data, kind)
     except _DECODE_ERRORS:
         return None
     finally:
-        _decode_slots.release()
+        slots.release()
     if encoded is None or len(encoded[0]) >= len(data):
         return None
     result, new_ext = encoded

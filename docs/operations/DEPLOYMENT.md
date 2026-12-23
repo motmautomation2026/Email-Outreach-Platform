@@ -483,6 +483,10 @@ SAFETY_AUTO_HOLD_BOUNCE_RATE=0.05
 SAFETY_AUTO_HOLD_MIN_SENT=20
 # Owner decision 2026-12-07: production uses SAFETY_AUTO_HOLD_BOUNCE_RATE=0.30.
 
+# Images for the email body decoded at once per API process (ADR-0028). Each can
+# briefly use ~230 MB. Owner decision 2026-12-23: 1 (memory is tight).
+IMAGE_DECODE_SLOTS=1
+
 # Open tracking (optional; off by default). All three must be set for the pixel to
 # be added. TRACKING_BASE_URL is the public address of THIS app (same origin as
 # the site, e.g. https://outly.b2botix.ai) - the pixel is served from

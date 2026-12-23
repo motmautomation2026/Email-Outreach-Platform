@@ -21,8 +21,10 @@ from unittest.mock import MagicMock
 
 import pytest
 from PIL import Image, JpegImagePlugin
+from pydantic import ValidationError
 
 from app.api.deps import WorkspaceContext
+from app.core.config import Settings, get_settings
 from app.core.errors import AppError
 from app.modules.campaigns import inline_images
 from app.modules.campaigns.attachment_service import StepAttachmentService
@@ -320,20 +322,62 @@ class TestOptimiseImage:
         assert optimise_image(smaller.getvalue(), "flat.img") is not None
 
     def test_decoding_waits_for_a_free_slot_then_gives_up(self) -> None:
-        # Bounds memory: at most DECODE_SLOTS images are decoded at once.
+        # Bounds memory: at most IMAGE_DECODE_SLOTS images (default 1) at once.
+        slots = inline_images._slots()
         held = 0
         try:
-            while inline_images._decode_slots.acquire(blocking=False):
+            while slots.acquire(blocking=False):
                 held += 1
-            assert held == inline_images.DECODE_SLOTS
+            assert held == get_settings().image_decode_slots == 1
             with pytest.MonkeyPatch.context() as mp:
                 mp.setattr(inline_images, "DECODE_WAIT_SECONDS", 0.05)
                 with pytest.raises(ImageBusyError):
                     optimise_image(_photo(1600, 900), "hero.jpg")
         finally:
             for _ in range(held):
-                inline_images._decode_slots.release()
+                slots.release()
         assert optimise_image(_photo(1600, 900), "hero.jpg") is not None
+
+
+class TestDecodeSlotsSetting:
+    """IMAGE_DECODE_SLOTS: decode concurrency per API process (memory)."""
+
+    @staticmethod
+    def _settings(**overrides: object) -> Settings:
+        return Settings(
+            _env_file=None,  # type: ignore[call-arg]
+            database_url="postgresql://x",
+            redis_url="redis://x",
+            **overrides,  # type: ignore[arg-type]
+        )
+
+    def test_default_is_one_image_at_a_time(self) -> None:
+        assert self._settings().image_decode_slots == 1
+
+    def test_the_environment_sets_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("IMAGE_DECODE_SLOTS", "3")
+        assert self._settings().image_decode_slots == 3
+
+    @pytest.mark.parametrize("value", [0, -1, 9])
+    def test_invalid_values_are_rejected_at_startup(self, value: int) -> None:
+        with pytest.raises(ValidationError):
+            self._settings(image_decode_slots=value)
+
+    def test_the_decode_gate_uses_the_setting(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(inline_images, "_decode_slots", None)
+        monkeypatch.setattr(
+            inline_images, "get_settings", lambda: self._settings(image_decode_slots=3)
+        )
+        slots = inline_images._slots()
+        assert inline_images._slots() is slots  # one gate per process
+        held = 0
+        while slots.acquire(blocking=False):
+            held += 1
+        for _ in range(held):
+            slots.release()
+        assert held == 3
 
 
 def test_alan_scott_like_step_before_after(capsys: pytest.CaptureFixture[str]) -> None:

@@ -168,6 +168,11 @@ class Settings(BaseSettings):
     # Upper bound of the exponential backoff applied after consecutive failures.
     reply_sync_max_backoff_seconds: int = Field(default=3600, ge=60, le=86_400)
 
+    # Inline images decoded at once per API process (modules/campaigns/
+    # inline_images.py, ADR-0028). Each decode can briefly use ~230 MB, so the
+    # default is one; a request that waits 20 s for a slot gets 503 image_busy.
+    image_decode_slots: int = Field(default=1, ge=1, le=8)
+
     # Automatic bounce hold (modules/safety/evaluator.py). A mailbox whose 7-day
     # bounce rate is above SAFETY_AUTO_HOLD_BOUNCE_RATE (a fraction: 0.05 = 5%),
     # once it has sent at least SAFETY_AUTO_HOLD_MIN_SENT, is held. Disabled: no
