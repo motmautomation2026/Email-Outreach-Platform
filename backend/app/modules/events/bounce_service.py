@@ -13,6 +13,7 @@ from app.core.metrics import (
     record_message_cancelled_due_to_event,
     record_suppression_created,
 )
+from app.modules.campaigns.cc_recipients import canonical_addresses
 from app.modules.events.repository import EventRepository
 from app.modules.leads.normalization import normalize_email
 
@@ -76,6 +77,22 @@ class BounceService:
             before=occurred_at,
         )
         message_id = UUID(str(message["id"])) if message else None
+
+        if message is not None and _participants(message):
+            copied = self._copied_bounce(
+                workspace_id=workspace_id,
+                message=message,
+                message_evidence=message_evidence,
+                recipient_email=recipient_email,
+                trust_recipient=trust_recipient,
+                bounce_type=bounce_type,
+                source=source,
+                source_key=source_key,
+                occurred_at=occurred_at,
+                provider_receipt_id=provider_receipt_id,
+            )
+            if copied is not None:
+                return copied
 
         # Association by recipient alone is weaker evidence; say so in the source.
         stored_source = (
@@ -180,6 +197,102 @@ class BounceService:
             messages_cancelled=cancelled,
         )
 
+    def _copied_bounce(
+        self,
+        *,
+        workspace_id: UUID,
+        message: Mapping[str, Any],
+        message_evidence: str | None,
+        recipient_email: str | None,
+        trust_recipient: bool,
+        bounce_type: str,
+        source: str,
+        source_key: str,
+        occurred_at: datetime,
+        provider_receipt_id: UUID | None,
+    ) -> BounceResult | None:
+        """ADR-0027 D9, for an email that also went to CC/BCC addresses.
+
+        Returns None when the ordinary rules apply: the bounce names the lead,
+        or a trusted (provider webhook) report names someone not on the email.
+        A named CC/BCC address is a participant bounce: it never touches the
+        lead and, when HARD, suppresses only that address (corroborated against
+        what we sent, so safe for unauthenticated mailbox DSNs). Anything else
+        cannot be attributed: a HARD one stops only this lead's sequence, with
+        no suppression, outcome, bounce stats or auto-hold count.
+        """
+        message_id = UUID(str(message["id"]))
+        named = next(iter(canonical_addresses([recipient_email or ""])), None)
+        lead = next(
+            iter(canonical_addresses([message.get("frozen_destination") or ""])), None
+        )
+        if named is not None and named == lead:
+            return None
+        role = _participants(message).get(named) if named else None
+        if role is None and named is not None and trust_recipient:
+            return None
+        record_bounce_processed(source, bounce_type)
+
+        if role is not None:
+            if bounce_type != "HARD":
+                return BounceResult(message_id, message_evidence, bounce_type)
+            address_id = self.repo.ensure_recipient_address(
+                workspace_id=workspace_id,
+                canonical_address=named,
+                original_display=normalize_email(recipient_email or "").original,
+            )
+            evidence = {"source": source, "message_id": str(message_id), "role": role}
+            domain_event_id = self.repo.record_domain_event(
+                workspace_id=workspace_id,
+                event_type="recipient.participant_bounced",
+                aggregate_type="recipient_address",
+                aggregate_id=address_id,
+                semantic_key=f"participant_bounce:{source_key}",
+                occurred_at=occurred_at,
+                payload=evidence,
+            )
+            _, created = self.repo.upsert_suppression(
+                workspace_id=workspace_id,
+                address_id=address_id,
+                reason="HARD_BOUNCE",
+                provider_receipt_id=provider_receipt_id,
+                domain_event_id=None if provider_receipt_id else domain_event_id,
+                source_key=source_key,
+                evidence=evidence,
+            )
+            if created:
+                record_suppression_created("HARD_BOUNCE")
+            return BounceResult(
+                message_id, message_evidence, bounce_type, suppression_created=created
+            )
+
+        logger.warning(
+            "bounce_recipient_unclear",
+            extra={"workspace_id": str(workspace_id), "source": source},
+        )
+        if bounce_type != "HARD" or not message.get("enrollment_id"):
+            return BounceResult(message_id, message_evidence, bounce_type)
+        self.repo.record_domain_event(
+            workspace_id=workspace_id,
+            event_type="message.bounce_recipient_unclear",
+            aggregate_type="message",
+            aggregate_id=message_id,
+            semantic_key=f"unclear_bounce:{source_key}",
+            occurred_at=occurred_at,
+            payload={"source": source},
+        )
+        stopped, cancelled = self.repo.stop_enrollment_for_unclear_bounce(
+            workspace_id=workspace_id,
+            enrollment_id=UUID(str(message["enrollment_id"])),
+        )
+        return BounceResult(
+            message_id,
+            message_evidence,
+            bounce_type,
+            enrollments_stopped=stopped,
+            messages_cancelled=cancelled,
+        )
+
     def _resolve_address(
         self,
         workspace_id: UUID,
@@ -196,3 +309,12 @@ class BounceService:
         if message is not None and message.get("address_id"):
             return UUID(str(message["address_id"]))
         return None
+
+
+def _participants(message: Mapping[str, Any]) -> dict[str, str]:
+    """Canonical CC/BCC address -> role, from what the email was sent with."""
+    roles = {c: "BCC" for c in canonical_addresses(message.get("bcc_addresses") or [])}
+    roles.update(
+        {c: "CC" for c in canonical_addresses(message.get("cc_addresses") or [])}
+    )
+    return roles

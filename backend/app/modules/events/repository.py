@@ -501,10 +501,12 @@ class EventRepository:
                 :workspace_id, :canonical, :display, 1
             )
             ON CONFLICT (workspace_id, canonical_address, normalization_version)
-            DO UPDATE SET updated_at = pg_catalog.transaction_timestamp()
+            DO NOTHING
             RETURNING id
             """
         )
+        # DO NOTHING, not DO UPDATE: the worker role has no UPDATE grant here,
+        # and DO UPDATE needs it even when nothing conflicts.
         res = self.session.execute(
             insert_stmt,
             {
@@ -513,6 +515,11 @@ class EventRepository:
                 "display": original_display or canonical_address,
             },
         ).mappings().first()
+        if res is None:  # a concurrent insert won
+            res = self.session.execute(
+                find_stmt,
+                {"workspace_id": str(workspace_id), "canonical": canonical_address},
+            ).mappings().first()
         assert res is not None
         return UUID(str(res["id"]))
 
@@ -664,6 +671,39 @@ class EventRepository:
         ).mappings().all()
 
         return [UUID(str(r["id"])) for r in rows]
+
+    def stop_enrollment_for_unclear_bounce(
+        self, *, workspace_id: UUID, enrollment_id: UUID
+    ) -> tuple[int, int]:
+        """ADR-0027 D9: a bounce on a CC'd email that names no recipient stops
+        this lead's sequence only (no suppression, no outcome).
+        Returns (enrollments stopped, messages cancelled)."""
+        _safe_set_workspace(self.session, workspace_id)
+        params = {"ws": str(workspace_id), "eid": str(enrollment_id)}
+        stopped = self.session.execute(
+            text(
+                """
+                UPDATE public.campaign_enrollments
+                SET state = 'STOPPED', stop_reason = 'BOUNCE_RECIPIENT_UNCLEAR',
+                    next_step_id = NULL, version = version + 1
+                WHERE workspace_id = :ws AND id = :eid AND state = 'ACTIVE'
+                """
+            ),
+            params,
+        ).rowcount
+        cancelled = self.session.execute(
+            text(
+                """
+                UPDATE public.messages
+                SET status = 'CANCELLED', terminal_reason = 'bounce_recipient_unclear',
+                    version = version + 1
+                WHERE workspace_id = :ws AND enrollment_id = :eid
+                  AND status IN ('PLANNED', 'SCHEDULED', 'QUEUED', 'RETRY_SCHEDULED')
+                """
+            ),
+            params,
+        ).rowcount
+        return stopped, cancelled
 
     def cancel_non_terminal_messages(
         self,
@@ -826,7 +866,8 @@ class EventRepository:
 
         select = (
             "SELECT m.id, m.enrollment_id, m.address_id, m.campaign_id, m.mailbox_id, "
-            "m.frozen_destination FROM public.messages m "
+            "m.frozen_destination, m.cc_addresses, m.bcc_addresses "
+            "FROM public.messages m "
             "WHERE m.workspace_id = :ws AND m.purpose = 'CAMPAIGN' "
             "AND m.status = 'SENT' " + mailbox_clause
         )

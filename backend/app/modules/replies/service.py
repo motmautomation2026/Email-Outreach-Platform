@@ -618,9 +618,12 @@ class ReplySyncService:
                     )
 
                     # Qualifying reply check (OOO/auto replies do not terminate campaign)
-                    is_qualifying = normalized.classification not in (
-                        InboundClassification.OUT_OF_OFFICE.value,
-                        InboundClassification.AUTOMATED.value,
+                    is_qualifying = matched_cand.stops_sequence and (
+                        normalized.classification
+                        not in (
+                            InboundClassification.OUT_OF_OFFICE.value,
+                            InboundClassification.AUTOMATED.value,
+                        )
                     )
 
                     if is_qualifying:
@@ -961,9 +964,12 @@ class ReplySyncService:
                     matched_at=now,
                 )
 
-                is_qualifying = dummy_normalized.classification not in (
-                    InboundClassification.OUT_OF_OFFICE.value,
-                    InboundClassification.AUTOMATED.value,
+                is_qualifying = matched_cand.stops_sequence and (
+                    dummy_normalized.classification
+                    not in (
+                        InboundClassification.OUT_OF_OFFICE.value,
+                        InboundClassification.AUTOMATED.value,
+                    )
                 )
                 if is_qualifying:
                     self.repository.record_reply_outcome_and_stop_campaign(

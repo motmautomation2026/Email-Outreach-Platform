@@ -679,9 +679,11 @@ class ReplyRepository:
             SELECT m.id AS message_id, m.campaign_id, m.enrollment_id, m.mailbox_id,
                    m.rfc_message_id, m.provider_message_id, m.frozen_destination,
                    COALESCE(c.provider_thread_id, {attempt_thread}) AS provider_thread_id,
-                   m.created_at
+                   m.created_at, m.cc_addresses, m.bcc_addresses,
+                   camp.stop_on_participant_reply
             FROM public.messages m
             LEFT JOIN public.conversations c ON c.workspace_id = m.workspace_id AND c.id = m.conversation_id
+            LEFT JOIN public.campaigns camp ON camp.workspace_id = m.workspace_id AND camp.id = m.campaign_id
             WHERE {where_sql}
             ORDER BY m.created_at DESC
             LIMIT :limit
@@ -700,6 +702,8 @@ class ReplyRepository:
                 provider_thread_id=r["provider_thread_id"],
                 frozen_destination=r["frozen_destination"],
                 sent_at=r["created_at"].isoformat() if r["created_at"] else None,
+                participants=(*(r["cc_addresses"] or ()), *(r["bcc_addresses"] or ())),
+                stop_on_participant_reply=r["stop_on_participant_reply"] is not False,
             )
             for r in rows
             if r["campaign_id"] and r["enrollment_id"]

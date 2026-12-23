@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from uuid import UUID
 
 from app.modules.mailboxes.providers.message_builder import normalize_message_id
@@ -29,6 +29,13 @@ class OutboundMessageCandidate:
     provider_thread_id: str | None
     frozen_destination: str
     sent_at: str | None = None
+    # CC/BCC addresses the email went to (ADR-0027 D10) and the campaign setting.
+    participants: tuple[str, ...] = ()
+    stop_on_participant_reply: bool = True
+
+    def sent_to(self, sender: str) -> bool:
+        sent = (self.frozen_destination, *self.participants)
+        return sender in {a.strip().lower() for a in sent if a}
 
 
 class ReplyMatcher:
@@ -53,6 +60,26 @@ class ReplyMatcher:
         inbound: NormalizedInboundMessage,
         candidates: list[OutboundMessageCandidate],
     ) -> ReplyMatchResult:
+        result = cls._match(inbound, candidates)
+        matched = result.matched_candidate
+        if matched is None:
+            return result
+        sent = next(
+            c for c in candidates if c.message_id == matched.outbound_message_id
+        )
+        sender = (inbound.from_address or "").strip().lower()
+        from_lead = (sent.frozen_destination or "").strip().lower() == sender
+        if from_lead or sent.stop_on_participant_reply:
+            return result
+        matched = replace(matched, stops_sequence=False)
+        return replace(result, matched_candidate=matched, candidates=[matched])
+
+    @classmethod
+    def _match(
+        cls,
+        inbound: NormalizedInboundMessage,
+        candidates: list[OutboundMessageCandidate],
+    ) -> ReplyMatchResult:
         if not candidates:
             return ReplyMatchResult(
                 is_matched=False,
@@ -72,12 +99,9 @@ class ReplyMatcher:
                 classification=inbound.classification,
             )
 
-        # Filter candidates strictly by corroborated participant
-        # Outbound frozen_destination must match inbound sender
-        corroborated_candidates = [
-            c for c in candidates
-            if (c.frozen_destination or "").strip().lower() == clean_sender
-        ]
+        # Filter candidates strictly by corroborated participant: the inbound
+        # sender must be someone the email went to (the lead, or a CC/BCC).
+        corroborated_candidates = [c for c in candidates if c.sent_to(clean_sender)]
 
         if not corroborated_candidates:
             # Sender cannot be corroborated with candidate recipient

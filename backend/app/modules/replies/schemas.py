@@ -75,6 +75,9 @@ class ReplyMatchCandidate:
     enrollment_id: UUID
     evidence_type: str
     confidence: str
+    # False when a CC/BCC participant replied and the campaign keeps going
+    # (campaigns.stop_on_participant_reply, ADR-0027 D10).
+    stops_sequence: bool = True
 
 
 @dataclass(frozen=True)
