@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { cleanEmailHtml, styleBlockImages } from "@/components/email-editor/clean-html";
+import { cleanEmailHtml, styleBlockImages, visualBodyAsHtml } from "@/components/email-editor/clean-html";
 
 const fixture = (dir: string, name: string) =>
   readFileSync(path.resolve(__dirname, "../../../tests/fixtures", dir, name), "utf8");
@@ -52,6 +52,21 @@ describe("styleBlockImages (parity with style_block_images)", () => {
     expect(styleBlockImages('<img alt="a > b" width="600">')).toBe(
       `<img alt="a > b" width="600" style="${BLOCK}">`,
     );
+  });
+});
+
+describe("visualBodyAsHtml (a VISUAL step saved as HTML)", () => {
+  // The expected file is made by the backend's own rules; the backend test
+  // test_visual_saved_as_html.py proves it sends exactly what VISUAL sent.
+  it("writes in the block-image styles and blank-line <br> VISUAL got at send time", () => {
+    expect(visualBodyAsHtml(fixture("email-editor/visual-to-html", "visual.html"))).toBe(
+      fixture("email-editor/visual-to-html", "saved-as-html.html"),
+    );
+  });
+
+  it("is already final for its own output", () => {
+    const saved = fixture("email-editor/visual-to-html", "saved-as-html.html");
+    expect(visualBodyAsHtml(saved)).toBe(saved);
   });
 });
 

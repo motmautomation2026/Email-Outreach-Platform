@@ -148,15 +148,15 @@ describe("EmailStepDialog with the document editor", () => {
     expect(payload.email_body_html).toBe(step.email_body_html);
   });
 
-  it("a body edit of a VISUAL step saves HTML with the block-image styles it was sent with", async () => {
-    setup(makeStep());
+  it("a body edit of a VISUAL step saves HTML with the block-image styles and blank lines it was sent with", async () => {
+    setup(makeStep({ email_body_html: makeStep().email_body_html + "<p></p>" }));
     editInCodeView((html) => html.replace("Hi", "Hello"));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(campaignsApi.updateSequenceStep).toHaveBeenCalled());
     const payload = campaignsApi.updateSequenceStep.mock.calls[0][3];
     expect(payload.email_editor_mode).toBe("HTML");
     expect(payload.email_body_html).toBe(
-      `<p>Hello {{first_name}}</p><p><img src="cid:a" width="600" style="${BLOCK}"><img src="cid:b" width="600" style="${BLOCK}"></p>`,
+      `<p>Hello {{first_name}}</p><p><img src="cid:a" width="600" style="${BLOCK}"><img src="cid:b" width="600" style="${BLOCK}"></p><p><br></p>`,
     );
   });
 

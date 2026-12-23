@@ -51,6 +51,18 @@ export function styleBlockImages(html: string): string {
   return html.replace(IMG_TAG, styleBlockImage);
 }
 
+// _EMPTY_PARAGRAPH_RE in backend rendering.py (I-83): an empty <p> gets a <br>.
+const EMPTY_PARAGRAPH = /(<p(?:\s[^<>]*)?>)[ \t\r\n]*(<\/p>)/gi;
+
+// A VISUAL step's body as it is saved once it becomes an HTML step (I-100):
+// everything VISUAL bodies got at send time is written in, so the email sent
+// does not change. Only style_block_images is VISUAL-only; the blank-line <br>
+// is added for every mode at send time, written in here so the stored body is
+// what is sent.
+export function visualBodyAsHtml(html: string): string {
+  return styleBlockImages(html).replace(EMPTY_PARAGRAPH, "$1<br>$2");
+}
+
 // --- Clean HTML -------------------------------------------------------------------
 
 const UNWRAP_WHEN_BARE = new Set(["SPAN", "FONT"]);

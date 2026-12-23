@@ -3,7 +3,7 @@
 import * as React from "react";
 import { FileText, Loader2, Mail, Zap } from "lucide-react";
 
-import { styleBlockImages } from "@/components/email-editor/clean-html";
+import { visualBodyAsHtml } from "@/components/email-editor/clean-html";
 import { ContentGuide } from "@/components/email-editor/content-guide";
 import { DocumentEmailEditor } from "@/components/email-editor/document-email-editor";
 import { readImageWidth } from "@/components/email-editor/email-image";
@@ -343,11 +343,12 @@ export function EmailStepDialog({
         pickedTemplate !== null;
       if (contentChanged) {
         // The document editor saves an edited body as HTML, sent exactly as
-        // edited. A VISUAL step gets the block-image styles it used to get at
-        // render time (I-99), so it sends as before (ADR-0029 decision 4).
+        // edited. A VISUAL step gets what it used to get at render time
+        // (I-99 block images, I-83 blank lines), so it sends as before
+        // (ADR-0029 decision 4).
         const bodyEdited = documentEditor && draft.bodyHtml !== baseline.bodyHtml;
         const bodyHtml =
-          bodyEdited && baseline.editorMode === "VISUAL" ? styleBlockImages(draft.bodyHtml) : draft.bodyHtml;
+          bodyEdited && baseline.editorMode === "VISUAL" ? visualBodyAsHtml(draft.bodyHtml) : draft.bodyHtml;
         emailSaved = await updateSequenceStep(workspaceId, campaignId, step.id, {
           expected_version: versionOverride.step ?? step.version,
           // A threaded step may have no subject; omitted keeps the saved one.
