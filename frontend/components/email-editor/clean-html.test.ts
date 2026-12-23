@@ -2,10 +2,9 @@
 // when a VISUAL step is first saved from the document editor (ADR-0029).
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { cleanEmailHtml, styleBlockImages } from "@/components/email-editor/clean-html";
-import { newEmailEditorEnabled } from "@/lib/feature-flags";
 
 const fixture = (dir: string, name: string) =>
   readFileSync(path.resolve(__dirname, "../../../tests/fixtures", dir, name), "utf8");
@@ -104,18 +103,5 @@ describe("cleanEmailHtml", () => {
         expect(cleaned.match(re)?.length ?? 0).toBe(html.match(re)?.length ?? 0);
       }
     }
-  });
-});
-
-describe("feature flag", () => {
-  afterEach(() => vi.unstubAllEnvs());
-
-  it("is off unless NEXT_PUBLIC_NEW_EMAIL_EDITOR is 'true'", () => {
-    vi.stubEnv("NEXT_PUBLIC_NEW_EMAIL_EDITOR", "");
-    expect(newEmailEditorEnabled()).toBe(false);
-    vi.stubEnv("NEXT_PUBLIC_NEW_EMAIL_EDITOR", "1");
-    expect(newEmailEditorEnabled()).toBe(false);
-    vi.stubEnv("NEXT_PUBLIC_NEW_EMAIL_EDITOR", "true");
-    expect(newEmailEditorEnabled()).toBe(true);
   });
 });

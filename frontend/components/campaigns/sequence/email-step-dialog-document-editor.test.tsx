@@ -81,8 +81,12 @@ function editInCodeView(change: (html: string) => string) {
   fireEvent.change(textarea, { target: { value: change(textarea.value) } });
 }
 
+const CHROME_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const FIREFOX_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0";
+
 beforeEach(() => {
   vi.stubEnv("NEXT_PUBLIC_NEW_EMAIL_EDITOR", "true");
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(CHROME_UA);
   campaignsApi.listSequencePreviewRecipients.mockResolvedValue({
     source: "NONE",
     items: [],
@@ -170,6 +174,13 @@ describe("EmailStepDialog with the document editor", () => {
 describe("EmailStepDialog with the flag off", () => {
   it("keeps the existing editor", () => {
     vi.stubEnv("NEXT_PUBLIC_NEW_EMAIL_EDITOR", "");
+    setup(makeStep({ email_body_html: "<p>Hi</p>" }));
+    expect(screen.queryByTitle("Email body")).toBeNull();
+    expect(screen.getByRole("button", { name: /edit html source/i })).toBeInTheDocument();
+  });
+
+  it("keeps the existing editor in Firefox even with the flag on", () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(FIREFOX_UA);
     setup(makeStep({ email_body_html: "<p>Hi</p>" }));
     expect(screen.queryByTitle("Email body")).toBeNull();
     expect(screen.getByRole("button", { name: /edit html source/i })).toBeInTheDocument();
