@@ -50,12 +50,28 @@ def generate_message_id(from_address: str) -> str:
     return f"<{uuid4().hex}@{domain}>"
 
 
-def build_rfc5322_message(envelope: OutboundMessageEnvelope) -> EmailMessage:
+def validate_envelope_headers(envelope: OutboundMessageEnvelope) -> None:
+    """The CRLF guard over every recipient/sender/subject value, run by each
+    adapter before it builds anything."""
+    validate_header_value("To", envelope.to_address)
+    validate_header_value("From", envelope.from_address)
+    validate_header_value("Sender Name", envelope.from_name)
+    validate_header_value("Subject", envelope.subject)
+    for address in envelope.cc_addresses:
+        validate_header_value("Cc", address)
+    for address in envelope.bcc_addresses:
+        validate_header_value("Bcc", address)
+
+
+def build_rfc5322_message(
+    envelope: OutboundMessageEnvelope, *, include_bcc: bool = False
+) -> EmailMessage:
     """Build a safe RFC 5322 MIME message from a provider-neutral envelope.
 
-    Callers must run ``validate_header_value`` over the envelope's
-    recipient/sender/subject fields before calling this -- it does not
-    re-validate, it only assembles.
+    Callers must run ``validate_envelope_headers`` first -- this does not
+    re-validate, it only assembles. ``include_bcc`` is for the Gmail API only,
+    which has no envelope and addresses BCC recipients by this header (ADR-0027
+    D5); SMTP puts them in RCPT TO and the header must never be written.
     """
     msg = EmailMessage()
     if envelope.from_name:
@@ -63,6 +79,10 @@ def build_rfc5322_message(envelope: OutboundMessageEnvelope) -> EmailMessage:
     else:
         msg["From"] = envelope.from_address
     msg["To"] = envelope.to_address
+    if envelope.cc_addresses:
+        msg["Cc"] = ", ".join(envelope.cc_addresses)
+    if include_bcc and envelope.bcc_addresses:
+        msg["Bcc"] = ", ".join(envelope.bcc_addresses)
     msg["Subject"] = envelope.subject
 
     if envelope.rfc_message_id:

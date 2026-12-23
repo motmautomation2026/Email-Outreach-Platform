@@ -29,7 +29,7 @@ from app.modules.mailboxes.providers.base import (
 )
 from app.modules.mailboxes.providers.message_builder import (
     build_rfc5322_message,
-    validate_header_value,
+    validate_envelope_headers,
 )
 from app.modules.mailboxes.providers.mime_report import (
     extract_report_text,
@@ -344,13 +344,11 @@ class GmailProvider(EmailProvider):
         access_token = credential["access_token"]
 
         # 1. Header injection validation
-        validate_header_value("To", envelope.to_address)
-        validate_header_value("From", envelope.from_address)
-        validate_header_value("Sender Name", envelope.from_name)
-        validate_header_value("Subject", envelope.subject)
+        validate_envelope_headers(envelope)
 
-        # 2. Build RFC 5322 MIME message
-        msg = build_rfc5322_message(envelope)
+        # 2. Build RFC 5322 MIME message. Gmail delivers to To, Cc and Bcc and
+        # takes BCC recipients only from the Bcc header (ADR-0027 D5).
+        msg = build_rfc5322_message(envelope, include_bcc=True)
 
         raw_bytes = msg.as_bytes()
         encoded_raw = base64.urlsafe_b64encode(raw_bytes).decode("ascii")

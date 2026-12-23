@@ -27,7 +27,10 @@ from app.modules.mailboxes.providers.base import (
     TokenRefreshResult,
     UnsupportedCapabilityError,
 )
-from app.modules.mailboxes.providers.message_builder import validate_header_value
+from app.modules.mailboxes.providers.message_builder import (
+    validate_envelope_headers,
+    validate_header_value,
+)
 
 GRAPH_ME_URL = "https://graph.microsoft.com/v1.0/me"
 GRAPH_MESSAGES_URL = "https://graph.microsoft.com/v1.0/me/messages"
@@ -71,6 +74,10 @@ _TIMEOUT = httpx.Timeout(connect=5.0, read=10.0, write=5.0, pool=15.0)
 # One request's worst case on a fresh connection (connect + write + read). /send
 # is not started with less than this left before the authorization deadline.
 _WORST_REQUEST_SECONDS = 5.0 + 5.0 + 10.0
+
+
+def _recipients(addresses: tuple[str, ...]) -> list[dict[str, Any]]:
+    return [{"emailAddress": {"address": a}} for a in addresses]
 
 
 def _attachment_json(attachment: EnvelopeAttachment) -> dict[str, Any]:
@@ -370,10 +377,7 @@ class MicrosoftGraphProvider(EmailProvider):
         # Header-injection guard, applied as defense-in-depth even though
         # this transport is a JSON body, not raw MIME headers -- kept
         # consistent with Gmail/SMTP so the same guarantee holds everywhere.
-        validate_header_value("To", envelope.to_address)
-        validate_header_value("From", envelope.from_address)
-        validate_header_value("Sender Name", envelope.from_name)
-        validate_header_value("Subject", envelope.subject)
+        validate_envelope_headers(envelope)
         for attachment in envelope.attachments:
             validate_header_value("Attachment filename", attachment.filename)
 
@@ -391,6 +395,11 @@ class MicrosoftGraphProvider(EmailProvider):
                 }
             },
         }
+        # Only when present, so a message without them sends the same JSON.
+        if envelope.cc_addresses:
+            message["ccRecipients"] = _recipients(envelope.cc_addresses)
+        if envelope.bcc_addresses:
+            message["bccRecipients"] = _recipients(envelope.bcc_addresses)
         if envelope.attachments:
             message["attachments"] = [_attachment_json(a) for a in envelope.attachments]
         client = self._get_client()
@@ -567,8 +576,8 @@ class MicrosoftGraphProvider(EmailProvider):
                     "toRecipients": [
                         {"emailAddress": {"address": envelope.to_address}}
                     ],
-                    "ccRecipients": [],
-                    "bccRecipients": [],
+                    "ccRecipients": _recipients(envelope.cc_addresses),
+                    "bccRecipients": _recipients(envelope.bcc_addresses),
                     "from": {
                         "emailAddress": {
                             "address": envelope.from_address,

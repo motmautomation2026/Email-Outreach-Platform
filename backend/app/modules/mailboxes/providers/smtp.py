@@ -33,7 +33,7 @@ from app.modules.mailboxes.providers.imap_sync import (
 )
 from app.modules.mailboxes.providers.message_builder import (
     build_rfc5322_message,
-    validate_header_value,
+    validate_envelope_headers,
 )
 from app.modules.mailboxes.providers.ssrf import (
     ResolvedTarget,
@@ -244,11 +244,9 @@ class SmtpProvider(EmailProvider):
         # Only Graph uses it (a send-time budget); the others ignore it.
         authorization_deadline: datetime | None = None,
     ) -> ProviderSendResult:
-        validate_header_value("To", envelope.to_address)
-        validate_header_value("From", envelope.from_address)
-        validate_header_value("Sender Name", envelope.from_name)
-        validate_header_value("Subject", envelope.subject)
+        validate_envelope_headers(envelope)
 
+        # No Bcc header: BCC recipients travel only in RCPT TO (ADR-0027 D5).
         msg = build_rfc5322_message(envelope)
 
         # Connect + authenticate. Nothing has been submitted to the remote
@@ -280,7 +278,13 @@ class SmtpProvider(EmailProvider):
         # ambiguous (message may have been accepted before the drop).
         try:
             conn.send_message(
-                msg, from_addr=envelope.from_address, to_addrs=[envelope.to_address]
+                msg,
+                from_addr=envelope.from_address,
+                to_addrs=[
+                    envelope.to_address,
+                    *envelope.cc_addresses,
+                    *envelope.bcc_addresses,
+                ],
             )
         except smtplib.SMTPRecipientsRefused:
             _safe_quit(conn)

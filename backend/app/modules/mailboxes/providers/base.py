@@ -118,6 +118,11 @@ class OutboundMessageEnvelope:
     # The Message-ID being replied to (ADR-0021). Microsoft Graph, which ignores
     # extra_headers, finds that message and replies to it with createReply.
     in_reply_to: str | None = None
+    # CC/BCC recipients (ADR-0027), already resolved and filtered by the send
+    # path. Empty for every message without them, which then builds exactly as
+    # before.
+    cc_addresses: tuple[str, ...] = ()
+    bcc_addresses: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
