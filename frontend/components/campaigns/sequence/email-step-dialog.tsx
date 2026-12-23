@@ -1,9 +1,11 @@
 "use client";
 
 import * as React from "react";
-import { FileText, Loader2, Mail } from "lucide-react";
+import { FileText, Loader2, Mail, Zap } from "lucide-react";
 
+import { styleBlockImages } from "@/components/email-editor/clean-html";
 import { ContentGuide } from "@/components/email-editor/content-guide";
+import { DocumentEmailEditor } from "@/components/email-editor/document-email-editor";
 import { readImageWidth } from "@/components/email-editor/email-image";
 import { EmailPreviewPane } from "@/components/email-editor/email-preview-pane";
 import {
@@ -59,6 +61,8 @@ import { Dialog } from "@/components/ui/dialog";
 import { TabPanel, Tabs } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api-client";
+import { newEmailEditorEnabled } from "@/lib/feature-flags";
+import { cn } from "@/lib/utils";
 import {
   deleteStepAttachment,
   getStepAttachmentUrl,
@@ -132,7 +136,12 @@ export function EmailStepDialog({
   onLocked,
 }: Props) {
   const { toast } = useToast();
-  const initial = React.useMemo(() => draftFromStep(step, day), [step, day]);
+  // I-100 / ADR-0029: one document editor instead of Visual/HTML modes.
+  const documentEditor = newEmailEditorEnabled();
+  const initial = React.useMemo(
+    () => draftFromStep(step, day, documentEditor),
+    [step, day, documentEditor],
+  );
   const { draft, baseline, dirty, update, reset, markSaved } = useStepDraft(initial);
   const draftRef = React.useRef(draft);
   draftRef.current = draft;
@@ -150,8 +159,9 @@ export function EmailStepDialog({
     return () => window.clearTimeout(timer);
   }, [mode, draft.bodyHtml]);
   const visualLoss = React.useMemo(
-    () => (mode === "source" && !designedEmail ? visualSwitchLoss(checkedBody) : null),
-    [mode, designedEmail, checkedBody],
+    () =>
+      !documentEditor && mode === "source" && !designedEmail ? visualSwitchLoss(checkedBody) : null,
+    [documentEditor, mode, designedEmail, checkedBody],
   );
   const visualBlockedReason = visualLoss
     ? `The visual editor can’t keep ${visualLoss.join(", ")}. Keep editing in HTML mode, or use Edit text.`
@@ -165,10 +175,15 @@ export function EmailStepDialog({
     update({ editorMode: next === "source" ? "HTML" : "VISUAL" });
   }
   const [showPreheader, setShowPreheader] = React.useState(Boolean(step.email_preheader));
+  // The document editor opens the preview and test send on request.
+  const [previewOpen, setPreviewOpen] = React.useState(false);
+  const showSidePanel = !documentEditor || previewOpen;
   const [rightTab, setRightTab] = React.useState("preview");
   const [saving, setSaving] = React.useState(false);
   const [banner, setBanner] = React.useState<Banner>(() =>
-    designedEmail
+    documentEditor
+      ? null
+      : designedEmail
       ? {
           kind: "info",
           text: "This is a designed email in your brand's style, so it opens as source. Edit the text inside the HTML, or regenerate it from the email list. The visual editor can't show this layout.",
@@ -283,7 +298,7 @@ export function EmailStepDialog({
     }
     const bodyHtml = mapMergeTags(template.bodyHtml);
     // Imported HTML the visual editor would change is kept exactly, as HTML.
-    const keepAsHtml = !roundTripsCleanly(bodyHtml);
+    const keepAsHtml = !documentEditor && !roundTripsCleanly(bodyHtml);
     update({
       subject: template.subject,
       bodyHtml,
@@ -327,12 +342,18 @@ export function EmailStepDialog({
         copiesEdited ||
         pickedTemplate !== null;
       if (contentChanged) {
+        // The document editor saves an edited body as HTML, sent exactly as
+        // edited. A VISUAL step gets the block-image styles it used to get at
+        // render time (I-99), so it sends as before (ADR-0029 decision 4).
+        const bodyEdited = documentEditor && draft.bodyHtml !== baseline.bodyHtml;
+        const bodyHtml =
+          bodyEdited && baseline.editorMode === "VISUAL" ? styleBlockImages(draft.bodyHtml) : draft.bodyHtml;
         emailSaved = await updateSequenceStep(workspaceId, campaignId, step.id, {
           expected_version: versionOverride.step ?? step.version,
           // A threaded step may have no subject; omitted keeps the saved one.
           ...(subjectEmpty ? {} : { email_subject: draft.subject.trim() }),
-          email_body_html: draft.bodyHtml,
-          email_editor_mode: draft.editorMode,
+          email_body_html: bodyHtml,
+          email_editor_mode: bodyEdited ? "HTML" : draft.editorMode,
           // "" clears; omitted would leave it unchanged.
           email_preheader: draft.preheader.trim(),
           ...(pickedTemplate?.templateVersionId
@@ -487,7 +508,7 @@ export function EmailStepDialog({
   async function reloadLatest() {
     const latest = await onRefetch();
     if (latest.step) {
-      reset(draftFromStep(latest.step, day));
+      reset(draftFromStep(latest.step, day, documentEditor));
       setPickedTemplate(null);
     }
     setVersionOverride({});
@@ -509,6 +530,21 @@ export function EmailStepDialog({
     id: mb.mailbox_id,
     label: mb.sender_display_name ? `${mb.sender_display_name} <${mb.email_address}>` : mb.email_address,
   }));
+
+  // Who is copied (ADR-0027). Below the editor in the document editor, so it
+  // does not push the body down.
+  const stepCopies = (
+    <StepCopies
+      workspaceId={workspaceId}
+      campaignId={campaignId}
+      stepId={step.id}
+      memberId={usingSample || !recipient ? null : recipient.id}
+      value={{ mode: draft.ccMode, cc: draft.cc, bcc: draft.bcc }}
+      onChange={(next) => update({ ccMode: next.mode, cc: next.cc, bcc: next.bcc })}
+      readOnly={readOnly}
+      enabled={open}
+    />
+  );
 
   const bodyUsesUploads = draft.bodyHtml.includes("cid:");
   const testSendBlockedReason = !canTestSend
@@ -600,7 +636,7 @@ export function EmailStepDialog({
         </div>
       }
     >
-      <div className="grid min-h-full lg:grid-cols-[minmax(0,1fr)_26rem]">
+      <div className={cn("grid min-h-full", showSidePanel && "lg:grid-cols-[minmax(0,1fr)_26rem]")}>
         <div className="space-y-4 p-4">
           {readOnly ? (
             <Alert variant="info">
@@ -654,6 +690,7 @@ export function EmailStepDialog({
                   />
                   <VariablePicker
                     label="Insert variable in subject"
+                    icon={documentEditor ? <Zap className="h-4 w-4" aria-hidden="true" /> : undefined}
                     disabled={readOnly}
                     onInsert={(code) => insertIntoInput(subjectRef, "subject", code)}
                     className="mr-1"
@@ -699,17 +736,25 @@ export function EmailStepDialog({
             ) : null}
           </div>
 
-          <StepCopies
-            workspaceId={workspaceId}
-            campaignId={campaignId}
-            stepId={step.id}
-            memberId={usingSample || !recipient ? null : recipient.id}
-            value={{ mode: draft.ccMode, cc: draft.cc, bcc: draft.bcc }}
-            onChange={(next) => update({ ccMode: next.mode, cc: next.cc, bcc: next.bcc })}
-            readOnly={readOnly}
-            enabled={open}
-          />
+          {documentEditor ? null : stepCopies}
 
+          {documentEditor ? (
+            <DocumentEmailEditor
+              ref={editorRef}
+              id="step-body"
+              imageUrls={imageUrls}
+              value={draft.bodyHtml}
+              onChange={(html) => update({ bodyHtml: html })}
+              readOnly={readOnly}
+              uploading={uploading}
+              imagesDisabled={referenceMode}
+              unsubscribeDisabled={referenceMode}
+              onFile={uploadFile}
+              previewOpen={previewOpen}
+              onPreviewToggle={() => setPreviewOpen((on) => !on)}
+              extraTools={readOnly ? null : <TemplatePicker workspaceId={workspaceId} onPick={applyTemplate} />}
+            />
+          ) : (
           <EmailBodyEditor
             ref={editorRef}
             id="step-body"
@@ -739,12 +784,14 @@ export function EmailStepDialog({
               )
             }
           />
+          )}
           <AttachmentsBar
             attachments={attachments}
             readOnly={readOnly}
             removingId={removingId}
             onRemove={removeAttachment}
           />
+          {documentEditor ? stepCopies : null}
           <EmailSize bytes={emailSizeBytes(draft.bodyHtml, attachments)} />
           <ContentWarnings
             bodyHtml={draft.bodyHtml}
@@ -761,6 +808,7 @@ export function EmailStepDialog({
           ) : null}
         </div>
 
+        {showSidePanel ? (
         <div className="border-t border-slate-200 lg:border-l lg:border-t-0">
           <div className="px-4 pt-3">
             <Tabs
@@ -832,6 +880,7 @@ export function EmailStepDialog({
             )}
           </div>
         </div>
+        ) : null}
       </div>
     </Dialog>
   );

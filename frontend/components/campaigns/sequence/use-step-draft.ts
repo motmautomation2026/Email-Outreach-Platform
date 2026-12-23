@@ -26,7 +26,9 @@ export function copiesChanged(a: StepDraft, b: StepDraft) {
   return a.ccMode !== b.ccMode || a.cc.join("\n") !== b.cc.join("\n") || a.bcc.join("\n") !== b.bcc.join("\n");
 }
 
-export function draftFromStep(step: SequenceStep, day: number): StepDraft {
+// `documentEditor` (I-100): the step keeps its stored mode until a body edit is
+// saved; the visual editor's round-trip check does not apply.
+export function draftFromStep(step: SequenceStep, day: number, documentEditor = false): StepDraft {
   return {
     subject: step.email_subject ?? "",
     preheader: step.email_preheader ?? "",
@@ -35,8 +37,9 @@ export function draftFromStep(step: SequenceStep, day: number): StepDraft {
     sameThread: step.email_same_thread ?? false,
     // A step saved before modes existed opens as HTML when the visual editor
     // would change it; it is stored as HTML on its next save.
-    editorMode:
-      step.email_editor_mode === "HTML" || !roundTripsCleanly(step.email_body_html ?? "")
+    editorMode: documentEditor
+      ? (step.email_editor_mode ?? "VISUAL")
+      : step.email_editor_mode === "HTML" || !roundTripsCleanly(step.email_body_html ?? "")
         ? "HTML"
         : "VISUAL",
     ccMode: step.email_cc_mode ?? "INHERIT",
