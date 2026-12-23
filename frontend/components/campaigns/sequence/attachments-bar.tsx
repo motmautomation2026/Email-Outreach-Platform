@@ -20,6 +20,8 @@ type UploadButtonsProps = {
   // images (attachments are still allowed).
   imagesDisabled?: boolean;
   onFile: (file: File, disposition: "ATTACHMENT" | "INLINE") => void;
+  // Just one of the two buttons (the document editor places them apart).
+  only?: "ATTACHMENT" | "INLINE";
 };
 
 // Toolbar buttons: attach a file / insert an image. Each opens the browser's file
@@ -29,6 +31,7 @@ export function UploadButtons({
   uploading,
   imagesDisabled = false,
   onFile,
+  only,
 }: UploadButtonsProps) {
   const fileRef = React.useRef<HTMLInputElement>(null);
   const imageRef = React.useRef<HTMLInputElement>(null);
@@ -48,6 +51,7 @@ export function UploadButtons({
 
   return (
     <>
+      {only !== "INLINE" ? (
       <button
         type="button"
         aria-label="Attach a file"
@@ -63,6 +67,8 @@ export function UploadButtons({
           <Paperclip className="h-4 w-4" aria-hidden="true" />
         )}
       </button>
+      ) : null}
+      {only !== "ATTACHMENT" ? (
       <button
         type="button"
         aria-label="Insert an image"
@@ -78,6 +84,7 @@ export function UploadButtons({
       >
         <ImagePlus className="h-4 w-4" aria-hidden="true" />
       </button>
+      ) : null}
       <input
         ref={fileRef}
         type="file"

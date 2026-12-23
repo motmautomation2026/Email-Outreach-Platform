@@ -417,15 +417,19 @@ export function describeVisualLoss(original: string, normalized: string): string
   });
 }
 
-// Pasted clipboard HTML: merge tags mapped, and whether the visual editor would
-// lose its layout (then it is kept as HTML instead of being simplified).
-export function analyzePastedHtml(html: string): { html: string; advanced: boolean } {
-  // Browsers wrap copied HTML in <html><body><!--StartFragment-->…; only the
-  // fragment is the content.
+// Browsers wrap copied HTML in <html><body><!--StartFragment-->…; only the
+// fragment is the content.
+export function clipboardFragment(html: string): string {
   const fragment =
     /<!--StartFragment-->([\s\S]*?)<!--EndFragment-->/.exec(html)?.[1] ??
     html.replace(/^\s*<meta charset=[^>]*>/i, "");
-  const mapped = mapMergeTags(fragment);
+  return fragment;
+}
+
+// Pasted clipboard HTML: merge tags mapped, and whether the visual editor would
+// lose its layout (then it is kept as HTML instead of being simplified).
+export function analyzePastedHtml(html: string): { html: string; advanced: boolean } {
+  const mapped = mapMergeTags(clipboardFragment(html));
   const normalized = normalizeThroughEditor(mapped);
   return {
     html: mapped,

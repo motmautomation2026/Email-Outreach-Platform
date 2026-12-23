@@ -22,9 +22,11 @@ type Props = {
   label?: string;
   disabled?: boolean;
   className?: string;
+  // Defaults to {} (the document editor uses ⚡).
+  icon?: React.ReactNode;
 };
 
-export function VariablePicker({ onInsert, label = "Insert variable", disabled, className }: Props) {
+export function VariablePicker({ onInsert, label = "Insert variable", disabled, className, icon }: Props) {
   const [fallback, setFallback] = React.useState("");
   const [customName, setCustomName] = React.useState("");
   const customValid = CUSTOM_FIELD_RE.test(customName);
@@ -46,7 +48,7 @@ export function VariablePicker({ onInsert, label = "Insert variable", disabled, 
             className,
           )}
         >
-          <Braces className="h-4 w-4" aria-hidden="true" />
+          {icon ?? <Braces className="h-4 w-4" aria-hidden="true" />}
         </button>
       )}
     >

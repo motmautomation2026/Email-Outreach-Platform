@@ -31,10 +31,9 @@ import {
   mapMergeTags,
   normalizeLinkUrl,
 } from "@/components/email-editor/email-html";
+import { ButtonForm } from "@/components/email-editor/button-form";
 import {
-  BUTTON_CORNERS,
   BUTTON_DEFAULTS,
-  BUTTON_SIZES,
   cleanButton,
   type ButtonOptions,
 } from "@/components/email-editor/email-button";
@@ -218,33 +217,20 @@ function LinkControl({ editor, disabled }: { editor: Editor; disabled: boolean }
 }
 
 function ButtonControl({ editor, disabled }: { editor: Editor; disabled: boolean }) {
-  const [form, setForm] = React.useState<ButtonOptions>(BUTTON_DEFAULTS);
-  const [error, setError] = React.useState<string | null>(null);
   const editing = editor.isActive("emailButton");
-  const set = (patch: Partial<ButtonOptions>) => setForm((prev) => ({ ...prev, ...patch }));
 
   return (
     <Popover
       label="Button"
       className="w-72"
-      trigger={({ toggle, open, ariaProps }) => (
+      trigger={({ toggle, ariaProps }) => (
         <button
           type="button"
           aria-label="Button"
           title="Button"
           disabled={disabled}
           onMouseDown={(event) => event.preventDefault()}
-          onClick={() => {
-            if (!open) {
-              setForm(
-                editing
-                  ? cleanButton(editor.getAttributes("emailButton") as Partial<ButtonOptions>)
-                  : { ...BUTTON_DEFAULTS, text: "" },
-              );
-              setError(null);
-            }
-            toggle();
-          }}
+          onClick={toggle}
           {...ariaProps}
           className={cn(
             "inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-600 disabled:pointer-events-none disabled:opacity-40",
@@ -256,102 +242,20 @@ function ButtonControl({ editor, disabled }: { editor: Editor; disabled: boolean
       )}
     >
       {(close) => (
-        <form
-          className="space-y-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const href = normalizeLinkUrl(form.href);
-            if (!form.text.trim()) {
-              setError("Enter the button text.");
-              return;
-            }
-            if (!href) {
-              setError("Enter a web address (https://…) or an email link (mailto:…).");
-              return;
-            }
-            const attrs = cleanButton({ ...form, href });
+        <ButtonForm
+          initial={
+            editing
+              ? cleanButton(editor.getAttributes("emailButton") as Partial<ButtonOptions>)
+              : { ...BUTTON_DEFAULTS, text: "" }
+          }
+          submitLabel={editing ? "Update button" : "Insert button"}
+          onSubmit={(attrs) => {
             const chain = editor.chain().focus();
             if (editing) chain.updateAttributes("emailButton", attrs).run();
             else chain.insertContent({ type: "emailButton", attrs }).run();
             close();
           }}
-        >
-          <label className="block text-xs font-medium text-slate-600">
-            Button text
-            <input
-              value={form.text}
-              onChange={(event) => set({ text: event.target.value })}
-              placeholder="Book a call"
-              className="mt-1 h-8 w-full rounded-md border border-slate-200 px-2 text-sm"
-            />
-          </label>
-          <label className="block text-xs font-medium text-slate-600">
-            Button link
-            <input
-              value={form.href}
-              onChange={(event) => set({ href: event.target.value })}
-              placeholder="https://example.com"
-              className="mt-1 h-8 w-full rounded-md border border-slate-200 px-2 text-sm"
-            />
-          </label>
-          <div className="grid grid-cols-2 gap-2">
-            <label className="block text-xs font-medium text-slate-600">
-              Button colour
-              <input
-                type="color"
-                value={form.bg}
-                onChange={(event) => set({ bg: event.target.value })}
-                className="mt-1 h-8 w-full cursor-pointer rounded-md border border-slate-200"
-              />
-            </label>
-            <label className="block text-xs font-medium text-slate-600">
-              Text colour
-              <input
-                type="color"
-                value={form.color}
-                onChange={(event) => set({ color: event.target.value })}
-                className="mt-1 h-8 w-full cursor-pointer rounded-md border border-slate-200"
-              />
-            </label>
-            <label className="block text-xs font-medium text-slate-600">
-              Size
-              <select
-                value={form.padding}
-                onChange={(event) => set({ padding: event.target.value })}
-                className="mt-1 h-8 w-full rounded-md border border-slate-200 bg-white px-1 text-sm"
-              >
-                {BUTTON_SIZES.map((size) => (
-                  <option key={size.value} value={size.value}>
-                    {size.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="block text-xs font-medium text-slate-600">
-              Corners
-              <select
-                value={String(form.radius)}
-                onChange={(event) => set({ radius: Number(event.target.value) })}
-                className="mt-1 h-8 w-full rounded-md border border-slate-200 bg-white px-1 text-sm"
-              >
-                {BUTTON_CORNERS.map((corner) => (
-                  <option key={corner.value} value={corner.value}>
-                    {corner.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          {error ? <p className="text-xs text-red-600">{error}</p> : null}
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              className="h-8 rounded-md bg-slate-900 px-3 text-xs font-medium text-white"
-            >
-              {editing ? "Update button" : "Insert button"}
-            </button>
-          </div>
-        </form>
+        />
       )}
     </Popover>
   );
