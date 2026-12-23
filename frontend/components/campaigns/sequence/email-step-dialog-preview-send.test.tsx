@@ -296,7 +296,7 @@ describe("send test email", () => {
 
     await user.click(screen.getByRole("button", { name: /send test email/i }));
     await user.type(screen.getByLabelText(/^send to/i), "qa@example.com");
-    await user.click(screen.getByRole("checkbox"));
+    await user.click(screen.getByLabelText(/I confirm this address/));
     await user.click(screen.getByRole("button", { name: /^send test$/i }));
 
     await waitFor(() =>
@@ -338,7 +338,7 @@ describe("send test email", () => {
     await screen.findByText(/Sample data:/);
     await user.click(screen.getByRole("button", { name: /send test email/i }));
     await user.type(screen.getByLabelText(/^send to/i), "qa@example.com");
-    await user.click(screen.getByRole("checkbox"));
+    await user.click(screen.getByLabelText(/I confirm this address/));
     await user.click(screen.getByRole("button", { name: /^send test$/i }));
 
     await waitFor(() =>
@@ -365,7 +365,7 @@ describe("send test email", () => {
     setup();
     await openTestSend(user);
     await user.type(screen.getByLabelText(/^send to/i), "blocked@example.com");
-    await user.click(screen.getByRole("checkbox"));
+    await user.click(screen.getByLabelText(/I confirm this address/));
     await user.click(screen.getByRole("button", { name: /^send test$/i }));
 
     expect(await screen.findByText(/is suppressed and cannot receive email/i)).toBeInTheDocument();
@@ -382,7 +382,7 @@ describe("send test email", () => {
     setup();
     await openTestSend(user);
     await user.type(screen.getByLabelText(/^send to/i), "qa@example.com");
-    await user.click(screen.getByRole("checkbox"));
+    await user.click(screen.getByLabelText(/I confirm this address/));
     await user.click(screen.getByRole("button", { name: /^send test$/i }));
 
     expect(await screen.findByText(/provider rejected message: auth/i)).toBeInTheDocument();
@@ -399,7 +399,7 @@ describe("send test email", () => {
     setup();
     await openTestSend(user);
     await user.type(screen.getByLabelText(/^send to/i), "qa@example.com");
-    await user.click(screen.getByRole("checkbox"));
+    await user.click(screen.getByLabelText(/I confirm this address/));
     await user.click(screen.getByRole("button", { name: /^send test$/i }));
 
     expect(await screen.findByText(/couldn.t confirm delivery/i)).toBeInTheDocument();
@@ -413,7 +413,7 @@ describe("send test email", () => {
     setup();
     await openTestSend(user);
     await user.type(screen.getByLabelText(/^send to/i), "qa@example.com");
-    await user.click(screen.getByRole("checkbox"));
+    await user.click(screen.getByLabelText(/I confirm this address/));
     await user.click(screen.getByRole("button", { name: /^send test$/i }));
 
     expect(await screen.findByText(/can.t tell whether the test email was sent/i)).toBeInTheDocument();
@@ -435,7 +435,7 @@ describe("send test email", () => {
     setup();
     await openTestSend(user);
     await user.type(screen.getByLabelText(/^send to/i), "qa@example.com");
-    await user.click(screen.getByRole("checkbox"));
+    await user.click(screen.getByLabelText(/I confirm this address/));
     await user.click(screen.getByRole("button", { name: /^send test$/i }));
     await screen.findByText(/test email sent/i);
     await user.click(screen.getByRole("button", { name: /^send test$/i }));

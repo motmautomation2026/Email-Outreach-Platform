@@ -451,7 +451,7 @@ describe("inline images", () => {
     setup({ step: makeStep({ attachments: [PDF] }) });
     await user.click(await screen.findByRole("button", { name: /send test email/i }));
     await user.type(screen.getByLabelText(/^send to/i), "qa@example.com");
-    await user.click(screen.getByRole("checkbox"));
+    await user.click(screen.getByLabelText(/I confirm this address/));
     await user.click(screen.getByRole("button", { name: /^send test$/i }));
     await waitFor(() => expect(campaignsApi.sendSequenceStepTestEmail).toHaveBeenCalled());
     fireEvent.blur(document.body);

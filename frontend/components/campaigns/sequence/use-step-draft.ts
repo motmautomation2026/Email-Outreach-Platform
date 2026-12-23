@@ -3,7 +3,7 @@
 import * as React from "react";
 
 import { roundTripsCleanly } from "@/components/email-editor/email-html";
-import type { EmailEditorMode, SequenceStep } from "@/types/domain";
+import type { CcMode, EmailEditorMode, SequenceStep } from "@/types/domain";
 
 export type StepDraft = {
   subject: string;
@@ -16,7 +16,15 @@ export type StepDraft = {
   sameThread: boolean;
   // VISUAL editor or HTML kept exactly (ADR-0025).
   editorMode: EmailEditorMode;
+  // Who is copied (ADR-0027): the campaign's CC/BCC, this email's own, or no one.
+  ccMode: CcMode;
+  cc: string[];
+  bcc: string[];
 };
+
+export function copiesChanged(a: StepDraft, b: StepDraft) {
+  return a.ccMode !== b.ccMode || a.cc.join("\n") !== b.cc.join("\n") || a.bcc.join("\n") !== b.bcc.join("\n");
+}
 
 export function draftFromStep(step: SequenceStep, day: number): StepDraft {
   return {
@@ -31,6 +39,9 @@ export function draftFromStep(step: SequenceStep, day: number): StepDraft {
       step.email_editor_mode === "HTML" || !roundTripsCleanly(step.email_body_html ?? "")
         ? "HTML"
         : "VISUAL",
+    ccMode: step.email_cc_mode ?? "INHERIT",
+    cc: step.email_cc ?? [],
+    bcc: step.email_bcc ?? [],
   };
 }
 
@@ -47,7 +58,8 @@ export function useStepDraft(initial: StepDraft) {
     draft.bodyHtml !== baseline.bodyHtml ||
     draft.day !== baseline.day ||
     draft.sameThread !== baseline.sameThread ||
-    draft.editorMode !== baseline.editorMode;
+    draft.editorMode !== baseline.editorMode ||
+    copiesChanged(draft, baseline);
 
   const update = React.useCallback(
     (patch: Partial<StepDraft>) => setDraft((prev) => ({ ...prev, ...patch })),

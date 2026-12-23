@@ -28,10 +28,12 @@ import { useEmailPreview } from "@/components/email-editor/use-email-preview";
 import { usePreviewRecipients } from "@/components/email-editor/use-preview-recipients";
 import { VariablePicker } from "@/components/email-editor/variable-picker";
 import {
+  copiesChanged,
   draftFromStep,
   useStepDraft,
   useUnsavedChangesGuard,
 } from "@/components/campaigns/sequence/use-step-draft";
+import { StepCopies } from "@/components/campaigns/sequence/step-copies";
 import { waitMinutesForDay } from "@/components/campaigns/sequence/duration";
 import { validateFileForUpload } from "@/components/campaigns/sequence/attachment-rules";
 import {
@@ -296,6 +298,7 @@ export function EmailStepDialog({
     }
     setSaving(true);
     const threadChanged = draft.sameThread !== baseline.sameThread;
+    const copiesEdited = copiesChanged(draft, baseline);
     let emailSaved: SequenceStep | undefined;
     let waitWasSaved = false;
     try {
@@ -307,6 +310,7 @@ export function EmailStepDialog({
         draft.bodyHtml !== baseline.bodyHtml ||
         draft.editorMode !== baseline.editorMode ||
         threadChanged ||
+        copiesEdited ||
         pickedTemplate !== null;
       if (contentChanged) {
         emailSaved = await updateSequenceStep(workspaceId, campaignId, step.id, {
@@ -321,6 +325,9 @@ export function EmailStepDialog({
             ? { source_template_version_id: pickedTemplate.templateVersionId }
             : {}),
           ...(threadChanged ? { email_same_thread: draft.sameThread } : {}),
+          ...(copiesEdited
+            ? { email_cc_mode: draft.ccMode, email_cc: draft.cc, email_bcc: draft.bcc }
+            : {}),
         });
         markSaved({
           subject: emailSaved.email_subject ?? "",
@@ -328,8 +335,12 @@ export function EmailStepDialog({
           bodyHtml: emailSaved.email_body_html ?? "",
           sameThread: emailSaved.email_same_thread ?? false,
           editorMode: emailSaved.email_editor_mode ?? draft.editorMode,
+          ccMode: emailSaved.email_cc_mode ?? draft.ccMode,
+          cc: emailSaved.email_cc ?? draft.cc,
+          bcc: emailSaved.email_bcc ?? draft.bcc,
         });
         onSaved({ step: emailSaved });
+        for (const warning of emailSaved.cc_warnings ?? []) toast(warning, "error");
       }
       if (dayChanged && precedingWait && previousEmailDay !== null) {
         const minutes = waitMinutesForDay(previousEmailDay, dayNumber);
@@ -664,6 +675,17 @@ export function EmailStepDialog({
               </div>
             ) : null}
           </div>
+
+          <StepCopies
+            workspaceId={workspaceId}
+            campaignId={campaignId}
+            stepId={step.id}
+            memberId={usingSample || !recipient ? null : recipient.id}
+            value={{ mode: draft.ccMode, cc: draft.cc, bcc: draft.bcc }}
+            onChange={(next) => update({ ccMode: next.mode, cc: next.cc, bcc: next.bcc })}
+            readOnly={readOnly}
+            enabled={open}
+          />
 
           <EmailBodyEditor
             ref={editorRef}

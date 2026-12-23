@@ -18,6 +18,8 @@ import type {
   CampaignPlanning,
   CampaignReview,
   CampaignSequence,
+  CcMode,
+  CopiesPreview,
   CampaignSettings,
   CampaignSupplement,
   MailboxTestSendResult,
@@ -110,7 +112,15 @@ export async function getCampaign(workspaceId: string, campaignId: string) {
 export async function updateCampaign(
   workspaceId: string,
   campaignId: string,
-  payload: { expected_version: number; name?: string; description?: string | null },
+  payload: {
+    expected_version: number;
+    name?: string;
+    description?: string | null;
+    // ADR-0027: omit to leave unchanged; [] clears. DRAFT or PAUSED only.
+    email_cc?: string[];
+    email_bcc?: string[];
+    stop_on_participant_reply?: boolean;
+  },
 ) {
   const path = workspacePath(workspaceId, `/campaigns/${campaignId}`);
   return (
@@ -192,6 +202,9 @@ export async function addSequenceStep(
     email_preheader?: string | null;
     // EMAIL follow-ups only: reply in the previous email's thread (ADR-0021).
     email_same_thread?: boolean;
+    email_cc_mode?: CcMode;
+    email_cc?: string[];
+    email_bcc?: string[];
     source_template_version_id?: string | null;
     // EMAIL only: insert a WAIT of this many minutes directly before the new
     // step, in the same transaction.
@@ -218,6 +231,10 @@ export async function updateSequenceStep(
     // Omit to leave it unchanged.
     email_same_thread?: boolean;
     email_editor_mode?: "VISUAL" | "HTML";
+    // Omit each to leave it unchanged (ADR-0027).
+    email_cc_mode?: CcMode;
+    email_cc?: string[];
+    email_bcc?: string[];
     source_template_version_id?: string | null;
     wait_duration_minutes?: number | null;
   },
@@ -264,6 +281,28 @@ export async function listSequencePreviewRecipients(
   return (await apiRequest<SequencePreviewRecipients>(path)).data;
 }
 
+// The CC/BCC a step would send for one lead, with why any entry is left out.
+// Unsaved editor values may be passed; omitted ones use the saved step.
+export async function previewStepCopies(
+  workspaceId: string,
+  campaignId: string,
+  stepId: string,
+  payload: {
+    audience_member_id?: string | null;
+    email_cc_mode?: CcMode;
+    email_cc?: string[];
+    email_bcc?: string[];
+  },
+) {
+  const path = workspacePath(
+    workspaceId,
+    `/campaigns/${campaignId}/sequence/steps/${stepId}/copies-preview`,
+  );
+  return (
+    await apiRequest<CopiesPreview>(path, { method: "POST", body: JSON.stringify(payload) })
+  ).data;
+}
+
 // Sends one real, rendered copy of the step to an address the caller confirms.
 // Unsaved editor content can be passed to test exactly what is on screen.
 export async function sendSequenceStepTestEmail(
@@ -278,6 +317,10 @@ export async function sendSequenceStepTestEmail(
     email_subject?: string | null;
     email_body_html?: string | null;
     email_preheader?: string | null;
+    // ADR-0027 D12: copies go only to these typed addresses, and only when on.
+    include_cc_bcc?: boolean;
+    test_cc?: string[];
+    test_bcc?: string[];
   },
   idempotencyKey: string,
 ) {

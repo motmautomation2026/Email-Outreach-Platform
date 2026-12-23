@@ -8,6 +8,7 @@ import { GenerationProgressPanel } from "@/components/campaigns/personalization/
 import { PreviewAndApprovalSection } from "@/components/campaigns/personalization/preview-and-approval-section";
 import { usePersonalizationState } from "@/components/campaigns/personalization/use-personalization-state";
 import { AiDraftBar } from "@/components/campaigns/sequence/ai-draft-bar";
+import { CampaignCopiesCard } from "@/components/campaigns/sequence/campaign-copies-card";
 import { computeTimings } from "@/components/campaigns/sequence/duration";
 import { EmailStepDialog } from "@/components/campaigns/sequence/email-step-dialog";
 import { replySubject, sameThreadErrorMessage } from "@/components/campaigns/sequence/same-thread";
@@ -405,6 +406,19 @@ export default function CampaignSequencePage() {
           generation={generation}
           confirmStep={regenerateTarget}
           onConfirmStepDone={() => setRegenerateTarget(null)}
+        />
+      ) : null}
+
+      {campaignQuery.data && activeWorkspaceId ? (
+        <CampaignCopiesCard
+          workspaceId={activeWorkspaceId}
+          campaign={campaignQuery.data}
+          editable={!readOnly}
+          recipients={sequence?.max_recipients_per_email ?? 1}
+          onSaved={(next) => {
+            queryClient.setQueryData(campaignKey, next);
+            afterChange();
+          }}
         />
       ) : null}
 

@@ -3,6 +3,7 @@
 import * as React from "react";
 import { CheckCircle2, Loader2, Send } from "lucide-react";
 
+import { CcBccFields, type Copies } from "@/components/campaigns/sequence/cc-bcc-fields";
 import { Button } from "@/components/ui/button";
 import { Popover } from "@/components/ui/popover";
 import { ApiError } from "@/lib/api-client";
@@ -46,6 +47,9 @@ export function TestSendControl({
 }: Props) {
   const [recipient, setRecipient] = React.useState("");
   const [confirmed, setConfirmed] = React.useState(false);
+  // ADR-0027 D12: off by default; copies go only to addresses typed here.
+  const [withCopies, setWithCopies] = React.useState(false);
+  const [copies, setCopies] = React.useState<Copies>({ cc: [], bcc: [] });
   const [sending, setSending] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [result, setResult] = React.useState<MailboxTestSendResult | null>(null);
@@ -83,6 +87,9 @@ export function TestSendControl({
           email_subject: subject.trim() || undefined,
           email_body_html: bodyHtml,
           email_preheader: preheader.trim(),
+          ...(withCopies
+            ? { include_cc_bcc: true, test_cc: copies.cc, test_bcc: copies.bcc }
+            : {}),
         },
         keyRef.current,
       );
@@ -158,6 +165,35 @@ export function TestSendControl({
           />
           <span>I confirm this address should receive a real test email.</span>
         </label>
+        <label className="flex items-start gap-2 text-xs text-slate-600">
+          <input
+            type="checkbox"
+            checked={withCopies}
+            onChange={(event) => {
+              setWithCopies(event.target.checked);
+              keyRef.current = null;
+            }}
+            className="mt-0.5"
+          />
+          <span>Include CC/BCC in this test</span>
+        </label>
+        {withCopies ? (
+          <div className="space-y-1">
+            <p className="text-xs text-slate-500">
+              Copies go only to the addresses you type here, never to this email&apos;s CC/BCC
+              or a lead&apos;s data.
+            </p>
+            <CcBccFields
+              idPrefix="test"
+              copies={copies}
+              onChange={(next) => {
+                setCopies(next);
+                keyRef.current = null;
+              }}
+              allowVariables={false}
+            />
+          </div>
+        ) : null}
         {error ? (
           <p role="alert" className="text-xs text-red-600">
             {error}

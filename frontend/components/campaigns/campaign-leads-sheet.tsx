@@ -121,6 +121,14 @@ function StatusCell({ row }: { row: CampaignLeadsSheetRow }) {
           {row.exclusion_reason.replace(/_/g, " ")}
         </span>
       ) : null}
+      {row.bounce_recipient_unclear ? (
+        <span
+          className="ml-1.5"
+          title="An email copied to others bounced and the bounce didn't say for whom, so this lead's sequence was stopped. Check the lead's address before adding them again."
+        >
+          <StatusBadge tone="warning">Bounce, recipient unclear</StatusBadge>
+        </span>
+      ) : null}
     </span>
   );
 }

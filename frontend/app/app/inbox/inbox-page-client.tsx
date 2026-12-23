@@ -748,6 +748,11 @@ export function InboxPageClient() {
                               <p className="text-[11px] text-slate-500 truncate">
                                 To: {msg.recipient_email}
                               </p>
+                              {msg.cc_emails?.length ? (
+                                <p className="text-[11px] text-slate-500 truncate">
+                                  Cc: {msg.cc_emails.join(", ")}
+                                </p>
+                              ) : null}
                             </div>
                           </div>
 

@@ -270,6 +270,35 @@ export default function CampaignReviewPage() {
               } email, ${sequence.steps.filter((s) => s.kind === "WAIT").length} wait)`
             : "No steps configured."}
         </p>
+        {campaign.email_cc?.length || campaign.email_bcc?.length ||
+        sequence?.steps.some((s) => s.email_cc_mode === "REPLACE") ? (
+          <div className="mt-2 space-y-1 text-sm text-slate-600">
+            {campaign.email_cc?.length ? <p>CC: {campaign.email_cc.join(", ")}</p> : null}
+            {campaign.email_bcc?.length ? <p>BCC: {campaign.email_bcc.join(", ")}</p> : null}
+            {sequence?.steps
+              .filter((s) => s.kind === "EMAIL" && s.email_cc_mode && s.email_cc_mode !== "INHERIT")
+              .map((s) => (
+                <p key={s.id}>
+                  {`Email at step ${s.position}: ${
+                    s.email_cc_mode === "NONE"
+                      ? "no CC/BCC"
+                      : [
+                          s.email_cc?.length ? `CC ${s.email_cc.join(", ")}` : "",
+                          s.email_bcc?.length ? `BCC ${s.email_bcc.join(", ")}` : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ") || "no CC/BCC"
+                  }`}
+                </p>
+              ))}
+            {(sequence?.max_recipients_per_email ?? 1) > 1 ? (
+              <p className="text-xs text-slate-500">
+                Each email counts as {sequence?.max_recipients_per_email} recipients toward the
+                mailbox limit.
+              </p>
+            ) : null}
+          </div>
+        ) : null}
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-card">

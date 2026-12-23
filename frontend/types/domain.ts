@@ -602,6 +602,13 @@ export type CampaignDetail = {
   // Only on the response to a pause: emails already being sent, which a pause
   // cannot recall.
   outstanding_attempts?: number | null;
+  // CC/BCC on every email (ADR-0027); absent from older servers = none.
+  email_cc?: string[];
+  email_bcc?: string[];
+  // Whether a reply from a CC'd/BCC'd person stops the lead's sequence.
+  stop_on_participant_reply?: boolean;
+  // Only on the response to a save: e.g. a CC address that is also a lead.
+  cc_warnings?: string[];
   version: number;
   created_at: string;
   updated_at: string;
@@ -658,6 +665,12 @@ export type SequenceStep = {
   email_same_thread?: boolean;
   // How the step is edited (ADR-0025); absent from older servers = VISUAL.
   email_editor_mode?: EmailEditorMode;
+  // ADR-0027: the campaign's CC/BCC, this step's own (REPLACE) or none.
+  email_cc_mode?: CcMode;
+  email_cc?: string[];
+  email_bcc?: string[];
+  // Only on the response to a save.
+  cc_warnings?: string[];
   attachments?: StepAttachment[];
   email_variable_schema: Record<string, unknown> | null;
   wait_duration_minutes: number | null;
@@ -672,6 +685,16 @@ export type SequenceStep = {
   version: number;
   created_at: string;
   updated_at: string;
+};
+
+export type CcMode = "INHERIT" | "REPLACE" | "NONE";
+
+// The CC/BCC one step would be sent with for one lead (ADR-0027 D12).
+export type CopiesPreview = {
+  cc: string[];
+  bcc: string[];
+  dropped: { field: "cc" | "bcc"; entry: string; reason: string }[];
+  recipient_count: number;
 };
 
 export type SequencePreviewRecipient = {
@@ -704,6 +727,9 @@ export type CampaignSequence = {
   // Steps at or before this position were reached by a lead: their content and
   // waits may change, their place in the sequence may not.
   structure_locked_through?: number;
+  // To + the most CC/BCC any email has: each email counts as this many
+  // recipients toward a mailbox's limit (ADR-0027 D7).
+  max_recipients_per_email?: number;
 };
 
 export type CampaignMailbox = {
@@ -1021,6 +1047,8 @@ export type MessageThreadItem = {
   sender_name: string | null;
   recipient_email: string;
   recipient_name: string | null;
+  // CC'd addresses (ADR-0027); BCC is never shown.
+  cc_emails?: string[];
   subject: string;
   content_text: string | null;
   content_html: string | null;
@@ -1208,6 +1236,9 @@ export type CampaignLeadsSheetRow = {
   removed_by: string | null;
   // REMOVED/DELETED only: removed from this campaign, archived after capture, or erased.
   removal_reason?: "removed" | "archived" | "deleted" | null;
+  // The sequence stopped because a bounce on a CC'd email named no recipient
+  // (ADR-0027 D9); shown for review, the lead is not counted as bounced.
+  bounce_recipient_unclear?: boolean;
   erased: boolean;
 };
 
