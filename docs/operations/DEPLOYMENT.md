@@ -425,6 +425,9 @@ SUPABASE_STORAGE_BUCKET="imports"
 NEXT_PUBLIC_API_BASE_URL="https://YOUR_DOMAIN"
 NEXT_PUBLIC_SUPABASE_URL="https://PROJECT_REF.supabase.co"
 NEXT_PUBLIC_SUPABASE_ANON_KEY="YOUR_ANON_KEY"
+# The new email editor (docs/adr/0029). Also baked in at build time. Off unless
+# exactly "true"; see "Turn the new email editor on or off" in Part 9.
+NEXT_PUBLIC_NEW_EMAIL_EDITOR="false"
 
 FRONTEND_BASE_URL="https://YOUR_DOMAIN"
 
@@ -887,6 +890,27 @@ Things to know:
 - Costs are bounded by the per-workspace daily caps and the global `PERSONALIZATION_RPM`, not by
   a currency amount; set them deliberately.
 - Logs contain ids, counts and reason codes only, never lead data or generated text.
+
+### Turn the new email editor on or off
+
+The one-document email editor (docs/adr/0029) replaces the Visual/HTML editor in the sequence
+step dialog. It is shown only in Chrome, Edge, Brave and Opera; Firefox and Safari keep the
+existing editor either way. No migration, no backend setting, nothing in stored emails changes
+when you switch: steps keep their content and mode until someone edits and saves them.
+
+The value is compiled into the website, so it takes a frontend rebuild (the backend and
+workers are not touched):
+
+```bash
+cd ~/outly
+nano .env                                   # NEXT_PUBLIC_NEW_EMAIL_EDITOR="true"  (or "false")
+docker compose up -d --build frontend
+```
+
+Check it: open a campaign's Sequence page in Chrome and open an email step. On: a single editor
+with the tool row below the body and no Visual/HTML switch. Off: the Visual/HTML switch is back.
+Steps saved while it was on stay HTML steps and open as HTML source in the old editor, with
+their layout intact.
 
 ---
 

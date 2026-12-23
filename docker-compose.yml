@@ -178,6 +178,8 @@ services:
         NEXT_PUBLIC_API_BASE_URL: ${NEXT_PUBLIC_API_BASE_URL:?Set NEXT_PUBLIC_API_BASE_URL in .env}
         NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:?Set NEXT_PUBLIC_SUPABASE_URL in .env}
         NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:?Set NEXT_PUBLIC_SUPABASE_ANON_KEY in .env}
+        # ADR-0029: "true" turns the document email editor on; anything else is off.
+        NEXT_PUBLIC_NEW_EMAIL_EDITOR: ${NEXT_PUBLIC_NEW_EMAIL_EDITOR:-false}
     restart: unless-stopped
     logging: *default-logging
     environment:
