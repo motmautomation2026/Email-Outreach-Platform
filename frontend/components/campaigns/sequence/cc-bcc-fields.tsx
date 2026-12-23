@@ -175,7 +175,10 @@ export function CopiesNotes({ recipients }: { recipients: number }) {
   return (
     <ul className="list-disc space-y-1 pl-5 text-xs text-slate-500">
       {recipients > 1 ? (
-        <li>Each email counts as {recipients} recipients toward the mailbox limit.</li>
+        <li>
+          Each email counts as {recipients} recipients toward the mailbox limit and needs that
+          many free sends at once, so it may wait longer on a busy mailbox.
+        </li>
       ) : null}
       <li>
         Opens from CC/BCC recipients are counted as the lead&apos;s opens. If a CC/BCC

@@ -312,5 +312,7 @@ describe("CampaignCopiesCard", () => {
     expect(screen.getByText("boss@client.test")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Save CC/BCC" })).toBeNull();
     expect(screen.getByText(/counts as 2 recipients/)).toBeInTheDocument();
+    // F5: it needs that many free slots at once, so it may wait on a busy mailbox.
+    expect(screen.getByText(/may wait longer on a busy mailbox/)).toBeInTheDocument();
   });
 });

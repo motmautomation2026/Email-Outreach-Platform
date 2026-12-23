@@ -294,7 +294,8 @@ export default function CampaignReviewPage() {
             {(sequence?.max_recipients_per_email ?? 1) > 1 ? (
               <p className="text-xs text-slate-500">
                 Each email counts as {sequence?.max_recipients_per_email} recipients toward the
-                mailbox limit.
+                mailbox limit and needs that many free sends at once, so it may wait longer on a
+                busy mailbox.
               </p>
             ) : null}
           </div>
