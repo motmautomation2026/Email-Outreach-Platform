@@ -8,6 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.metrics import record_message_blocked_at_send_due_to_suppression
+from app.modules.campaigns.message_rendering import compute_content_digest
 from app.modules.sending.schemas import LoadedSendContext
 from app.modules.suppression.checks import is_address_suppressed, is_platform_suppressed
 
@@ -306,9 +307,14 @@ def _expected_content_digest(ctx: LoadedSendContext) -> str:
       rendered from a template/renderer at all).
     """
     if ctx.purpose == "CAMPAIGN":
-        digest_input = (
-            f"{ctx.content_subject}\x00{ctx.content_body_html}\x00"
-            f"{ctx.renderer_version}"
+        # The same function render uses, so CC/BCC (ADR-0027) are covered exactly
+        # as they were frozen, and a message without them hashes as before.
+        return compute_content_digest(
+            ctx.content_subject or "",
+            ctx.content_body_html or "",
+            ctx.renderer_version,
+            cc=ctx.cc_addresses,
+            bcc=ctx.bcc_addresses,
         )
     else:
         digest_input = f"{ctx.content_subject}\n{ctx.content_body_html}"

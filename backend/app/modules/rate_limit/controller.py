@@ -11,7 +11,7 @@ from app.core.config import REDIS_SOCKET_TIMEOUT_SECONDS, Settings
 from app.modules.rate_limit import key_builder
 from app.modules.rate_limit.limiter import SHORT_WINDOW_THRESHOLD_SECONDS
 from app.modules.rate_limit.repository import RateControlRepository
-from app.modules.rate_limit.schemas import RateScopeKind
+from app.modules.rate_limit.schemas import RECIPIENT_COUNTED_KINDS, RateScopeKind
 
 logger = logging.getLogger(__name__)
 
@@ -206,8 +206,12 @@ class RateController:
             bkey = key_builder.bucket_key(kind, scope_key, row["unit"], window_seconds)
             score = row["authorized_at"].timestamp() * 1000
             # One member per unit, named as reserve.lua names them (ADR-0027 D7).
+            # A debit's scopes all carry its recipient count (the FK to
+            # capacity_debits requires one quantity), so the per-kind rule the
+            # reservation applied is applied again here.
+            units = int(row["quantity"]) if kind in RECIPIENT_COUNTED_KINDS else 1
             members = [str(row["reservation_id"])] + [
-                f"{row['reservation_id']}:{k}" for k in range(1, int(row["quantity"]))
+                f"{row['reservation_id']}:{k}" for k in range(1, units)
             ]
             self._redis.zadd(bkey, dict.fromkeys(members, score))
             self._redis.expire(bkey, window_seconds * 2)

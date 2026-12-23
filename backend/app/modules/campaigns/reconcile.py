@@ -8,7 +8,14 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from app.core.errors import AppError
-from app.modules.campaigns.message_rendering import render_step_content
+from app.modules.campaigns.cc_recipients import (
+    FilteredRecipients,
+    recipients_for_row,
+)
+from app.modules.campaigns.message_rendering import (
+    compute_content_digest,
+    render_step_content,
+)
 from app.modules.campaigns.pacing import (
     MailboxPacing,
     SpreadPlanner,
@@ -17,6 +24,9 @@ from app.modules.campaigns.pacing import (
 from app.modules.campaigns.progression import compute_due_at
 from app.modules.campaigns.scheduling import WindowCalendar, project_into_window
 from app.modules.personalization.version import CAMPAIGN_TYPE_HYPER
+
+# (subject, body_html, digest, cc, bcc): a re-rendered snapshot.
+ContentUpdate = tuple[str, str, str, tuple[str, ...], tuple[str, ...]]
 
 logger = logging.getLogger(__name__)
 
@@ -240,7 +250,9 @@ class ReconcileService:
                 summary.skip("no_sending_window")
                 continue
 
-            content = None if hyper else self._changed_content(row)
+            content = (
+                self._changed_copies(row) if hyper else self._changed_content(row)
+            )
             if self.repo.reschedule_message(
                 workspace_id=workspace_id,
                 message_id=message_id,
@@ -257,7 +269,47 @@ class ReconcileService:
         return summary
 
     @staticmethod
-    def _changed_content(row: Mapping[str, Any]) -> tuple[str, str, str] | None:
+    def _copies(row: Mapping[str, Any]) -> FilteredRecipients:
+        """The CC/BCC the message would be rendered with now (ADR-0027 D11)."""
+        return recipients_for_row(row)
+
+    @staticmethod
+    def _eligible(row: Mapping[str, Any]) -> bool:
+        return (
+            row["rfc_message_id"] is None
+            and row["dispatch_origin"] is None
+            and not row["has_live_attempt"]
+        )
+
+    @classmethod
+    def _changed_copies(cls, row: Mapping[str, Any]) -> ContentUpdate | None:
+        """A personalized message keeps its generated text; only a CC/BCC edit
+        made while paused reaches it, with the digest recomputed to match."""
+        if not cls._eligible(row) or row.get("content_body_html") is None:
+            return None
+        copies = cls._copies(row)
+        if (list(copies.cc), list(copies.bcc)) == (
+            list(row.get("cc_addresses") or []),
+            list(row.get("bcc_addresses") or []),
+        ):
+            return None
+        digest = compute_content_digest(
+            row["content_subject"],
+            row["content_body_html"],
+            int(row["renderer_version"]),
+            cc=copies.cc,
+            bcc=copies.bcc,
+        )
+        return (
+            row["content_subject"],
+            row["content_body_html"],
+            digest,
+            copies.cc,
+            copies.bcc,
+        )
+
+    @classmethod
+    def _changed_content(cls, row: Mapping[str, Any]) -> ContentUpdate | None:
         """The re-rendered (subject, body, digest) when the step's content changed
         since this message was rendered, else None.
 
@@ -271,13 +323,12 @@ class ReconcileService:
         its body is re-rendered, and the frozen "Re: ..." subject is kept."""
         threaded = bool(row.get("email_same_thread"))
         if (
-            row["rfc_message_id"] is not None
-            or row["dispatch_origin"] is not None
-            or row["has_live_attempt"]
+            not cls._eligible(row)
             or (row["email_subject"] is None and not threaded)
             or int(row["renderer_version"]) != 1
         ):
             return None
+        copies = cls._copies(row)
         rendered = render_step_content(
             subject=row["email_subject"] or "",
             body_html=row["email_body_html"] or "",
@@ -285,10 +336,18 @@ class ReconcileService:
             frozen_variables=row["frozen_variables"] or {},
             renderer_version=int(row["renderer_version"]),
             thread_subject=row["content_subject"] if threaded else None,
+            cc=copies.cc,
+            bcc=copies.bcc,
         )
         if rendered.content_digest == row["content_digest"]:
             return None
-        return rendered.subject, rendered.body_html, rendered.content_digest
+        return (
+            rendered.subject,
+            rendered.body_html,
+            rendered.content_digest,
+            rendered.cc,
+            rendered.bcc,
+        )
 
     @staticmethod
     def _lower_bound(

@@ -13,6 +13,7 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.db.context import set_transaction_context
 from app.db.session import SessionLocal
+from app.modules.campaigns.cc_recipients import recipients_for_message
 from app.modules.campaigns.mailbox_assignment import assign_mailbox_for_recipient
 from app.modules.campaigns.message_rendering import render_step_content
 from app.modules.campaigns.pacing import DuePlanner, MailboxPacing, pacing_from_policies
@@ -789,14 +790,30 @@ def render_messages_chunk(
                         max_attempts=personalization.personalization_max_attempts,
                     )
                     continue
+                variables = (
+                    fresh.get(str(row["enrollment_id"]))
+                    or row["frozen_variables"]
+                    or {}
+                )
+                copies = recipients_for_message(
+                    campaign_cc=row["campaign_cc"],
+                    campaign_bcc=row["campaign_bcc"],
+                    step_mode=row["email_cc_mode"],
+                    step_cc=row["step_cc"],
+                    step_bcc=row["step_bcc"],
+                    variables=variables,
+                    to_address=row["frozen_destination"],
+                    sender_address=row["sender_address"],
+                    message_id=row["id"],
+                )
                 rendered = render_step_content(
                     subject=row["email_subject"],
                     body_html=row["email_body_html"],
                     preheader=row["email_preheader"],
-                    frozen_variables=fresh.get(str(row["enrollment_id"]))
-                    or row["frozen_variables"]
-                    or {},
+                    frozen_variables=variables,
                     renderer_version=1,
+                    cc=copies.cc,
+                    bcc=copies.bcc,
                 )
                 repo.render_message(
                     workspace_id=ws_uuid,
@@ -809,6 +826,8 @@ def render_messages_chunk(
                     frozen_sender_name=row["sender_name"],
                     due_at=due_at,
                     anchor_at=ctx["start_at"],
+                    cc_addresses=rendered.cc,
+                    bcc_addresses=rendered.bcc,
                 )
 
             # processed_count and the row status flips above commit in the

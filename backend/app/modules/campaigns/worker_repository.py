@@ -992,8 +992,13 @@ class CampaignWorkerRepository:
                            ss.email_subject, ss.email_body_html, ss.email_preheader,
                            mb.original_address AS sender_address,
                            mb.sender_display_name AS sender_name,
-                           am.capture_ordinal
+                           am.capture_ordinal,
+                           c.email_cc AS campaign_cc, c.email_bcc AS campaign_bcc,
+                           ss.email_cc_mode, ss.email_cc AS step_cc,
+                           ss.email_bcc AS step_bcc
                     FROM messages m
+                    JOIN campaigns c
+                      ON c.workspace_id = m.workspace_id AND c.id = m.campaign_id
                     JOIN campaign_enrollments e
                       ON e.workspace_id = m.workspace_id AND e.id = m.enrollment_id
                     JOIN campaign_audience_members am
@@ -1036,6 +1041,8 @@ class CampaignWorkerRepository:
         frozen_sender_name: str | None,
         due_at: Any,
         anchor_at: Any,
+        cc_addresses: Sequence[str] = (),
+        bcc_addresses: Sequence[str] = (),
     ) -> None:
         _safe_set_role(self.session, "app_worker_general")
         self.session.execute(
@@ -1045,6 +1052,8 @@ class CampaignWorkerRepository:
                 SET content_subject = :content_subject,
                     content_body_html = :content_body_html,
                     content_digest = :content_digest,
+                    cc_addresses = :cc_addresses,
+                    bcc_addresses = :bcc_addresses,
                     frozen_destination = :frozen_destination,
                     frozen_sender_address = :frozen_sender_address,
                     frozen_sender_name = :frozen_sender_name,
@@ -1075,6 +1084,8 @@ class CampaignWorkerRepository:
                 "frozen_sender_name": frozen_sender_name,
                 "due_at": due_at,
                 "anchor_at": anchor_at,
+                "cc_addresses": list(cc_addresses),
+                "bcc_addresses": list(bcc_addresses),
             },
         )
 
@@ -1160,6 +1171,7 @@ class CampaignWorkerRepository:
                     """
                     SELECT c.activated_sequence_id, c.schedule_generation,
                            c.campaign_type,
+                           c.email_cc AS campaign_cc, c.email_bcc AS campaign_bcc,
                            sv.timezone, sv.weekday_set,
                            sv.window_start_local, sv.window_end_local,
                            sv.daily_limit
@@ -1434,9 +1446,16 @@ class CampaignWorkerRepository:
                            m.enrollment_id,
                            m.content_digest, m.renderer_version, m.rfc_message_id,
                            m.dispatch_origin, m.content_subject,
+                           m.content_body_html, m.cc_addresses, m.bcc_addresses,
+                           m.frozen_destination,
+                           m.frozen_sender_address AS sender_address,
                            e.frozen_variables,
                            ss.email_subject, ss.email_body_html, ss.email_preheader,
                            ss.email_same_thread,
+                           c.email_cc AS campaign_cc, c.email_bcc AS campaign_bcc,
+                           ss.email_cc_mode, ss.email_cc AS step_cc,
+                           ss.email_bcc AS step_bcc,
+                           pm.cc_addresses AS parent_cc,
                            EXISTS (
                                SELECT 1 FROM message_attempts a
                                WHERE a.workspace_id = m.workspace_id
@@ -1449,6 +1468,11 @@ class CampaignWorkerRepository:
                       ON e.workspace_id = m.workspace_id AND e.id = m.enrollment_id
                     JOIN sequence_steps ss
                       ON ss.workspace_id = m.workspace_id AND ss.id = m.step_id
+                    JOIN campaigns c
+                      ON c.workspace_id = m.workspace_id AND c.id = m.campaign_id
+                    LEFT JOIN messages pm
+                      ON pm.workspace_id = m.workspace_id
+                     AND pm.id = m.reply_to_message_id
                     WHERE m.workspace_id = :workspace_id
                       AND m.campaign_id = :campaign_id
                       AND m.purpose = 'CAMPAIGN'
@@ -1485,14 +1509,14 @@ class CampaignWorkerRepository:
         expected_status: str,
         due_at: Any,
         generation: int,
-        content: tuple[str, str, str] | None = None,
+        content: tuple[str, str, str, Sequence[str], Sequence[str]] | None = None,
     ) -> bool:
         """Set the new time and stamp the generation. Guarded on the status the
         row was read in and on an *older* generation, so a replay, a concurrent
         claim or a newer resume changes nothing. RETRY_SCHEDULED keeps
         due_at >= next_retry_at (caller guarantees it; the CHECK enforces it).
 
-        `content` = (subject, body_html, digest) rewrites the rendered snapshot
+        `content` = (subject, body_html, digest, cc, bcc) rewrites the rendered snapshot
         in the same statement. That is only legal through the narrow exemption in
         app_guard_message_snapshot (migration 0042), which this switches on for
         the transaction and which the database re-checks row by row."""
@@ -1513,11 +1537,14 @@ class CampaignWorkerRepository:
                 ", content_subject = :content_subject"
                 ", content_body_html = :content_body_html"
                 ", content_digest = :content_digest"
+                ", cc_addresses = :cc_addresses, bcc_addresses = :bcc_addresses"
             )
             params.update(
                 content_subject=content[0],
                 content_body_html=content[1],
                 content_digest=content[2],
+                cc_addresses=list(content[3]),
+                bcc_addresses=list(content[4]),
             )
         row = self.session.execute(
             text(
@@ -1659,7 +1686,8 @@ class CampaignWorkerRepository:
                     """
                     SELECT id, position, kind, wait_duration_minutes,
                            email_subject, email_body_html, email_preheader,
-                           email_same_thread
+                           email_same_thread,
+                           email_cc_mode, email_cc AS step_cc, email_bcc AS step_bcc
                     FROM sequence_steps
                     WHERE workspace_id = :workspace_id AND sequence_id = :sequence_id
                     ORDER BY position ASC
@@ -1697,6 +1725,7 @@ class CampaignWorkerRepository:
                            m.status AS message_status, m.accepted_at,
                            m.id AS message_id, m.content_subject AS message_subject,
                            m.mailbox_id AS message_mailbox_id,
+                           m.cc_addresses AS message_cc,
                            mb.original_address AS sender_address,
                            mb.sender_display_name AS sender_name
                     FROM campaign_enrollments e

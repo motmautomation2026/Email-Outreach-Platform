@@ -16,6 +16,8 @@ class RenderedMessageContent(NamedTuple):
     subject: str
     body_html: str
     content_digest: str
+    cc: tuple[str, ...] = ()
+    bcc: tuple[str, ...] = ()
 
 
 def render_step_content(
@@ -26,6 +28,8 @@ def render_step_content(
     renderer_version: int,
     preheader: str | None = None,
     thread_subject: str | None = None,
+    cc: Sequence[str] = (),
+    bcc: Sequence[str] = (),
 ) -> RenderedMessageContent:
     """Render a frozen sequence step's content against an enrollment's frozen
     variables.
@@ -53,9 +57,11 @@ def render_step_content(
         rendered_body, render_preheader(preheader, frozen_variables)
     )
     content_digest = compute_content_digest(
-        rendered_subject, rendered_body, renderer_version
+        rendered_subject, rendered_body, renderer_version, cc=cc, bcc=bcc
     )
-    return RenderedMessageContent(rendered_subject, rendered_body, content_digest)
+    return RenderedMessageContent(
+        rendered_subject, rendered_body, content_digest, tuple(cc), tuple(bcc)
+    )
 
 
 def reply_subject(subject: str) -> str:

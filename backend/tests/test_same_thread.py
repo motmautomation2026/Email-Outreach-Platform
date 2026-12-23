@@ -310,7 +310,7 @@ def test_reconcile_rerenders_only_the_body_of_a_threaded_message() -> None:
     }
     out = ReconcileService._changed_content(row)
     assert out == (
-        "Re: Quick idea", "<p>New Ann</p>", compute_content_digest("Re: Quick idea", "<p>New Ann</p>", 1)
+        "Re: Quick idea", "<p>New Ann</p>", compute_content_digest("Re: Quick idea", "<p>New Ann</p>", 1), (), ()
     )
 
 

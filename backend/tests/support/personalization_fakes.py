@@ -326,6 +326,9 @@ class FakeRepo:
     ) -> None:
         self.s.audits.append({"message_id": message_id, "reason": reason})
 
+    def load_copy_context(self, **_: Any) -> dict[str, Any] | None:
+        return None  # no CC/BCC configured in these fakes
+
     def retime_planned_message(self, *, due_at: datetime, **_: Any) -> bool:
         m = self.s.message
         if m["status"] != "PLANNED":

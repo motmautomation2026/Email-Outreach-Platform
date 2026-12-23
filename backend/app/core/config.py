@@ -176,6 +176,11 @@ class Settings(BaseSettings):
     safety_auto_hold_bounce_rate: float = Field(default=0.05, ge=0.01, le=0.5)
     safety_auto_hold_min_sent: int = Field(default=20, ge=1, le=10_000)
 
+    # ADR-0027 D5: Google does not document that Gmail removes the Bcc header from
+    # delivered copies. Set false if the owner's check shows it does not: BCC is
+    # then refused for Gmail mailboxes (preflight, test dialog, and dropped at send).
+    gmail_bcc_allowed: bool = True
+
     # Platform transactional email (ADR-0022). Every value is optional so a deploy
     # without them keeps working: anything other than a complete "resend" setup
     # behaves as "not configured" (one startup warning, never a refusal to start).

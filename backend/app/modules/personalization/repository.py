@@ -600,6 +600,41 @@ class PersonalizationRepository:
             .first()
         )
 
+    def load_copy_context(
+        self, *, workspace_id: UUID, message_id: UUID
+    ) -> RowMapping | None:
+        """What a message's CC/BCC is resolved from (ADR-0027 D3), in the shape
+        `recipients_for_row` reads."""
+        return (
+            self.session.execute(
+                text(
+                    """
+                    SELECT m.id, c.email_cc AS campaign_cc, c.email_bcc AS campaign_bcc,
+                           ss.email_cc_mode, ss.email_cc AS step_cc,
+                           ss.email_bcc AS step_bcc, ss.email_same_thread,
+                           pm.cc_addresses AS parent_cc, e.frozen_variables,
+                           e.frozen_destination, mb.original_address AS sender_address
+                    FROM messages m
+                    JOIN campaigns c
+                      ON c.workspace_id = m.workspace_id AND c.id = m.campaign_id
+                    JOIN sequence_steps ss
+                      ON ss.workspace_id = m.workspace_id AND ss.id = m.step_id
+                    JOIN campaign_enrollments e
+                      ON e.workspace_id = m.workspace_id AND e.id = m.enrollment_id
+                    JOIN mailboxes mb
+                      ON mb.workspace_id = m.workspace_id AND mb.id = m.mailbox_id
+                    LEFT JOIN messages pm
+                      ON pm.workspace_id = m.workspace_id
+                     AND pm.id = m.reply_to_message_id
+                    WHERE m.workspace_id = :workspace_id AND m.id = :message_id
+                    """
+                ),
+                {"workspace_id": str(workspace_id), "message_id": str(message_id)},
+            )
+            .mappings()
+            .first()
+        )
+
     def finalize_message(
         self,
         *,
@@ -610,6 +645,8 @@ class PersonalizationRepository:
         content_digest: str,
         renderer_version: int,
         due_at: datetime,
+        cc_addresses: Sequence[str] = (),
+        bcc_addresses: Sequence[str] = (),
     ) -> bool:
         """Write the immutable snapshot and move PLANNED -> SCHEDULED. Guarded on
         `status='PLANNED' AND rendered_at IS NULL`, so a duplicate finisher or a
@@ -622,6 +659,8 @@ class PersonalizationRepository:
                     content_body_html = :body_html,
                     content_digest = :content_digest,
                     renderer_version = :renderer_version,
+                    cc_addresses = :cc_addresses,
+                    bcc_addresses = :bcc_addresses,
                     frozen_destination = e.frozen_destination,
                     frozen_sender_address = mb.original_address,
                     frozen_sender_name = mb.sender_display_name,
@@ -651,6 +690,8 @@ class PersonalizationRepository:
                 "content_digest": content_digest,
                 "renderer_version": renderer_version,
                 "due_at": due_at,
+                "cc_addresses": list(cc_addresses),
+                "bcc_addresses": list(bcc_addresses),
             },
         ).first()
         return row is not None

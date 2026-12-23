@@ -71,6 +71,10 @@ class LoadedSendContext:
     thread_provider_id: str | None = None
     # I-92: the campaign enrollment's lead was erased (needs migration 0057).
     lead_erased: bool = False
+    # ADR-0027: the CC/BCC frozen with the content (covered by its digest). The
+    # send path replaces them with the filtered lists it actually sends to.
+    cc_addresses: tuple[str, ...] = ()
+    bcc_addresses: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

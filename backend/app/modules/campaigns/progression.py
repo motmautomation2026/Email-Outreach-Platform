@@ -8,6 +8,7 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from app.core.errors import AppError
+from app.modules.campaigns.cc_recipients import recipients_for_message
 from app.modules.campaigns.message_rendering import render_step_content, reply_subject
 from app.modules.campaigns.pacing import (
     MailboxPacing,
@@ -318,6 +319,21 @@ class ProgressionService:
                     "Same-thread follow-up planned unthreaded: mailbox changed",
                     extra={"enrollment_id": str(enrollment_id)},
                 )
+            variables = (
+                fresh.get(str(enrollment_id)) or row["frozen_variables"] or {}
+            )
+            # ADR-0027 D6: a same-thread step keeps the CC its thread already showed.
+            copies = recipients_for_message(
+                campaign_cc=ctx.get("campaign_cc"),
+                campaign_bcc=ctx.get("campaign_bcc"),
+                step_mode=plan.step.get("email_cc_mode"),
+                step_cc=plan.step.get("step_cc"),
+                step_bcc=plan.step.get("step_bcc"),
+                variables=variables,
+                to_address=row["frozen_destination"],
+                sender_address=row["sender_address"],
+                parent_cc=(row.get("message_cc") or []) if threaded else None,
+            )
             rendered = (
                 None
                 if hyper
@@ -325,15 +341,15 @@ class ProgressionService:
                     subject=plan.step["email_subject"] or "",
                     body_html=plan.step["email_body_html"],
                     preheader=plan.step.get("email_preheader"),
-                    frozen_variables=fresh.get(str(enrollment_id))
-                    or row["frozen_variables"]
-                    or {},
+                    frozen_variables=variables,
                     renderer_version=1,
                     thread_subject=(
                         reply_subject(row["message_subject"] or "")
                         if threaded
                         else None
                     ),
+                    cc=copies.cc,
+                    bcc=copies.bcc,
                 )
             )
             message_id = self.repo.insert_followup_message(
@@ -376,6 +392,8 @@ class ProgressionService:
                     frozen_sender_name=row["sender_name"],
                     due_at=due_at,
                     anchor_at=accepted_at,
+                    cc_addresses=rendered.cc,
+                    bcc_addresses=rendered.bcc,
                 )
             # A None message_id means a message for this step already exists
             # (an earlier run got that far); still move the pointer.

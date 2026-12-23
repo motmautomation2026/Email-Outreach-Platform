@@ -207,6 +207,65 @@ def filter_recipients(
     return FilteredRecipients(tuple(kept["cc"]), tuple(kept["bcc"]), tuple(dropped))
 
 
+EMPTY = FilteredRecipients((), (), ())
+
+
+def recipients_for_message(
+    *,
+    campaign_cc: Sequence[str] | None,
+    campaign_bcc: Sequence[str] | None,
+    step_mode: str | None,
+    step_cc: Sequence[str] | None,
+    step_bcc: Sequence[str] | None,
+    variables: Mapping[str, Any],
+    to_address: str,
+    sender_address: str | None,
+    parent_cc: Sequence[str] | None = None,
+    message_id: Any = None,
+) -> FilteredRecipients:
+    """What a message is rendered with (D3): the step's effective configuration,
+    resolved for this lead, without empty/invalid values, the To address, the
+    sender or duplicates. Suppression and other leads are checked at send (D4).
+    `parent_cc` is the replied-to message's CC, for a same-thread step only."""
+    cc_entries, bcc_entries = effective_cc_bcc(
+        campaign_cc or (),
+        campaign_bcc or (),
+        step_mode or "INHERIT",
+        step_cc or (),
+        step_bcc or (),
+        parent_cc=parent_cc,
+    )
+    if not cc_entries and not bcc_entries:
+        return EMPTY
+    cc, dropped_cc = resolve_entries(cc_entries, variables, "cc")
+    bcc, dropped_bcc = resolve_entries(bcc_entries, variables, "bcc")
+    result = filter_recipients(
+        cc, bcc, to_address=to_address, sender_address=sender_address, blocked={}
+    )
+    log_dropped(message_id, "render", [*dropped_cc, *dropped_bcc, *result.dropped])
+    return result
+
+
+def recipients_for_row(row: Mapping[str, Any]) -> FilteredRecipients:
+    """`recipients_for_message` from a joined message row with the columns
+    campaign_cc, campaign_bcc, email_cc_mode, step_cc, step_bcc, email_same_thread,
+    parent_cc, frozen_variables, frozen_destination and sender_address."""
+    return recipients_for_message(
+        campaign_cc=row.get("campaign_cc"),
+        campaign_bcc=row.get("campaign_bcc"),
+        step_mode=row.get("email_cc_mode"),
+        step_cc=row.get("step_cc"),
+        step_bcc=row.get("step_bcc"),
+        variables=row.get("frozen_variables") or {},
+        to_address=row.get("frozen_destination") or "",
+        sender_address=row.get("sender_address"),
+        parent_cc=(
+            (row.get("parent_cc") or []) if row.get("email_same_thread") else None
+        ),
+        message_id=row.get("id"),
+    )
+
+
 def log_dropped(
     message_id: Any, stage: str, dropped: Sequence[DroppedRecipient]
 ) -> None:

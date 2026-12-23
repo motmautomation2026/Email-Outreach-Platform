@@ -5,6 +5,7 @@ import logging
 import random
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar
 from uuid import UUID, uuid4
@@ -24,6 +25,13 @@ from app.core.metrics import (
     record_retry_exhausted,
     record_retry_scheduled,
     record_terminal_failure,
+)
+from app.modules.campaigns.cc_recipients import EMPTY as EMPTY_COPIES
+from app.modules.campaigns.cc_recipients import (
+    FilteredRecipients,
+    canonical_addresses,
+    filter_recipients,
+    log_dropped,
 )
 from app.modules.imports.storage import (
     StorageError,
@@ -60,6 +68,7 @@ from app.modules.sending.repository import (
 )
 from app.modules.sending.retry_policy import classify_and_decide
 from app.modules.sending.schemas import LoadedSendContext, SendOutcome
+from app.modules.suppression.checks import suppressed_canonicals
 from app.modules.tracking.pixel import (
     open_pixel_url,
     open_tracking_ready,
@@ -289,13 +298,19 @@ class SendingService:
                 reason="mailbox_limits_missing",
             )
 
+        # ADR-0027 D4/D7: who is copied is decided before capacity is reserved,
+        # so the mailbox is debited one unit per recipient actually sent to.
+        copies = self._copies_for_send(ctx)
         try:
             expected_generation = self.rate_limiter.current_generation()
             if expected_generation is None:
                 raise RateLimitGenerationStale("no generation set")
             reservation = self.rate_limiter.reserve(
                 RateReservationRequest(
-                    message_id=str(ctx.message_id), quantity=1, policies=tuple(policies)
+                    message_id=str(ctx.message_id),
+                    quantity=1,
+                    policies=tuple(policies),
+                    recipients=copies.recipient_count,
                 ),
                 expected_generation=expected_generation,
             )
@@ -337,7 +352,7 @@ class SendingService:
 
         try:
             outcome = self._run_authorization_transaction(
-                ctx, payload, policies, reservation, expected_generation
+                ctx, payload, policies, reservation, expected_generation, copies
             )
         except _AuthorizationAborted as exc:
             self.rate_limiter.release(reservation.reservation_id)
@@ -369,6 +384,47 @@ class SendingService:
             attempt_id, fresh_ctx, cred_gen, compliance, authorization_deadline=deadline
         )
 
+    def _copies_for_send(
+        self, ctx: LoadedSendContext, *, allowed: FilteredRecipients | None = None
+    ) -> FilteredRecipients:
+        """The frozen CC/BCC minus what must not be copied now (ADR-0027 D4):
+        suppressed addresses, another lead of the campaign, and BCC on Gmail when
+        GMAIL_BCC_ALLOWED is off. Dropping never fails the send."""
+        if ctx.purpose != "CAMPAIGN" or not (ctx.cc_addresses or ctx.bcc_addresses):
+            return EMPTY_COPIES
+        candidates = canonical_addresses(ctx.cc_addresses, ctx.bcc_addresses)
+        blocked = dict.fromkeys(
+            suppressed_canonicals(self.session, ctx.workspace_id, candidates),
+            "suppressed",
+        )
+        if ctx.campaign_id is not None:
+            for address in self.repository.other_lead_canonicals(
+                workspace_id=ctx.workspace_id,
+                campaign_id=ctx.campaign_id,
+                enrollment_id=ctx.enrollment_id,
+                canonical_addresses=candidates - blocked.keys(),
+            ):
+                blocked[address] = "other_lead"
+        result = filter_recipients(
+            ctx.cc_addresses,
+            ctx.bcc_addresses,
+            to_address=ctx.frozen_destination or "",
+            sender_address=ctx.frozen_sender_address or ctx.mailbox_original_address,
+            blocked=blocked,
+            refuse_bcc=(
+                ctx.mailbox_provider == "GMAIL" and not self.settings.gmail_bcc_allowed
+            ),
+        )
+        if allowed is not None:
+            result = FilteredRecipients(
+                tuple(a for a in result.cc if a in allowed.cc),
+                tuple(a for a in result.bcc if a in allowed.bcc),
+                result.dropped,
+            )
+        else:
+            log_dropped(ctx.message_id, "send", result.dropped)
+        return result
+
     def _run_authorization_transaction(
         self,
         ctx: LoadedSendContext,
@@ -376,6 +432,7 @@ class SendingService:
         policies: list[Any],
         reservation: Any,
         expected_generation: int,
+        copies: FilteredRecipients = EMPTY_COPIES,
     ) -> tuple[UUID, LoadedSendContext, int, datetime]:
         """Re-verify everything under a fresh, lock-holding reload, then
         claim the attempt and commit SENDING atomically. Returns
@@ -406,6 +463,12 @@ class SendingService:
             )
         except gates.SendGateRejected as exc:
             raise _AuthorizationAborted(exc.terminal_reason) from exc
+        # Re-checked under the lock (a suppression may have landed since), and
+        # never more than the capacity reserved above.
+        fresh_copies = self._copies_for_send(fresh_ctx, allowed=copies)
+        fresh_ctx = replace(
+            fresh_ctx, cc_addresses=fresh_copies.cc, bcc_addresses=fresh_copies.bcc
+        )
 
         attempt_id = uuid4()
         ordinal = self.repository.next_attempt_ordinal(
@@ -453,7 +516,9 @@ class SendingService:
             attempt_id=attempt_id,
             reservation_id=reservation.reservation_id,
             unit=CAPACITY_UNIT,
-            quantity=1,
+            # What was reserved: the recovery rebuild re-creates the rolling
+            # window from it (capacity_debit_scopes must carry the same quantity).
+            quantity=copies.recipient_count,
             scopes=scope_rows,
         )
 
@@ -527,6 +592,8 @@ class SendingService:
                 extra_headers=extra_headers + reply_headers,
                 provider_thread_id=provider_thread_id,
                 in_reply_to=ctx.thread_in_reply_to if reply_headers else None,
+                cc_addresses=ctx.cc_addresses,
+                bcc_addresses=ctx.bcc_addresses,
             )
         except Exception as exc:  # noqa: BLE001 -- the provider was not called
             failure = exc

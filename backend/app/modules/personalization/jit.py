@@ -29,11 +29,15 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
+from app.modules.campaigns.cc_recipients import EMPTY, recipients_for_row
 from app.modules.campaigns.follow_up_timing import (
     intended_follow_up_due,
     wait_edited_after,
 )
-from app.modules.campaigns.message_rendering import reply_subject
+from app.modules.campaigns.message_rendering import (
+    compute_content_digest,
+    reply_subject,
+)
 from app.modules.campaigns.scheduling import project_into_window
 from app.modules.personalization.budget import RpmLimiter
 from app.modules.personalization.config_schema import parse_config
@@ -746,14 +750,28 @@ class GenerationRunner:
                 window_start_local=work["window_start_local"],
                 window_end_local=work["window_end_local"],
             )
+            # ADR-0027 D3: the CC/BCC is frozen with the content and covered by
+            # its digest (unchanged when there is none).
+            copy_row = repo.load_copy_context(
+                workspace_id=workspace_id, message_id=item.message_id
+            )
+            copies = recipients_for_row(copy_row) if copy_row is not None else EMPTY
             wrote = repo.finalize_message(
                 workspace_id=workspace_id,
                 message_id=item.message_id,
                 subject=outcome.subject,
                 body_html=outcome.body_html,
-                content_digest=outcome.content_digest,
+                content_digest=compute_content_digest(
+                    outcome.subject,
+                    outcome.body_html,
+                    outcome.renderer_version,
+                    cc=copies.cc,
+                    bcc=copies.bcc,
+                ),
                 renderer_version=outcome.renderer_version,
                 due_at=due_at,
+                cc_addresses=copies.cc,
+                bcc_addresses=copies.bcc,
             )
             if not wrote:
                 repo.finish_attempt(

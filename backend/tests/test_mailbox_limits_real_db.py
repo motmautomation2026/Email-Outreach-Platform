@@ -50,6 +50,8 @@ def database():
             legacy = [seed_world(su, running=False, members=1) for _ in range(2)]
             before = su.execute("SELECT count(*) FROM public.tenant_rate_policies").fetchone()[0]
         apply_range(uri, 38, 38)
+        # Later migrations too: the worker queries read today's columns (0058 CC/BCC).
+        apply_range(uri, 39, 9999)
         yield uri, legacy, before
 
 

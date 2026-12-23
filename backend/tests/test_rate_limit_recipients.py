@@ -49,10 +49,10 @@ def _bucket(policy: RatePolicySpec) -> str:
 
 
 def _reserve(limiter: RedisRateLimiter, mid: str, recipients: int, *policies):
-    return limiter.reserve(
-        RateReservationRequest(message_id=mid, recipients=recipients, policies=policies),
-        expected_generation=1,
+    request = RateReservationRequest(
+        message_id=mid, recipients=recipients, policies=policies
     )
+    return limiter.reserve(request, expected_generation=1)
 
 
 def test_quantity_per_kind() -> None:
@@ -106,3 +106,22 @@ def test_recovery_rebuild_restores_every_recipient_unit() -> None:
     controller.bootstrap()
     bucket = key_builder.bucket_key(RateScopeKind.MAILBOX, "mb1", "MESSAGE", 86400)
     assert redis_client.zcard(bucket) == 3
+
+
+def test_recovery_rebuild_counts_a_campaign_scope_once() -> None:
+    """Every scope row of a debit carries its recipient count (the FK to
+    capacity_debits requires it); the campaign scope still counts one email."""
+    redis_client = fakeredis.FakeStrictRedis(decode_responses=True)
+    controller, repository = _controller(redis_client)
+    repository.list_open_tenant_policies.return_value = [
+        {"id": "tp-2", "kind": "CAMPAIGN", "workspace_id": "w", "campaign_id": "c1",
+         "mailbox_id": None, "window_seconds": 86400}
+    ]
+    repository.list_recent_capacity_debit_scopes.return_value = [
+        {"rate_scope_id": None, "tenant_rate_policy_id": "tp-2", "unit": "MESSAGE",
+         "quantity": 3, "authorized_at": datetime.now(UTC), "window_kind": "ROLLING",
+         "reservation_id": "res-2"}
+    ]
+    controller.bootstrap()
+    bucket = key_builder.bucket_key(RateScopeKind.CAMPAIGN, "c1", "MESSAGE", 86400)
+    assert redis_client.zcard(bucket) == 1

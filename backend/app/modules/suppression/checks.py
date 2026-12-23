@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Collection
 from uuid import UUID
 
 from sqlalchemy import text
@@ -56,3 +57,33 @@ def is_platform_suppressed(session: Session, canonical_address: str) -> bool:
         {"canonical_address": canonical_address},
     ).first()
     return row is not None
+
+
+def suppressed_canonicals(
+    session: Session, workspace_id: UUID, canonical_addresses: Collection[str]
+) -> set[str]:
+    """Which of these addresses are suppressed in the workspace or platform-wide:
+    both dimensions, as for the To address (CC/BCC, ADR-0027 D4)."""
+    if not canonical_addresses:
+        return set()
+    rows = session.execute(
+        text(
+            """
+            SELECT ra.canonical_address
+            FROM public.recipient_addresses ra
+            JOIN public.suppressions s
+              ON s.workspace_id = ra.workspace_id AND s.address_id = ra.id
+             AND s.status = 'ACTIVE'
+            WHERE ra.workspace_id = :workspace_id
+              AND ra.canonical_address = ANY(:addresses)
+            UNION
+            SELECT canonical_address
+            FROM public.platform_suppressions
+            WHERE canonical_address = ANY(:addresses)
+              AND normalization_version = 1
+              AND status = 'ACTIVE'
+            """
+        ),
+        {"workspace_id": str(workspace_id), "addresses": sorted(canonical_addresses)},
+    ).all()
+    return {str(r[0]) for r in rows}

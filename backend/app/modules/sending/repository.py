@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -99,7 +100,8 @@ class SendingRepository:
                    retry_count, retry_budget, content_subject, content_body_html,
                    content_digest, renderer_version, rendered_at, frozen_destination,
                    frozen_sender_address, frozen_sender_name, rfc_message_id, step_id,
-                   schedule_generation, reply_to_message_id
+                   schedule_generation, reply_to_message_id,
+                   cc_addresses, bcc_addresses
             FROM public.messages
             WHERE workspace_id = :ws AND id = :mid
             {lock_clause}
@@ -254,7 +256,42 @@ class SendingRepository:
             thread_references=references,
             thread_provider_id=thread_id,
             lead_erased=lead_erased,
+            cc_addresses=tuple(msg["cc_addresses"] or ()),
+            bcc_addresses=tuple(msg["bcc_addresses"] or ()),
         )
+
+    def other_lead_canonicals(
+        self,
+        *,
+        workspace_id: UUID,
+        campaign_id: UUID,
+        enrollment_id: UUID | None,
+        canonical_addresses: Collection[str],
+    ) -> set[str]:
+        """Which of these addresses are another lead of the same campaign: such a
+        lead must never be copied on someone else's email (ADR-0027 D4)."""
+        if not canonical_addresses:
+            return set()
+        rows = self.session.execute(
+            text(
+                """
+                SELECT ra.canonical_address
+                FROM public.campaign_enrollments e
+                JOIN public.recipient_addresses ra
+                  ON ra.workspace_id = e.workspace_id AND ra.id = e.address_id
+                WHERE e.workspace_id = :ws AND e.campaign_id = :cid
+                  AND e.id IS DISTINCT FROM CAST(:eid AS uuid)
+                  AND ra.canonical_address = ANY(:addresses)
+                """
+            ),
+            {
+                "ws": str(workspace_id),
+                "cid": str(campaign_id),
+                "eid": str(enrollment_id) if enrollment_id else None,
+                "addresses": sorted(canonical_addresses),
+            },
+        ).all()
+        return {str(r[0]) for r in rows}
 
     def _lead_erased(self, workspace_id: UUID, lead_id: Any) -> bool:
         """I-92 send gate input. The send role may read only id, workspace_id and
