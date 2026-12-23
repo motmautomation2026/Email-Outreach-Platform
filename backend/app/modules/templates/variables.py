@@ -18,6 +18,12 @@ STANDARD_VARIABLES: frozenset[str] = frozenset({
     *PROFILE_FIELD_NAMES,
 })
 
+# The author's own unsubscribe link (ADR-0029): not a lead field. Kept as
+# written by rendering and filled with the message's signed link at send time.
+UNSUBSCRIBE_VARIABLE = "unsubscribe_link"
+UNSUBSCRIBE_PLACEHOLDER = "{{unsubscribe_link}}"
+_BODY_FIELDS = frozenset({"body", "email_body_html"})
+
 # Canonical alias mapping
 VARIABLE_ALIASES: dict[str, str] = {
     "company_name": "company",
@@ -113,6 +119,14 @@ def parse_and_validate_variables(
 
     for m in matches:
         raw_name = m.group(1).strip()
+        if raw_name == UNSUBSCRIBE_VARIABLE:
+            if field_name not in _BODY_FIELDS:
+                raise AppError(
+                    "validation_error",
+                    f"{UNSUBSCRIBE_PLACEHOLDER} can only be used in the email body",
+                    status_code=422,
+                )
+            continue
         if not is_valid_variable_name(raw_name):
             raise AppError(
                 "validation_error",

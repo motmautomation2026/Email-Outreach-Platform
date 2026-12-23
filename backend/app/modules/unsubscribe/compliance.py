@@ -10,6 +10,11 @@ from uuid import UUID
 
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.modules.templates.variables import (
+    UNSUBSCRIBE_PLACEHOLDER,
+    strip_style_blocks,
+    style_block_spans,
+)
 from app.modules.tracking.pixel import inject_open_pixel
 from app.modules.unsubscribe.tokens import make_unsubscribe_token
 
@@ -122,16 +127,21 @@ _FOOTER_KEEP_VISIBLE = (
 )
 
 
-def build_footer_html(url: str, info: ComplianceInfo) -> str:
-    lines = [escape(info.footer_text or DEFAULT_FOOTER_TEXT)]
+def build_footer_html(url: str, info: ComplianceInfo, *, link: bool = True) -> str:
+    """The footer; with link=False (the body has its own unsubscribe link) only
+    the postal address, or nothing when none is set."""
+    lines = [escape(info.footer_text or DEFAULT_FOOTER_TEXT)] if link else []
     if info.postal_address:
         lines.append(
             "<br>".join(escape(part) for part in info.postal_address.splitlines())
         )
-    lines.append(
-        f'<a href="{escape(url, quote=True)}" style="display:inline!important;'
-        f'{_FOOTER_KEEP_VISIBLE}">Unsubscribe</a>'
-    )
+    if not lines:
+        return ""
+    if link:
+        lines.append(
+            f'<a href="{escape(url, quote=True)}" style="display:inline!important;'
+            f'{_FOOTER_KEEP_VISIBLE}">Unsubscribe</a>'
+        )
     return (
         '<div style="display:block!important;height:auto!important;'
         "max-height:none!important;overflow:visible!important;"
@@ -143,11 +153,91 @@ def build_footer_html(url: str, info: ComplianceInfo) -> str:
     )
 
 
-def build_footer_text(url: str, info: ComplianceInfo) -> str:
+def build_footer_text(url: str, info: ComplianceInfo, *, link: bool = True) -> str:
+    if not link:
+        return f"--\n{info.postal_address}" if info.postal_address else ""
     parts = ["--", info.footer_text or DEFAULT_FOOTER_TEXT, f"Unsubscribe: {url}"]
     if info.postal_address:
         parts.append(info.postal_address)
     return "\n".join(parts)
+
+
+def has_unsubscribe_placeholder(html: str) -> bool:
+    """True when the rendered body carries the author's {{unsubscribe_link}}
+    outside <style> (ADR-0029); the footer link is then not added again."""
+    return UNSUBSCRIBE_PLACEHOLDER in strip_style_blocks(html)
+
+
+def fill_unsubscribe_placeholder(html: str, url: str) -> str:
+    """The placeholder (outside <style>) replaced with the message's link."""
+    link = escape(url, quote=True)
+    pieces: list[str] = []
+    last = 0
+    for start, end in style_block_spans(html):
+        pieces.append(html[last:start].replace(UNSUBSCRIBE_PLACEHOLDER, link))
+        pieces.append(html[start:end])
+        last = end
+    pieces.append(html[last:].replace(UNSUBSCRIBE_PLACEHOLDER, link))
+    return "".join(pieces)
+
+
+_HIDING_STYLE_RE = re.compile(
+    r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden|mso-hide\s*:\s*all)",
+    re.IGNORECASE,
+)
+
+
+class _PlaceholderFinder(HTMLParser):
+    """Is the placeholder an href or text that a reader can see? Comments
+    (Outlook-only conditional ones too) are skipped by HTMLParser; elements
+    hidden by their inline style hide what is inside them."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.visible = False
+        self._open: list[tuple[str, bool]] = []
+        self._raw = 0
+
+    def _hidden(self) -> bool:
+        return any(hidden for _, hidden in self._open)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = dict(attrs)
+        hidden = bool(_HIDING_STYLE_RE.search(values.get("style") or ""))
+        if (
+            tag == "a"
+            and not hidden
+            and not self._hidden()
+            and (values.get("href") or "").strip() == UNSUBSCRIBE_PLACEHOLDER
+        ):
+            self.visible = True
+        if tag in {"style", "script", "title"}:
+            self._raw += 1
+        if tag not in _VOID_TAGS:
+            self._open.append((tag, hidden))
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in {"style", "script", "title"}:
+            self._raw = max(0, self._raw - 1)
+        if any(name == tag for name, _ in self._open):
+            while self._open.pop()[0] != tag:
+                pass
+
+    def handle_data(self, data: str) -> None:
+        if UNSUBSCRIBE_PLACEHOLDER in data and not self._raw and not self._hidden():
+            self.visible = True
+
+
+def unsubscribe_link_visible(html: str) -> bool | None:
+    """None when the body has no {{unsubscribe_link}}; otherwise whether a
+    reader sees it (as a link target or as text). False means the email goes
+    out with neither a visible link nor the footer link (preflight warns)."""
+    if not has_unsubscribe_placeholder(html):
+        return None
+    finder = _PlaceholderFinder()
+    finder.feed(html)
+    finder.close()
+    return finder.visible
 
 
 def inject_footer(html: str, footer_html: str) -> str:
@@ -169,9 +259,15 @@ def compose_campaign_body(
     """The HTML and plain-text parts a campaign email goes out with: the rendered
     body plus the footer and, when given, the open pixel (inside <body> for a
     full document). The send path and the editor preview both use it, so the
-    preview shows what is sent (ADR-0025)."""
-    text = html_to_text(body_html) + "\n\n" + build_footer_text(unsubscribe_link, info)
-    html = inject_footer(body_html, build_footer_html(unsubscribe_link, info))
+    preview shows what is sent (ADR-0025). A body with its own
+    {{unsubscribe_link}} gets the link there and no footer link (ADR-0029)."""
+    footer_link = not has_unsubscribe_placeholder(body_html)
+    if not footer_link:
+        body_html = fill_unsubscribe_placeholder(body_html, unsubscribe_link)
+    footer_text = build_footer_text(unsubscribe_link, info, link=footer_link)
+    text = html_to_text(body_html) + ("\n\n" + footer_text if footer_text else "")
+    footer_html = build_footer_html(unsubscribe_link, info, link=footer_link)
+    html = inject_footer(body_html, footer_html)
     if pixel_url:
         html = inject_open_pixel(html, pixel_url)
     return html, text

@@ -30,7 +30,10 @@ from app.modules.personalization.config_schema import parse_config
 from app.modules.personalization.context_builder import build_context
 from app.modules.personalization.version import CAMPAIGN_TYPE_HYPER
 from app.modules.templates.variables import validate_template_content
-from app.modules.unsubscribe.compliance import unsubscribe_ready
+from app.modules.unsubscribe.compliance import (
+    unsubscribe_link_visible,
+    unsubscribe_ready,
+)
 
 _HIGH_EXCLUSION_RATE_THRESHOLD = 0.5
 # How many audience members are sampled to estimate how many leads have too little
@@ -79,7 +82,7 @@ class PreflightService:
         errors: list[PreflightIssue] = []
         warnings: list[PreflightIssue] = []
 
-        self._check_sequence(context, campaign_id, errors)
+        self._check_sequence(context, campaign_id, errors, warnings)
         if campaign.get("campaign_type") == CAMPAIGN_TYPE_HYPER:
             self._check_personalization(context, campaign, errors, warnings)
         self._check_mailboxes(context, campaign_id, errors, warnings)
@@ -233,7 +236,11 @@ class PreflightService:
             )
 
     def _check_sequence(
-        self, context: WorkspaceContext, campaign_id: UUID, errors: list[PreflightIssue]
+        self,
+        context: WorkspaceContext,
+        campaign_id: UUID,
+        errors: list[PreflightIssue],
+        warnings: list[PreflightIssue],
     ) -> None:
         sequence = self.sequences.get_sequence(context, campaign_id)
         if not sequence.steps:
@@ -317,6 +324,18 @@ class PreflightService:
                         message=f"Email step at position {step.position} uses an "
                         "image that is no longer attached. Remove it or insert "
                         "the image again.",
+                        field_path=field_path,
+                    )
+                )
+            if unsubscribe_link_visible(step.email_body_html or "") is False:
+                warnings.append(
+                    PreflightIssue(
+                        code="unsubscribe_link_not_visible",
+                        message=f"Email step at position {step.position} has "
+                        "{{unsubscribe_link}} where readers can't see it (hidden, "
+                        "or only in an Outlook comment), and the automatic "
+                        "unsubscribe link is left out when it is there. Show the "
+                        "link, or remove the placeholder to use the automatic one.",
                         field_path=field_path,
                     )
                 )

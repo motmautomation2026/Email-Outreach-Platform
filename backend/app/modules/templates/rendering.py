@@ -8,6 +8,8 @@ from typing import Any
 from app.modules.leads.fields import PROFILE_FIELD_NAMES
 from app.modules.templates.variables import (
     _PLACEHOLDER_RE,
+    UNSUBSCRIBE_PLACEHOLDER,
+    UNSUBSCRIBE_VARIABLE,
     VARIABLE_ALIASES,
     style_block_spans,
 )
@@ -205,6 +207,8 @@ def render_template_content(
 
     def _replace_body(m: re.Match[str]) -> str:
         var_name = m.group(1).strip()
+        if var_name == UNSUBSCRIBE_VARIABLE:
+            return UNSUBSCRIBE_PLACEHOLDER  # filled per message at send time
         fallback = m.group(2)
         resolved = resolve_variable_value(var_name, fallback, context_data)
         return html.escape(resolved, quote=True)

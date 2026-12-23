@@ -5,6 +5,8 @@ from collections import Counter
 from collections.abc import Callable
 from html.parser import HTMLParser
 
+from app.modules.templates.variables import UNSUBSCRIBE_PLACEHOLDER
+
 _DISALLOWED_TAGS = frozenset({
     "script",
     "style",
@@ -413,7 +415,14 @@ class _EmailHTMLParser(HTMLParser):
                 parts.append(name)
                 continue
             value = raw_value
-            if name in _URL_ATTRS and not _url_allowed(value):
+            # The author's unsubscribe link: only the send path fills it, with
+            # an https URL it builds, never lead data (ADR-0029). Only as a
+            # link target: as an image or CSS URL a client would fetch it.
+            unsubscribe = (
+                name == "href"
+                and _CONTROL_OR_SPACE_RE.sub("", value) == UNSUBSCRIBE_PLACEHOLDER
+            )
+            if name in _URL_ATTRS and not unsubscribe and not _url_allowed(value):
                 self._note("unsafe link")
                 continue
             if name == "srcset" and not all(
