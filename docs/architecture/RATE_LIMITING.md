@@ -33,6 +33,8 @@ Every mailbox has one MAILBOX-kind policy row: **50 messages per rolling 24 hour
 
 **Planning spreads the load.** When a campaign is rendered, each first email gets its own `due_at` (`campaigns/pacing.py`): its place in its mailbox's queue, `(capture_ordinal - 1) // mailboxes`, gives a sending window (day) and a slot inside it, at least the mailbox spacing apart. A campaign's `daily_limit` is shared equally between its mailboxes and never exceeds a mailbox's own cap. The send-time limiter remains the authority; planning only keeps it from refusing most of a large campaign. Campaigns activated before this keep their old times and rely on the limiter and deferral.
 
+**CC/BCC count as recipients ([ADR-0027](../adr/0027-cc-bcc-campaign-emails.md) D7).** A mailbox's rolling caps (every provider, SMTP included) count recipients: an email to the lead plus 2 CC and 1 BCC debits 4. The send worker reserves `quantity = 1 + cc + bcc` after send-time filtering, and planning divides a mailbox's cap by the sequence's largest per-email recipient count (`max_recipients_per_email`) so it does not plan more than the cap can send. Campaign and workspace caps still count emails. An email with no CC/BCC debits 1, exactly as before.
+
 **Backpressure.** The scheduler does not claim more messages than `SCHEDULER_MAX_OUTSTANDING_CLAIMS` (default 200) minus those already `QUEUED`, so claims do not expire unused behind a busy send worker.
 
 ## Atomic reservation protocol

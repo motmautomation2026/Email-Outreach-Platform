@@ -228,6 +228,19 @@ The migration alone changes nothing visible (the switch defaults off). It replac
 `app_guard_frozen_sequence_steps` like 0046 does, so the same `app_integrity_guard` elevation
 applies. Details: [ADR-0021](../adr/0021-follow-up-same-thread.md).
 
+**CC and BCC on campaign emails (migration 0058).** Apply **after 0057** and **before** deploying
+the backend, workers and scheduler of this version: the step editor, render and send read the new
+columns, so this code on a database without 0058 fails. It replaces `app_guard_message_snapshot`,
+`app_guard_campaign_snapshot` and `app_erase_recipient_records`, so the same `app_integrity_guard`
+elevation as 0046/0048 applies. Alone it changes nothing (everything defaults to empty). Deploy the
+worker first, then the API and scheduler, then the frontend. **Gmail BCC check (owner, once):**
+send a test from a Gmail mailbox with "Include CC/BCC in this test" ticked and a BCC address you
+own; open the delivered copy in each inbox and view the original. If a `Bcc:` header is visible in
+any delivered copy, set `GMAIL_BCC_ALLOWED=false` and restart the API and worker: BCC on Gmail
+mailboxes is then refused by preflight (launch blocked) and the test dialog, and dropped at send
+for a campaign already running. Details:
+[ADR-0027](../adr/0027-cc-bcc-campaign-emails.md).
+
 **Database whose `app_guard_*` functions are owned by `postgres` (production, 2026-10-09).** 0042
 and 0044 assert that the two frozen-sequence guards are owned by `app_integrity_guard` and roll
 back with `0042 postcondition failed: ... is not SECURITY DEFINER owned by app_integrity_guard`

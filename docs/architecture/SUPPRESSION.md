@@ -31,6 +31,8 @@ Workspace suppressions apply to that address across all campaigns, lists and sen
 | COMPLAINT | Verified supported complaint event. | No ordinary user release. Operator exception requires evidence and separately approved policy. |
 | PLATFORM_BLOCK | Operator safety intervention, separate global scope. | Privileged reviewed release, audited; customer users cannot remove or enumerate global records. |
 
+CC/BCC ([ADR-0027](../adr/0027-cc-bcc-campaign-emails.md)): a suppressed address is dropped from an email's CC/BCC at send, never the whole email. A hard bounce naming a CC/BCC address suppresses that address (HARD_BOUNCE, evidence `{source, message_id, role}`), not the lead. An unsubscribe link clicked by a CC/BCC recipient unsubscribes the lead (the link is the lead's; the editor says so).
+
 Multiple active reasons coexist. Effective result is blocked if any applicable reason is active. Release of MANUAL must not clear UNSUBSCRIBE/HARD_BOUNCE/COMPLAINT. Store source evidence separately so duplicate events do not create duplicate prohibitions and new sources remain auditable. A later delivery/open/import event never restores eligibility.
 
 Lifecycle: ACTIVE → RELEASED only through permitted command. Repeated active reason is an idempotent upsert plus deduplicated source observation; a later new valid source after release reactivates the prohibition with new audit evidence. Immutable source/release history survives current-state changes. Recipient execution already STOPPED never automatically resumes when suppression is released; new outreach intent requires review.
