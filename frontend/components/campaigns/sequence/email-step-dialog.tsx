@@ -4,10 +4,14 @@ import * as React from "react";
 import { FileText, Loader2, Mail } from "lucide-react";
 
 import { ContentGuide } from "@/components/email-editor/content-guide";
+import { readImageWidth } from "@/components/email-editor/email-image";
 import { EmailPreviewPane } from "@/components/email-editor/email-preview-pane";
 import {
   ADVANCED_LAYOUT_NOTE,
   cidToPreviewHtml,
+  emailSizeBytes,
+  findInvisibleLinks,
+  LARGE_EMAIL_BYTES,
   findExpiringImages,
   findTextVariables,
   mapMergeTags,
@@ -34,7 +38,11 @@ import {
 } from "@/components/campaigns/sequence/use-step-draft";
 import { StepCopies } from "@/components/campaigns/sequence/step-copies";
 import { waitMinutesForDay } from "@/components/campaigns/sequence/duration";
-import { validateFileForUpload } from "@/components/campaigns/sequence/attachment-rules";
+import {
+  formatBytes,
+  MAX_TOTAL_BYTES,
+  validateFileForUpload,
+} from "@/components/campaigns/sequence/attachment-rules";
 import {
   AttachmentsBar,
   UploadButtons,
@@ -218,6 +226,7 @@ export function EmailStepDialog({
     preheader: draft.preheader,
     bodyHtml: draft.bodyHtml,
     recipient,
+    editorMode: draft.editorMode,
     enabled: open,
   });
 
@@ -335,7 +344,15 @@ export function EmailStepDialog({
           bcc: emailSaved.email_bcc ?? draft.bcc,
         });
         onSaved({ step: emailSaved });
+        // Inline images may have been resized by the save (I-99).
+        if (emailSaved.attachments) setAttachments(emailSaved.attachments);
         for (const warning of emailSaved.cc_warnings ?? []) toast(warning, "error");
+        for (const text of findInvisibleLinks(emailSaved.email_body_html ?? "")) {
+          toast(
+            `This link may be invisible: “${text}” has white text and no background. Give it a colour, or use a Button.`,
+            "error",
+          );
+        }
       }
       if (dayChanged && precedingWait && previousEmailDay !== null) {
         const minutes = waitMinutesForDay(previousEmailDay, dayNumber);
@@ -417,7 +434,8 @@ export function EmailStepDialog({
             bodyHtml: replaceImageSrc(draftRef.current.bodyHtml, replaceSrc, `cid:${saved.content_id}`),
           });
         } else {
-          editorRef.current?.insertImage(saved.content_id, file.name, displayUrl);
+          const naturalWidth = await readImageWidth(file);
+          editorRef.current?.insertImage(saved.content_id, file.name, displayUrl, naturalWidth);
         }
       }
     } catch (error) {
@@ -717,6 +735,7 @@ export function EmailStepDialog({
             removingId={removingId}
             onRemove={removeAttachment}
           />
+          <EmailSize bytes={emailSizeBytes(draft.bodyHtml, attachments)} />
           <ContentWarnings
             bodyHtml={draft.bodyHtml}
             removed={preview.data?.removed_content ?? []}
@@ -797,6 +816,7 @@ export function EmailStepDialog({
               subject={draft.subject}
               preheader={draft.preheader}
               bodyHtml={draft.bodyHtml}
+              editorMode={draft.editorMode}
               blockedReason={testSendBlockedReason}
             />
             )}
@@ -809,6 +829,20 @@ export function EmailStepDialog({
 
 // Non-blocking checks shown under the body (ADR-0025): what saving will remove
 // for safety, variables typed as text, and images that may stop loading.
+// I-99: heavy emails are more likely to be filtered; the hard limit for files
+// stays 2.5 MB (attachment-rules).
+function EmailSize({ bytes }: { bytes: number }) {
+  const large = bytes > LARGE_EMAIL_BYTES;
+  return (
+    <p className={large ? "text-xs text-amber-700" : "text-xs text-slate-500"}>
+      {`Email size: ${formatBytes(bytes)}`}
+      {large
+        ? ` · Large emails are more likely to land in spam. Aim for under ${formatBytes(LARGE_EMAIL_BYTES)} (limit ${formatBytes(MAX_TOTAL_BYTES)} of files).`
+        : ""}
+    </p>
+  );
+}
+
 function ContentWarnings({
   bodyHtml,
   removed,

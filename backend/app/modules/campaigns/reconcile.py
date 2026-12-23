@@ -340,6 +340,7 @@ class ReconcileService:
             subject=row["email_subject"] or "",
             body_html=row["email_body_html"] or "",
             preheader=row["email_preheader"],
+            editor_mode=row.get("email_editor_mode"),
             frozen_variables=row["frozen_variables"] or {},
             renderer_version=int(row["renderer_version"]),
             thread_subject=row["content_subject"] if threaded else None,

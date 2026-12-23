@@ -21,6 +21,8 @@ type Props = {
   subject: string;
   preheader: string;
   bodyHtml: string;
+  // The editor mode of bodyHtml, so the test renders it as the send will (I-99).
+  editorMode?: "VISUAL" | "HTML";
   // Why sending is unavailable right now, shown as the button hint.
   blockedReason: string | null;
 };
@@ -43,6 +45,7 @@ export function TestSendControl({
   subject,
   preheader,
   bodyHtml,
+  editorMode,
   blockedReason,
 }: Props) {
   const [recipient, setRecipient] = React.useState("");
@@ -87,6 +90,7 @@ export function TestSendControl({
           email_subject: subject.trim() || undefined,
           email_body_html: bodyHtml,
           email_preheader: preheader.trim(),
+          email_editor_mode: editorMode,
           ...(withCopies
             ? { include_cc_bcc: true, test_cc: copies.cc, test_bcc: copies.bcc }
             : {}),

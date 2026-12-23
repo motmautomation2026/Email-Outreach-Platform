@@ -10,6 +10,7 @@ from app.modules.templates.rendering import (
     inject_preheader,
     render_preheader,
     render_template_content,
+    style_block_images,
 )
 
 
@@ -31,6 +32,7 @@ def render_step_content(
     thread_subject: str | None = None,
     cc: Sequence[str] = (),
     bcc: Sequence[str] = (),
+    editor_mode: str | None = None,
 ) -> RenderedMessageContent:
     """Render a frozen sequence step's content against an enrollment's frozen
     variables.
@@ -46,7 +48,12 @@ def render_step_content(
 
     `thread_subject` (a step sent in the same thread, ADR-0021) is the finished
     "Re: ..." subject: it is used as-is, never rendered as a template.
+
+    `editor_mode` "VISUAL" (I-99): wide images render as blocks. "HTML" or None
+    (templates, generated emails) leaves the body exactly as written.
     """
+    if editor_mode == "VISUAL":
+        body_html = style_block_images(body_html)
     rendered_subject, rendered_body = render_template_content(
         subject=subject if thread_subject is None else "",
         body_html=body_html,

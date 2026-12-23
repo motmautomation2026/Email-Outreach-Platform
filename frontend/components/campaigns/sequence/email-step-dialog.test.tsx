@@ -18,6 +18,7 @@ const templatesApi = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/templates-api", () => templatesApi);
 
+import { ToastProvider } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api-client";
 import type { CampaignMailbox, SequenceStep } from "@/types/domain";
 
@@ -723,6 +724,96 @@ describe("EmailStepDialog", () => {
         }),
       ),
     );
+  });
+
+  describe("images, size and links (I-99)", () => {
+    // Attached files: this suite's API mock has no image URLs to fetch.
+    const photo = (id: string, size: number) => ({
+      id,
+      step_id: "e2",
+      filename: `${id}.jpg`,
+      content_type: "image/jpeg",
+      size_bytes: size,
+      disposition: "ATTACHMENT" as const,
+      content_id: `cid${id}0000`,
+      created_at: "",
+    });
+
+    it("shows the email size and warns above 500 KB", async () => {
+      setup({ step: makeStep({ attachments: [photo("a", 1_100_000), photo("b", 1_100_000)] }) });
+      expect(await screen.findByText(/Email size: 2\.1 MB/)).toHaveTextContent(
+        /Large emails are more likely to land in spam/,
+      );
+    });
+
+    it("shows a small email's size without a warning", async () => {
+      setup();
+      expect(await screen.findByText(/Email size: \d+ B$/)).toBeInTheDocument();
+      expect(screen.queryByText(/more likely to land in spam/)).not.toBeInTheDocument();
+    });
+
+    it("renders the preview as the send will, for the step's editor mode", async () => {
+      setup({ step: makeStep({ email_editor_mode: "HTML" }) });
+      await waitFor(() =>
+        expect(templatesApi.previewTemplate).toHaveBeenCalledWith(
+          "ws-1",
+          expect.objectContaining({ editor_mode: "HTML" }),
+        ),
+      );
+    });
+
+    it("warns on save about a white link with no background", async () => {
+      const user = userEvent.setup();
+      const body =
+        '<p><a href="https://x.example"><span style="color: rgb(255, 255, 255);">Watch SureMono in Action ▶</span></a></p>';
+      campaignsApi.updateSequenceStep.mockResolvedValue(
+        makeStep({ version: 5, email_body_html: body, email_editor_mode: "HTML" }),
+      );
+      const client = new QueryClient();
+      render(
+        <QueryClientProvider client={client}>
+          <ToastProvider>
+            <EmailStepDialog
+              open
+              workspaceId="ws-1"
+              campaignId="camp-1"
+              step={makeStep({ email_body_html: body, email_editor_mode: "HTML" })}
+              stepNumber={2}
+              day={3}
+              previousEmailDay={1}
+              precedingWait={wait}
+              readOnly={false}
+              canTestSend
+              mailboxes={mailboxes}
+              onClose={vi.fn()}
+              onSaved={vi.fn()}
+              onRefetch={vi.fn()}
+              onLocked={vi.fn()}
+            />
+          </ToastProvider>
+        </QueryClientProvider>,
+      );
+      const subject = await screen.findByLabelText("Subject", { selector: "input" });
+      await user.type(subject, "!");
+      await user.click(screen.getByRole("button", { name: /^save$/i }));
+      expect(
+        await screen.findByText(/This link may be invisible: “Watch SureMono in Action ▶”/),
+      ).toBeInTheDocument();
+    });
+
+    it("shows the resized images' sizes after a save", async () => {
+      const user = userEvent.setup();
+      const { props } = setup({ step: makeStep({ attachments: [photo("a", 1_100_000)] }) });
+      campaignsApi.updateSequenceStep.mockResolvedValue(
+        makeStep({ version: 5, email_subject: "New", attachments: [photo("a", 230_000)] }),
+      );
+      const subject = await screen.findByLabelText("Subject", { selector: "input" });
+      await user.clear(subject);
+      await user.type(subject, "New");
+      await user.click(screen.getByRole("button", { name: /^save$/i }));
+      await waitFor(() => expect(props.onSaved).toHaveBeenCalled());
+      expect(screen.getByText(/Email size: 225 KB/)).toBeInTheDocument();
+    });
   });
 
   it("shows what the safety sanitizer will remove", async () => {

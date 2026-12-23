@@ -58,7 +58,9 @@ export function validateFileForUpload(
     return `A step can have at most ${MAX_INLINE_IMAGES} images.`;
   }
   const total = existing.reduce((sum, a) => sum + a.size_bytes, 0) + file.size;
-  if (total > MAX_TOTAL_BYTES) {
+  // An inline image is resized by the server before the total is checked
+  // (I-99), so only the server can tell whether it fits.
+  if (disposition === "ATTACHMENT" && total > MAX_TOTAL_BYTES) {
     return `Files on one step can total at most ${formatBytes(MAX_TOTAL_BYTES)}.`;
   }
   return null;

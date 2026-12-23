@@ -815,6 +815,7 @@ def render_messages_chunk(
                     subject=row["email_subject"],
                     body_html=row["email_body_html"],
                     preheader=row["email_preheader"],
+                    editor_mode=row.get("email_editor_mode"),
                     frozen_variables=variables,
                     renderer_version=1,
                     cc=copies.cc,

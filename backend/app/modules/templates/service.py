@@ -267,6 +267,7 @@ class TemplateService:
             frozen_variables=render_context,
             renderer_version=1,
             preheader=clean_preheader or None,
+            editor_mode=payload.editor_mode,
         )
         settings = get_settings()
         html, text_body = compose_campaign_body(

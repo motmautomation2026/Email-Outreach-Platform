@@ -1,4 +1,5 @@
 import { Editor, type Extensions } from "@tiptap/core";
+import { addButtonFallbacks, EmailButton } from "@/components/email-editor/email-button";
 import { EmailImage } from "@/components/email-editor/email-image";
 import {
   EMAIL_LAYOUT_EXTENSIONS,
@@ -39,6 +40,7 @@ export function buildEmailExtensions(placeholder?: string): Extensions {
     TextAlign.configure({ types: ["heading", "paragraph"] }),
     EmailImage,
     ...EMAIL_LAYOUT_EXTENSIONS,
+    EmailButton,
     ...(placeholder ? [Placeholder.configure({ placeholder })] : []),
   ];
 }
@@ -66,10 +68,10 @@ export function cidToEditorHtml(html: string, urls: Record<string, string>): str
   );
 }
 
-// Editor HTML -> stored HTML: the display URL goes back to cid:<id>, and empty
-// div lines get their <br>.
+// Editor HTML -> stored HTML: the display URL goes back to cid:<id>, empty div
+// lines get their <br>, and buttons their Outlook fallback.
 export function editorHtmlToCid(editorHtml: string): string {
-  const html = fillEmptyDivs(editorHtml);
+  const html = addButtonFallbacks(fillEmptyDivs(editorHtml));
   if (!html.includes("data-cid")) return html;
   return html.replace(DATA_CID_IMG, (tag: string, _quote: string, id: string) =>
     tag.replace(DATA_CID_ATTR, "").replace(SRC_ATTR, () => `src="cid:${id}"`),
@@ -217,7 +219,7 @@ export function canonicalizeHtml(html: string): string {
 export function normalizeThroughEditor(html: string): string | null {
   try {
     const editor = new Editor({ extensions: buildEmailExtensions(), content: html });
-    const out = fillEmptyDivs(editor.getHTML());
+    const out = addButtonFallbacks(fillEmptyDivs(editor.getHTML()));
     editor.destroy();
     return out;
   } catch {
@@ -500,3 +502,77 @@ export function replaceImageSrc(html: string, oldSrc: string, newSrc: string): s
     src === oldSrc ? tag.replace(`${quote}${src}${quote}`, `${quote}${newSrc}${quote}`) : tag,
   );
 }
+
+// --- links nobody can see (I-99) ---------------------------------------------
+
+function parseColor(value: string): [number, number, number] | null {
+  const v = value.trim().toLowerCase();
+  if (v === "white") return [255, 255, 255];
+  if (v === "black") return [0, 0, 0];
+  let m = /^#([0-9a-f]{3})$/.exec(v);
+  if (m) return [0, 1, 2].map((i) => parseInt(m![1][i] + m![1][i], 16)) as [number, number, number];
+  m = /^#([0-9a-f]{6})$/.exec(v);
+  if (m) return [0, 2, 4].map((i) => parseInt(m![1].slice(i, i + 2), 16)) as [number, number, number];
+  m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(v);
+  if (m) return [Number(m[1]), Number(m[2]), Number(m[3])];
+  return null;
+}
+
+const nearWhite = (rgb: [number, number, number] | null) => !!rgb && rgb.every((c) => c >= 240);
+
+function styleValue(el: Element, prop: string): string | null {
+  const style = el.getAttribute("style") ?? "";
+  const m = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`, "i").exec(style);
+  return m ? m[1].trim() : null;
+}
+
+// The background an element sits on: "light", "other" (dark, coloured or an
+// image), or null when it sets none.
+function backgroundOf(el: Element): "light" | "other" | null {
+  const bg =
+    styleValue(el, "background-color") ?? styleValue(el, "background") ?? el.getAttribute("bgcolor");
+  if (!bg || /^(transparent|none|initial|inherit)$/i.test(bg)) return null;
+  const color = parseColor(bg.split(/\s+/)[0]) ?? parseColor(bg);
+  return color && nearWhite(color) ? "light" : "other";
+}
+
+// Links whose text is white or near-white with no background behind it (the
+// "Watch SureMono in Action ▶" link of I-99): invisible on a white email.
+export function findInvisibleLinks(html: string): string[] {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const found: string[] = [];
+  for (const link of Array.from(doc.querySelectorAll("a[href]"))) {
+    const label = (link.textContent ?? "").trim();
+    if (!label) continue;
+    const walker = doc.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+    let textNode: Node | null = walker.nextNode();
+    while (textNode && !(textNode.textContent ?? "").trim()) textNode = walker.nextNode();
+    // A link's colour is set on it or inside it: mail clients colour links
+    // themselves, so a colour on a parent does not reach the text.
+    let color: [number, number, number] | null = null;
+    let background: "light" | "other" | null = null;
+    let inLink = true;
+    for (let el = textNode?.parentElement ?? null; el; el = el.parentElement) {
+      if (inLink) {
+        color ??= parseColor(
+          styleValue(el, "color") ?? (el.tagName === "FONT" ? (el.getAttribute("color") ?? "") : ""),
+        );
+      }
+      if (el === link) inLink = false;
+      background ??= backgroundOf(el);
+      if (background) break;
+    }
+    if (nearWhite(color) && background !== "other") found.push(label);
+  }
+  return found;
+}
+
+// --- email size (I-99) ---------------------------------------------------------
+
+// What the message carries: the HTML plus every file (inline images and
+// attachments), before transfer encoding.
+export function emailSizeBytes(bodyHtml: string, files: { size_bytes: number }[]): number {
+  return new TextEncoder().encode(bodyHtml).length + files.reduce((sum, f) => sum + f.size_bytes, 0);
+}
+
+export const LARGE_EMAIL_BYTES = 500 * 1024;

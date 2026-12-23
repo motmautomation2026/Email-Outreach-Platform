@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import secrets
 import uuid
@@ -22,6 +23,7 @@ from app.modules.campaigns.attachments import (
     storage_safe_name,
     validate_upload,
 )
+from app.modules.campaigns.inline_images import RESIZE_MIN_BYTES, optimise_image
 from app.modules.campaigns.repository import CampaignRepository
 from app.modules.campaigns.schemas import StepAttachmentOut, StepAttachmentUrlOut
 from app.modules.imports.storage import (
@@ -198,6 +200,15 @@ class StepAttachmentService:
         validated = validate_upload(
             filename=filename, data=data, disposition=disposition
         )
+        if disposition == "INLINE":
+            # I-99: stored (and sent) at most 1200 px wide, re-encoded. A file
+            # attached as a file is sent exactly as uploaded.
+            optimised = optimise_image(data, validated.filename)
+            if optimised is not None:
+                data = optimised.data
+                validated = validate_upload(
+                    filename=optimised.filename, data=data, disposition=disposition
+                )
 
         existing = self.repo.list_step_attachments(
             workspace_id=context.workspace_id, step_id=step_id
@@ -282,6 +293,102 @@ class StepAttachmentService:
         if paused:
             self._audit_paused(context, campaign_id, step_id, "attachment_added")
         return to_attachment_out(row), True
+
+    def optimise_inline_images(
+        self, context: WorkspaceContext, campaign_id: UUID, step_id: UUID
+    ) -> int:
+        """I-99: shrink the step's existing large inline images; run after the
+        step is saved. Best-effort: anything that can't be done (campaign not
+        editable by this user, storage down, undecodable file, a concurrent
+        change) leaves that image exactly as it was. Each image is replaced
+        under the same content id, so the body needs no change. Returns the
+        number replaced."""
+        campaign = self._draft_step(context, campaign_id, step_id)
+        try:
+            paused = self._require_editable(context, campaign)
+        except AppError:
+            return 0
+        rows = self.repo.list_step_attachments(
+            workspace_id=context.workspace_id, step_id=step_id
+        )
+        candidates = [
+            r
+            for r in rows
+            if r["disposition"] == "INLINE" and r["size_bytes"] >= RESIZE_MIN_BYTES
+        ]
+        if not candidates:
+            return 0
+        storage = self._storage_factory()
+        taken = {r["sha256"] for r in rows if r["disposition"] == "INLINE"}
+        replaced = 0
+        for row in candidates:
+            try:
+                data = storage.download_object(row["storage_key"])
+            except StorageError:
+                logger.warning("Inline image could not be read for resizing")
+                continue
+            if hashlib.sha256(data).hexdigest() != row["sha256"]:
+                continue
+            optimised = optimise_image(data, row["filename"])
+            if optimised is None:
+                continue
+            try:
+                validated = validate_upload(
+                    filename=optimised.filename,
+                    data=optimised.data,
+                    disposition="INLINE",
+                )
+            except AppError:
+                continue
+            if validated.sha256 in taken:
+                continue
+            storage_key = (
+                f"{context.workspace_id}/{campaign_id}/{step_id}/"
+                f"{uuid.uuid4().hex}-{storage_safe_name(validated.filename)}"
+            )
+            try:
+                storage.upload_object(
+                    storage_key,
+                    content_type=validated.content_type,
+                    data=optimised.data,
+                )
+            except StorageError:
+                logger.warning("Resized inline image could not be stored")
+                continue
+            # Delete + insert under one savepoint: if the insert loses a race,
+            # the original row comes back untouched.
+            savepoint = self.session.begin_nested()
+            self.repo.delete_attachment(
+                workspace_id=context.workspace_id, attachment_id=row["id"]
+            )
+            new_row = self.repo.insert_attachment(
+                workspace_id=context.workspace_id,
+                campaign_id=campaign_id,
+                sequence_id=UUID(str(row["sequence_id"])),
+                step_id=step_id,
+                disposition="INLINE",
+                content_id=row["content_id"],
+                storage_key=storage_key,
+                filename=validated.filename,
+                content_type=validated.content_type,
+                size_bytes=validated.size_bytes,
+                sha256=validated.sha256,
+                created_by=context.user_id,
+            )
+            if new_row is None:
+                savepoint.rollback()
+                self._delete_object_quietly(storage, storage_key)
+                continue
+            savepoint.commit()
+            taken.add(validated.sha256)
+            replaced += 1
+            # shortcut: the original object is left in storage (an orphan, like
+            # an abandoned upload) because deleting it before this request
+            # commits could strand the row on rollback; the storage cleanup
+            # follow-up of ADR-0010 removes orphans.
+        if replaced and paused:
+            self._audit_paused(context, campaign_id, step_id, "inline_images_resized")
+        return replaced
 
     def delete(
         self,

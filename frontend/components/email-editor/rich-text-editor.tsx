@@ -15,6 +15,7 @@ import {
   List,
   ListOrdered,
   MoreHorizontal,
+  RectangleHorizontal,
   Type,
   Underline,
 } from "lucide-react";
@@ -30,7 +31,17 @@ import {
   mapMergeTags,
   normalizeLinkUrl,
 } from "@/components/email-editor/email-html";
-import { EMAIL_IMAGE_DEFAULT_WIDTH } from "@/components/email-editor/email-image";
+import {
+  BUTTON_CORNERS,
+  BUTTON_DEFAULTS,
+  BUTTON_SIZES,
+  cleanButton,
+  type ButtonOptions,
+} from "@/components/email-editor/email-button";
+import {
+  EMAIL_ICON_MAX_WIDTH,
+  EMAIL_IMAGE_DEFAULT_WIDTH,
+} from "@/components/email-editor/email-image";
 import { HtmlCodeEditor } from "@/components/email-editor/html-code-editor";
 import {
   TextBlocksEditor,
@@ -66,8 +77,11 @@ type Props = {
 };
 
 export type EmailBodyEditorHandle = {
-  // Insert an uploaded inline image at the cursor (both editor modes).
-  insertImage: (contentId: string, alt: string, displayUrl?: string) => void;
+  // Insert an uploaded inline image at the cursor (both editor modes). An icon
+  // (naturalWidth below EMAIL_ICON_MAX_WIDTH) goes in line with the text at its
+  // own size; anything else gets its own paragraph, so two pictures never sit
+  // side by side on a wide screen (I-99).
+  insertImage: (contentId: string, alt: string, displayUrl?: string, naturalWidth?: number) => void;
 };
 
 function ToolbarButton({
@@ -195,6 +209,146 @@ function LinkControl({ editor, disabled }: { editor: Editor; disabled: boolean }
               className="h-8 rounded-md bg-slate-900 px-3 text-xs font-medium text-white"
             >
               Apply
+            </button>
+          </div>
+        </form>
+      )}
+    </Popover>
+  );
+}
+
+function ButtonControl({ editor, disabled }: { editor: Editor; disabled: boolean }) {
+  const [form, setForm] = React.useState<ButtonOptions>(BUTTON_DEFAULTS);
+  const [error, setError] = React.useState<string | null>(null);
+  const editing = editor.isActive("emailButton");
+  const set = (patch: Partial<ButtonOptions>) => setForm((prev) => ({ ...prev, ...patch }));
+
+  return (
+    <Popover
+      label="Button"
+      className="w-72"
+      trigger={({ toggle, open, ariaProps }) => (
+        <button
+          type="button"
+          aria-label="Button"
+          title="Button"
+          disabled={disabled}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            if (!open) {
+              setForm(
+                editing
+                  ? cleanButton(editor.getAttributes("emailButton") as Partial<ButtonOptions>)
+                  : { ...BUTTON_DEFAULTS, text: "" },
+              );
+              setError(null);
+            }
+            toggle();
+          }}
+          {...ariaProps}
+          className={cn(
+            "inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-600 disabled:pointer-events-none disabled:opacity-40",
+            editing && "bg-brand-50 text-brand-700",
+          )}
+        >
+          <RectangleHorizontal className="h-4 w-4" aria-hidden="true" />
+        </button>
+      )}
+    >
+      {(close) => (
+        <form
+          className="space-y-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const href = normalizeLinkUrl(form.href);
+            if (!form.text.trim()) {
+              setError("Enter the button text.");
+              return;
+            }
+            if (!href) {
+              setError("Enter a web address (https://…) or an email link (mailto:…).");
+              return;
+            }
+            const attrs = cleanButton({ ...form, href });
+            const chain = editor.chain().focus();
+            if (editing) chain.updateAttributes("emailButton", attrs).run();
+            else chain.insertContent({ type: "emailButton", attrs }).run();
+            close();
+          }}
+        >
+          <label className="block text-xs font-medium text-slate-600">
+            Button text
+            <input
+              value={form.text}
+              onChange={(event) => set({ text: event.target.value })}
+              placeholder="Book a call"
+              className="mt-1 h-8 w-full rounded-md border border-slate-200 px-2 text-sm"
+            />
+          </label>
+          <label className="block text-xs font-medium text-slate-600">
+            Button link
+            <input
+              value={form.href}
+              onChange={(event) => set({ href: event.target.value })}
+              placeholder="https://example.com"
+              className="mt-1 h-8 w-full rounded-md border border-slate-200 px-2 text-sm"
+            />
+          </label>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="block text-xs font-medium text-slate-600">
+              Button colour
+              <input
+                type="color"
+                value={form.bg}
+                onChange={(event) => set({ bg: event.target.value })}
+                className="mt-1 h-8 w-full cursor-pointer rounded-md border border-slate-200"
+              />
+            </label>
+            <label className="block text-xs font-medium text-slate-600">
+              Text colour
+              <input
+                type="color"
+                value={form.color}
+                onChange={(event) => set({ color: event.target.value })}
+                className="mt-1 h-8 w-full cursor-pointer rounded-md border border-slate-200"
+              />
+            </label>
+            <label className="block text-xs font-medium text-slate-600">
+              Size
+              <select
+                value={form.padding}
+                onChange={(event) => set({ padding: event.target.value })}
+                className="mt-1 h-8 w-full rounded-md border border-slate-200 bg-white px-1 text-sm"
+              >
+                {BUTTON_SIZES.map((size) => (
+                  <option key={size.value} value={size.value}>
+                    {size.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block text-xs font-medium text-slate-600">
+              Corners
+              <select
+                value={String(form.radius)}
+                onChange={(event) => set({ radius: Number(event.target.value) })}
+                className="mt-1 h-8 w-full rounded-md border border-slate-200 bg-white px-1 text-sm"
+              >
+                {BUTTON_CORNERS.map((corner) => (
+                  <option key={corner.value} value={corner.value}>
+                    {corner.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {error ? <p className="text-xs text-red-600">{error}</p> : null}
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              className="h-8 rounded-md bg-slate-900 px-3 text-xs font-medium text-white"
+            >
+              {editing ? "Update button" : "Insert button"}
             </button>
           </div>
         </form>
@@ -352,6 +506,7 @@ function VisualToolbar({ editor, disabled }: { editor: Editor; disabled: boolean
       </ToolbarButton>
       <Divider />
       <LinkControl editor={editor} disabled={disabled} />
+      <ButtonControl editor={editor} disabled={disabled} />
     </>
   );
 }
@@ -539,11 +694,14 @@ export const EmailBodyEditor = React.forwardRef<EmailBodyEditorHandle, Props>(
     React.useImperativeHandle(
       ref,
       () => ({
-        insertImage(contentId, alt, displayUrl) {
+        insertImage(contentId, alt, displayUrl, naturalWidth) {
           if (readOnly) return;
+          const icon = naturalWidth !== undefined && naturalWidth < EMAIL_ICON_MAX_WIDTH;
+          const width = String(icon ? naturalWidth : EMAIL_IMAGE_DEFAULT_WIDTH);
           if (mode === "source") {
             const el = sourceRef.current;
-            const tag = `<img src="cid:${contentId}" alt="${alt.replace(/"/g, "&quot;")}" width="${EMAIL_IMAGE_DEFAULT_WIDTH}">`;
+            const img = `<img src="cid:${contentId}" alt="${alt.replace(/"/g, "&quot;")}" width="${width}">`;
+            const tag = icon ? img : `<p>${img}</p>`;
             const result = insertAtCursor(
               valueRef.current,
               el?.selectionStart ?? null,
@@ -554,18 +712,22 @@ export const EmailBodyEditor = React.forwardRef<EmailBodyEditorHandle, Props>(
             onChangeRef.current(result.value);
             return;
           }
+          if (!editor) return;
+          const image = {
+            type: "image",
+            attrs: {
+              src: displayUrl ?? urlsRef.current[contentId] ?? "",
+              alt,
+              width,
+              dataCid: contentId,
+            },
+          };
+          // A table cell that only holds text can't take a paragraph.
+          const inTextCell = editor.state.selection.$from.parent.type.name === "emailCellText";
           editor
-            ?.chain()
+            .chain()
             .focus()
-            .insertContent({
-              type: "image",
-              attrs: {
-                src: displayUrl ?? urlsRef.current[contentId] ?? "",
-                alt,
-                width: String(EMAIL_IMAGE_DEFAULT_WIDTH),
-                dataCid: contentId,
-              },
-            })
+            .insertContent(icon || inTextCell ? image : { type: "paragraph", content: [image] })
             .run();
         },
       }),

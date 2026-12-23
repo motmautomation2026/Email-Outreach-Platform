@@ -1027,6 +1027,7 @@ class CampaignWorkerRepository:
                     SELECT m.id, m.mailbox_id, m.enrollment_id, m.sequence_id,
                            m.step_id, e.frozen_variables, e.frozen_destination,
                            ss.email_subject, ss.email_body_html, ss.email_preheader,
+                           ss.email_editor_mode,
                            mb.original_address AS sender_address,
                            mb.sender_display_name AS sender_name,
                            am.capture_ordinal,
@@ -1488,6 +1489,7 @@ class CampaignWorkerRepository:
                            m.frozen_sender_address AS sender_address,
                            e.frozen_variables,
                            ss.email_subject, ss.email_body_html, ss.email_preheader,
+                           ss.email_editor_mode,
                            ss.email_same_thread,
                            c.email_cc AS campaign_cc, c.email_bcc AS campaign_bcc,
                            ss.email_cc_mode, ss.email_cc AS step_cc,
@@ -1723,7 +1725,7 @@ class CampaignWorkerRepository:
                     """
                     SELECT id, position, kind, wait_duration_minutes,
                            email_subject, email_body_html, email_preheader,
-                           email_same_thread,
+                           email_editor_mode, email_same_thread,
                            email_cc_mode, email_cc AS step_cc, email_bcc AS step_bcc
                     FROM sequence_steps
                     WHERE workspace_id = :workspace_id AND sequence_id = :sequence_id

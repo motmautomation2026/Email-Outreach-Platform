@@ -312,6 +312,8 @@ describe("send test email", () => {
           email_subject: "Unsaved subject",
           email_body_html: "<p>Hi {{first_name|there}}</p>",
           email_preheader: "",
+          // Rendered as the send will for this mode (I-99).
+          email_editor_mode: "VISUAL",
         },
         expect.any(String),
       ),

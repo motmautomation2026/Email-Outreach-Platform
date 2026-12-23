@@ -388,7 +388,8 @@ describe("inline images", () => {
     await chooseFile(user, /choose an image to insert/i, file("logo.png", 100, "image/png"));
     await waitFor(() =>
       expect(screen.getByLabelText("HTML source")).toHaveValue(
-        `<p>Hi there</p><img src="cid:${IMAGE.content_id}" alt="logo.png" width="240">`,
+        // Its own block (I-99): never side by side with another image.
+        `<p>Hi there</p><p><img src="cid:${IMAGE.content_id}" alt="logo.png" width="240"></p>`,
       ),
     );
   });

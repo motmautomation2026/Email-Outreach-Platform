@@ -317,6 +317,7 @@ export async function sendSequenceStepTestEmail(
     email_subject?: string | null;
     email_body_html?: string | null;
     email_preheader?: string | null;
+    email_editor_mode?: "VISUAL" | "HTML" | null;
     // ADR-0027 D12: copies go only to these typed addresses, and only when on.
     include_cc_bcc?: boolean;
     test_cc?: string[];

@@ -38,6 +38,9 @@ class TemplatePreviewIn(BaseModel):
     preheader: str | None = Field(default=None, max_length=255)
     lead_id: UUID | None = None
     sample_data: dict[str, Any] | None = None
+    # A sequence step's editor mode (I-99): "VISUAL" renders wide images as
+    # blocks, as the send does. None (a template) renders the body as written.
+    editor_mode: Literal["VISUAL", "HTML"] | None = None
 
 
 class TemplatePreviewOut(BaseModel):

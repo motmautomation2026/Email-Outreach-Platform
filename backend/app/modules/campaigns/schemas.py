@@ -304,6 +304,8 @@ class StepTestSendIn(BaseModel):
     email_subject: str | None = Field(default=None, min_length=1, max_length=500)
     email_body_html: str | None = Field(default=None, max_length=200_000)
     email_preheader: str | None = Field(default=None, max_length=255)
+    # The editor mode of that unsaved content (I-99); None keeps the step's.
+    email_editor_mode: Literal["VISUAL", "HTML"] | None = None
     # ADR-0027 D12: off by default. When on, CC/BCC go only to these typed
     # addresses, never to the step's configuration or a lead's data.
     include_cc_bcc: bool = False

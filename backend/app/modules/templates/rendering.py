@@ -100,6 +100,59 @@ _PREHEADER_TARGET_LENGTH = 110
 _BODY_OPEN_RE = re.compile(r"<body\b[^>]*>", re.IGNORECASE)
 
 
+# I-99: wide images in visual-editor emails render as blocks, so two in one
+# paragraph stack (as in the editor) instead of sitting side by side on a wide
+# screen, and shrink on a phone. The sanitizer has already re-serialized every
+# tag with quoted, escaped attributes, so a tag never contains "<" or ">".
+_IMG_TAG_RE = re.compile(r"<img\b[^<>]*>", re.IGNORECASE)
+_IMG_WIDTH_RE = re.compile(r'\swidth="\s*(\d+)\s*(?:px)?\s*"', re.IGNORECASE)
+_IMG_STYLE_RE = re.compile(r'\sstyle="([^"]*)"', re.IGNORECASE)
+_CSS_WIDTH_RE = re.compile(r"(?:^|;)\s*width\s*:\s*(\d+(?:\.\d+)?)px", re.IGNORECASE)
+_BLOCK_IMAGE_MIN_WIDTH = 200
+_BLOCK_IMAGE_STYLE = (
+    ("display", "block"),
+    ("max-width", "100%"),
+    ("height", "auto"),
+    ("border", "0"),
+)
+
+
+def _style_block_image(match: re.Match[str]) -> str:
+    tag = match.group(0)
+    style_match = _IMG_STYLE_RE.search(tag)
+    style = style_match.group(1) if style_match else ""
+    width = _IMG_WIDTH_RE.search(tag)
+    css_width = _CSS_WIDTH_RE.search(style)
+    for found in (width, css_width):
+        if found and float(found.group(1)) < _BLOCK_IMAGE_MIN_WIDTH:
+            return tag  # an icon: stays in line with the text
+    present = {
+        part.split(":", 1)[0].strip().lower()
+        for part in style.split(";")
+        if ":" in part
+    }
+    added = ";".join(
+        f"{name}:{value}" for name, value in _BLOCK_IMAGE_STYLE if name not in present
+    )
+    if not added:
+        return tag
+    if style_match:
+        merged = f"{style.rstrip().rstrip(';')};{added}" if style.strip() else added
+        return f'{tag[: style_match.start(1)]}{merged}{tag[style_match.end(1) :]}'
+    closer = " />" if tag.endswith("/>") else ">"
+    head = tag[: -len(closer)] if tag.endswith(closer) else tag[:-1]
+    return f'{head} style="{added}"{closer}'
+
+
+def style_block_images(body_html: str) -> str:
+    """Images at least 200 px wide (or with no width) get
+    display:block;max-width:100%;height:auto;border:0, keeping any style they
+    already have. Only for VISUAL steps: HTML-mode bodies are sent as written."""
+    if "<img" not in body_html.lower():
+        return body_html
+    return _IMG_TAG_RE.sub(_style_block_image, body_html)
+
+
 def render_preheader(preheader: str | None, context_data: Mapping[str, Any]) -> str:
     """Resolve variables in a pre-header. Returns plain text (not HTML-escaped)."""
     if not preheader or not preheader.strip():

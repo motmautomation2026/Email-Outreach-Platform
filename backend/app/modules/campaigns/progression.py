@@ -345,6 +345,7 @@ class ProgressionService:
                     subject=plan.step["email_subject"] or "",
                     body_html=plan.step["email_body_html"],
                     preheader=plan.step.get("email_preheader"),
+                    editor_mode=plan.step.get("email_editor_mode"),
                     frozen_variables=variables,
                     renderer_version=1,
                     thread_subject=(

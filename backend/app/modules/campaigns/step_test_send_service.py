@@ -223,6 +223,7 @@ class StepTestSendService:
             subject=subject.strip(),
             body_html=body_html,
             preheader=preheader,
+            editor_mode=payload.email_editor_mode or step.get("email_editor_mode"),
             frozen_variables=variables,
             renderer_version=1,
         )

@@ -34,6 +34,7 @@ type Input = {
   preheader: string;
   bodyHtml: string;
   recipient: PreviewRecipient;
+  editorMode?: "VISUAL" | "HTML";
   enabled?: boolean;
   debounceMs?: number;
 };
@@ -48,6 +49,7 @@ export function useEmailPreview({
   preheader,
   bodyHtml,
   recipient,
+  editorMode,
   enabled = true,
   debounceMs = 400,
 }: Input): PreviewState {
@@ -70,6 +72,7 @@ export function useEmailPreview({
           body_html: bodyHtml,
           preheader: preheader.trim() || null,
           sample_data: recipient.variables,
+          ...(editorMode ? { editor_mode: editorMode } : {}),
         });
         // Ignore responses that were overtaken by a newer edit.
         if (current === requestId.current) setState({ data, error: null, isLoading: false });
@@ -86,7 +89,7 @@ export function useEmailPreview({
     // recipient.variables is tracked through variablesKey to avoid refetching on
     // identity changes only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workspaceId, subject, preheader, bodyHtml, variablesKey, enabled, debounceMs]);
+  }, [workspaceId, subject, preheader, bodyHtml, editorMode, variablesKey, enabled, debounceMs]);
 
   return state;
 }

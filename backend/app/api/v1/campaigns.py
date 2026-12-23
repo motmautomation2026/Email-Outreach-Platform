@@ -314,7 +314,16 @@ def update_sequence_step(
     context: WorkspaceContext = Depends(require_permission("campaigns.draft")),
     db: Session = Depends(get_db),
 ) -> SequenceStepOut:
-    return SequenceService(db).update_step(context, campaign_id, step_id, payload)
+    step = SequenceService(db).update_step(context, campaign_id, step_id, payload)
+    if step.kind == "EMAIL":
+        # I-99: existing camera-sized inline images shrink on the next save; the
+        # response then lists them with their new sizes.
+        attachments = StepAttachmentService(db)
+        if attachments.optimise_inline_images(context, campaign_id, step_id):
+            step.attachments = attachments.list_attachments(
+                context, campaign_id, step_id
+            )
+    return step
 
 
 @router.get(

@@ -16,6 +16,23 @@ export const EMAIL_IMAGE_MAX_WIDTH = 600;
 // Width given to a freshly inserted image so a large photo can't blow the email
 // open; the user can resize it afterwards.
 export const EMAIL_IMAGE_DEFAULT_WIDTH = 240;
+// Narrower than this (natural size) is an icon: inserted in line with the text,
+// everything else as its own block (I-99).
+export const EMAIL_ICON_MAX_WIDTH = 100;
+
+// The natural width of an image file, or undefined if the browser can't tell
+// (then it is treated as a picture, not an icon).
+export async function readImageWidth(file: Blob): Promise<number | undefined> {
+  if (typeof createImageBitmap !== "function") return undefined;
+  try {
+    const bitmap = await createImageBitmap(file);
+    const width = bitmap.width;
+    bitmap.close();
+    return width;
+  } catch {
+    return undefined;
+  }
+}
 export const EMAIL_IMAGE_SIZES = [
   { label: "S", title: "Small", width: 100 },
   { label: "M", title: "Medium", width: 240 },

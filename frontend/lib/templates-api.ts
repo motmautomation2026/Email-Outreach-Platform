@@ -152,6 +152,8 @@ export async function previewTemplate(
     preheader?: string | null;
     lead_id?: string | null;
     sample_data?: Record<string, unknown> | null;
+    // A sequence step's editor mode: VISUAL renders wide images as blocks (I-99).
+    editor_mode?: "VISUAL" | "HTML" | null;
   },
 ) {
   const path = workspacePath(workspaceId, "/templates/preview");

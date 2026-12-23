@@ -2,11 +2,13 @@
 
 import Link from "next/link";
 import { AlertTriangle, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
+import * as React from "react";
 
 import type {
   PreviewRecipient,
   PreviewState,
 } from "@/components/email-editor/use-email-preview";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Select } from "@/components/ui/select";
 
 export type FromOption = { id: string; label: string };
@@ -55,6 +57,9 @@ export function EmailPreviewPane({
   totalRecipients,
   mapBody,
 }: Props) {
+  // I-99: a wide screen shows the layout Gmail shows on a desktop (images side
+  // by side when they fit), a phone the narrow one.
+  const [device, setDevice] = React.useState<"desktop" | "mobile">("desktop");
   const recipient = recipients[recipientIndex] ?? recipients[0];
   const data = preview.data;
   const body = data ? (mapBody ? mapBody(data.body_html) : data.body_html) : "";
@@ -158,6 +163,15 @@ export function EmailPreviewPane({
               <span className="font-semibold">Pre-header:</span> {data.preheader}
             </p>
           ) : null}
+          <SegmentedControl
+            label="Preview width"
+            value={device}
+            onChange={setDevice}
+            options={[
+              { value: "desktop", label: "Desktop" },
+              { value: "mobile", label: "Mobile" },
+            ]}
+          />
         </div>
         <div className="relative min-h-[16rem] flex-1">
           {preview.isLoading ? (
@@ -174,12 +188,18 @@ export function EmailPreviewPane({
           ) : bodyIsEmpty ? (
             <p className="p-4 text-sm text-slate-400">The email body is empty.</p>
           ) : (
-            <iframe
-              title="Email preview"
-              sandbox=""
-              srcDoc={buildSrcDoc(body)}
-              className="h-full min-h-[16rem] w-full rounded-b-md"
-            />
+            <div className={device === "mobile" ? "h-full overflow-x-auto bg-slate-100 py-3" : "h-full"}>
+              <iframe
+                title="Email preview"
+                sandbox=""
+                srcDoc={buildSrcDoc(body)}
+                className={
+                  device === "mobile"
+                    ? "mx-auto block h-full min-h-[16rem] w-[375px] rounded-md border border-slate-200 bg-white"
+                    : "h-full min-h-[16rem] w-full rounded-b-md"
+                }
+              />
+            </div>
           )}
         </div>
       </div>
