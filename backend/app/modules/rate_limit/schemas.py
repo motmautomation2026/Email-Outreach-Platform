@@ -28,6 +28,12 @@ RATE_SCOPES_TABLE_KINDS = frozenset(
 TENANT_POLICY_TABLE_KINDS = frozenset(
     {RateScopeKind.WORKSPACE, RateScopeKind.CAMPAIGN, RateScopeKind.MAILBOX}
 )
+# Gmail and Exchange count every To/Cc/Bcc recipient against the sending account,
+# so these scopes debit one unit per recipient; the campaign and workspace limits
+# stay "emails per day" (ADR-0027 D7).
+RECIPIENT_COUNTED_KINDS = frozenset(
+    {RateScopeKind.PROVIDER, RateScopeKind.PROVIDER_ACCOUNT, RateScopeKind.MAILBOX}
+)
 
 
 @dataclass(frozen=True)
@@ -64,6 +70,11 @@ class RateReservationRequest:
     message_id: str
     quantity: int = 1
     policies: tuple[RatePolicySpec, ...] = field(default_factory=tuple)
+    # To + CC + BCC of the email (ADR-0027 D7).
+    recipients: int = 1
+
+    def quantity_for(self, kind: RateScopeKind) -> int:
+        return self.recipients if kind in RECIPIENT_COUNTED_KINDS else self.quantity
 
 
 @dataclass(frozen=True)

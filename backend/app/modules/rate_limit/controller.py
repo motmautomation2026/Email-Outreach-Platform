@@ -205,5 +205,9 @@ class RateController:
 
             bkey = key_builder.bucket_key(kind, scope_key, row["unit"], window_seconds)
             score = row["authorized_at"].timestamp() * 1000
-            self._redis.zadd(bkey, {row["reservation_id"]: score})
+            # One member per unit, named as reserve.lua names them (ADR-0027 D7).
+            members = [str(row["reservation_id"])] + [
+                f"{row['reservation_id']}:{k}" for k in range(1, int(row["quantity"]))
+            ]
+            self._redis.zadd(bkey, dict.fromkeys(members, score))
             self._redis.expire(bkey, window_seconds * 2)

@@ -137,7 +137,12 @@ for i, scope in ipairs(scopes) do
         redis.call('HMSET', ev.bkey, 'tokens', ev.tokens - scope.quantity, 'ts', ev.ts)
         redis.call('EXPIRE', ev.bkey, scope.window_seconds * 2)
     else
+        -- One member per unit. The first keeps the bare reservation id, so a
+        -- single-recipient send writes exactly what it always did.
         redis.call('ZADD', ev.bkey, now_ms, reservation_id)
+        for k = 1, scope.quantity - 1 do
+            redis.call('ZADD', ev.bkey, now_ms, reservation_id .. ':' .. k)
+        end
         redis.call('EXPIRE', ev.bkey, scope.window_seconds * 2)
     end
     local min_wait_seconds = math.max(scope.cooldown_seconds or 0, scope.min_spacing_seconds or 0)

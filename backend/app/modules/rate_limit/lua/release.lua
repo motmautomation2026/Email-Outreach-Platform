@@ -32,6 +32,9 @@ for _, scope in ipairs(record.scopes) do
         end
     else
         redis.call('ZREM', scope.bucket_key, ARGV[1])
+        for k = 1, (scope.quantity or 1) - 1 do
+            redis.call('ZREM', scope.bucket_key, ARGV[1] .. ':' .. k)
+        end
     end
 end
 

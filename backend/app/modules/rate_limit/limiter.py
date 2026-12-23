@@ -132,7 +132,7 @@ class RedisRateLimiter:
                 "cooldown_seconds": policy.cooldown_seconds,
                 "min_spacing_seconds": policy.min_spacing_seconds,
                 "mode": _mode_for_window(policy.window_seconds),
-                "quantity": request.quantity,
+                "quantity": request.quantity_for(policy.kind),
             }
             for policy in request.policies
         ]
