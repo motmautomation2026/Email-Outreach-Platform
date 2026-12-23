@@ -239,3 +239,60 @@ def test_editor_fixtures_are_sanitizer_fixed_points_after_one_save(name: str) ->
         assert kept in saved or kept not in (EDITOR_FIXTURES / name).read_text(
             encoding="utf-8"
         )
+
+
+# --- The warning never blocks activation or resume (I-100 go-live item 3) -----------
+
+HIDDEN = '<p>Hi</p><!--[if mso]><a href="{{unsubscribe_link}}">U</a><![endif]-->'
+
+
+def _preflight_with_only_the_sequence_check() -> Any:
+    """A PreflightService whose other checks all pass, so only the sequence
+    check (with its unsubscribe warning) decides the result."""
+    service = object.__new__(PreflightService)
+    service.repo = SimpleNamespace(
+        get_campaign=lambda **_k: {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "campaign_type": "STANDARD",
+            "current_settings_id": None,
+        },
+        count_unfinished_supplement_jobs=lambda **_k: 0,
+        count_failed_planning_jobs=lambda **_k: 0,
+    )
+    service.sequences = SimpleNamespace(
+        get_sequence=lambda _c, _id: SimpleNamespace(steps=[_step(HIDDEN)])
+    )
+    for name in (
+        "_check_personalization",
+        "_check_mailboxes",
+        "_check_resume_mailboxes",
+        "_check_copies",
+        "_check_recipient_caps",
+        "_check_audience",
+        "_check_settings",
+        "_check_resume_window",
+        "_check_compliance",
+    ):
+        setattr(service, name, lambda *_a, **_k: None)
+    return service
+
+
+def test_activation_preflight_is_ready_with_the_warning() -> None:
+    # ActivationService.activate refuses only when `ready` is false.
+    context = SimpleNamespace(workspace_id="w")
+    result = _preflight_with_only_the_sequence_check().run(
+        context, "00000000-0000-4000-8000-000000000001"
+    )
+    assert result.ready is True
+    assert result.errors == []
+    assert [w.code for w in result.warnings] == ["unsubscribe_link_not_visible"]
+
+
+def test_resume_preflight_does_not_check_it() -> None:
+    # Resume revalidates mailboxes, copies, limits and settings, not the frozen
+    # sequence, so the warning cannot block (or even appear on) a resume.
+    service = _preflight_with_only_the_sequence_check()
+    campaign = service.repo.get_campaign()
+    result = service.run_for_resume(SimpleNamespace(workspace_id="w"), campaign)
+    assert result.ready is True
+    assert result.warnings == []
