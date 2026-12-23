@@ -11,6 +11,8 @@ import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 //   E2E_NEW_EMAIL_EDITOR=true npx playwright test e2e/document-editor.spec.ts
 
 test.skip(process.env.E2E_NEW_EMAIL_EDITOR !== "true", "needs E2E_NEW_EMAIL_EDITOR=true");
+// Firefox and Safari keep the existing editor (lib/feature-flags.ts, I-101).
+test.skip(({ browserName }) => browserName !== "chromium", "the document editor is Chromium-only");
 
 const MOCK = `http://127.0.0.1:${process.env.MOCK_API_PORT ?? 4010}`;
 const WORKSPACE = "11111111-1111-4111-8111-111111111111";
@@ -125,10 +127,11 @@ test("bold, a button and an Instantly paste keep every table, style and link", a
   // Paste HTML copied from Instantly (real ClipboardEvent with a DataTransfer).
   await body.getByText("Kind regards,").click();
   await page.keyboard.press("End");
-  await body.locator("body").evaluate((el) => {
+  await page.evaluate(() => {
+    const frame = document.querySelector<HTMLIFrameElement>('iframe[title="Email body"]')!;
     const data = new DataTransfer();
     data.setData("text/html", "<!--StartFragment--> <b>{{firstName}}</b> of {{companyName}}<!--EndFragment-->");
-    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    frame.contentDocument!.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
   });
   await save(dialog);
 
@@ -167,6 +170,36 @@ test("Enter makes <p> lines and blank lines are <p><br></p> (I-83)", async ({ pa
   expect((await lastSavedBody()).email_body_html).toBe("<p>Line one</p><p><br></p><p>Line two</p>");
 });
 
+test("typing into an empty body starts on the placeholder's line and saves no extra block", async ({ page }) => {
+  const dialog = await openStep2(page);
+  await dialog.getByRole("button", { name: "Code view" }).click();
+  await dialog.getByLabel("HTML source").fill("");
+  await dialog.getByRole("button", { name: "Back to the editor" }).click();
+  const hint = dialog.getByText("Write your email…");
+  await expect(hint).toBeVisible();
+  const hintTop = (await hint.boundingBox())!.y;
+  await dialog.frameLocator('iframe[title="Email body"]').locator("body").click();
+  await page.keyboard.type("Hello");
+  await expect(hint).toBeHidden();
+  // Where the typed line is, in page coordinates (measured from the parent:
+  // the sandboxed frame runs no scripts).
+  const textTop = await page.evaluate(() => {
+    const frame = document.querySelector<HTMLIFrameElement>('iframe[title="Email body"]')!;
+    const d = frame.contentDocument!;
+    const range = d.createRange();
+    range.selectNodeContents(d.body);
+    return frame.getBoundingClientRect().top + range.getClientRects()[0].top;
+  });
+  expect(Math.abs(textTop - hintTop)).toBeLessThan(6);
+  // Cleared, the placeholder comes back; typed again, it is the only line.
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Backspace");
+  await expect(hint).toBeVisible();
+  await page.keyboard.type("Hello");
+  await save(dialog);
+  expect((await lastSavedBody()).email_body_html).toBe("<p>Hello</p>");
+});
+
 test("typing in a 50 KB email stays fast", async ({ page }) => {
   const dialog = await openStep2(page);
   let large = "";
@@ -202,4 +235,26 @@ test("typing in a 50 KB email stays fast", async ({ page }) => {
   const pick = (q: number) => lat[Math.min(lat.length - 1, Math.floor(q * lat.length))];
   console.log(`50 KB typing: n=${lat.length} median=${pick(0.5).toFixed(1)}ms p95=${pick(0.95).toFixed(1)}ms max=${lat.at(-1)!.toFixed(1)}ms`);
   expect(pick(0.95)).toBeLessThan(50);
+});
+
+test("nothing in an email runs in the editor, and edits are still seen", async ({ page }) => {
+  const dialog = await openStep2(page);
+  await dialog.getByRole("button", { name: "Code view" }).click();
+  await dialog.getByLabel("HTML source").fill(
+    '<html><head><script>parent.__ran = "head script"</script></head><body>' +
+      '<p>Safe text</p><img src="x:" onerror="parent.__ran = \'onerror\'">' +
+      '<svg onload="parent.__ran = \'onload\'"></svg><script>parent.__ran = "body script"</script>' +
+      "</body></html>",
+  );
+  await dialog.getByRole("button", { name: "Back to the editor" }).click();
+  const body = dialog.frameLocator('iframe[title="Email body"]');
+  await body.getByText("Safe text").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" edited");
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => (window as unknown as { __ran?: string }).__ran)).toBeUndefined();
+  await save(dialog);
+  const saved = (await lastSavedBody()).email_body_html;
+  expect(saved).toContain("<p>Safe text edited</p>");
+  expect(saved).toContain("<head><script>"); // kept as written; the server sanitizer is the cleaner
 });

@@ -121,6 +121,14 @@ export function structureKey(root: Node): string {
 // Writes the email into `doc` (the editor iframe's document) and returns what
 // is needed to save it back. Uploaded images (src="cid:…") are shown with their
 // display URL; the stored HTML keeps cid:.
+// First thing in the editor's document, so nothing in an email runs: no
+// <script>, on* handler or javascript: link, no plugin, frame or form post.
+// The frame allows scripts only so the page's own listeners fire (WebKit
+// fires none into a script-less document, Firefox no input events). Never
+// saved: only the stored prefix and the body are.
+export const EDITOR_CSP_META =
+  `<meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'">`;
+
 export function loadEmail(doc: Document, html: string, imageUrls: Record<string, string> = {}): EmailSession {
   const split = splitEmailDocument(html);
   // Standards mode, like the mail clients' web views (no quirks parsing).
@@ -130,8 +138,8 @@ export function loadEmail(doc: Document, html: string, imageUrls: Record<string,
   // body, which would add to the last text run. The suffix is saved as stored.
   doc.write(
     split.prefix
-      ? `${doctype}${split.prefix}${split.inner}</body></html>`
-      : `<!DOCTYPE html><html><head></head><body>${split.inner}</body></html>`,
+      ? `${doctype}${split.prefix}${split.inner}</body></html>`.replace(/^(\s*<!doctype[^>]*>)/i, `$1${EDITOR_CSP_META}`)
+      : `<!DOCTYPE html><html><head>${EDITOR_CSP_META}</head><body>${split.inner}</body></html>`,
   );
   doc.close();
   showImages(doc, imageUrls);

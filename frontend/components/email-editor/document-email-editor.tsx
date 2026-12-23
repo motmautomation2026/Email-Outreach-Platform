@@ -71,11 +71,13 @@ const BLOCK_IMAGE_STYLE = "display:block;max-width:100%;height:auto;border:0";
 const COMMIT_DELAY_MS = 250;
 
 // Only inside the editor's own document; never part of the saved HTML.
+// Body children that already make the first line a block.
+const BLOCKS = "p, div, li, ul, ol, table, img, hr, h1, h2, h3, h4, h5, h6, blockquote, center, pre";
+
 const EDITOR_CSS = `
 html{height:100%}
 body{margin:0;padding:16px;min-height:calc(100% - 32px);font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#0f172a;overflow-wrap:break-word}
 body:focus{outline:none}
-body[data-empty]::before{content:attr(data-placeholder);color:#94a3b8;position:absolute;pointer-events:none}
 img[data-outly-selected]{outline:2px solid #4f46e5;outline-offset:1px}
 `;
 
@@ -222,6 +224,13 @@ export const DocumentEmailEditor = React.forwardRef<EmailBodyEditorHandle, Props
     const [width, setWidth] = React.useState<"desktop" | "mobile">("desktop");
     const [image, setImage] = React.useState<HTMLImageElement | null>(null);
     const [, setLayoutTick] = React.useState(0);
+    // Where the placeholder is drawn over the frame, or null when the body has
+    // content. It lives in this page, never in the editable document, so it
+    // takes no space and never holds the caret.
+    const [hint, setHint] = React.useState<{ top: number; left: number } | null>(null);
+    // The value as loaded, when its body was blank: a body emptied again goes
+    // back to exactly it (so an untouched empty step stays unchanged).
+    const blankRef = React.useRef<string | null>(null);
     const [cleanPreview, setCleanPreview] = React.useState<string | null>(null);
     const [undoClean, setUndoClean] = React.useState<string | null>(null);
     const [linkError, setLinkError] = React.useState<string | null>(null);
@@ -233,8 +242,7 @@ export const DocumentEmailEditor = React.forwardRef<EmailBodyEditorHandle, Props
       const d = doc();
       const session = sessionRef.current;
       if (!d?.body || !session) return;
-      const html = serializeEmail(d, session);
-      markEmpty(d);
+      const html = markEmpty(d) && blankRef.current !== null ? blankRef.current : serializeEmail(d, session);
       if (html === shownRef.current) return;
       shownRef.current = html;
       onChangeRef.current(html);
@@ -245,10 +253,53 @@ export const DocumentEmailEditor = React.forwardRef<EmailBodyEditorHandle, Props
       timerRef.current = window.setTimeout(commit, COMMIT_DELAY_MS);
     }, [commit]);
 
-    function markEmpty(d: Document) {
+    function markEmpty(d: Document): boolean {
       const empty = !d.body.textContent?.trim() && !d.body.querySelector("img, table, hr");
-      if (empty) d.body.setAttribute("data-empty", "");
-      else d.body.removeAttribute("data-empty");
+      const frame = frameRef.current;
+      if (!empty || !frame) {
+        setHint(null);
+        return empty;
+      }
+      // On the first line's text: the first block's box, or (no block yet) the
+      // body's padding plus a paragraph's 1em top margin, where the seeded
+      // <p> will put it.
+      const style = d.defaultView?.getComputedStyle(d.body);
+      const first = d.body.firstElementChild?.getBoundingClientRect();
+      const top = first ? first.top : parseFloat(style?.paddingTop || "0") + parseFloat(style?.fontSize || "0");
+      const left = first ? first.left : parseFloat(style?.paddingLeft || "0");
+      setHint({ top: frame.offsetTop + top, left: frame.offsetLeft + left });
+      return empty;
+    }
+
+    // An empty body gets its first <p> as soon as it is focused or emptied,
+    // so the caret, the placeholder and the first typed line share one line
+    // and the first line is a <p> like every other (I-83).
+    function seedParagraph(d: Document) {
+      if (readOnlyRef.current || d.body.querySelector(BLOCKS)) return;
+      // A stored body without blocks (e.g. "Hi<br>there") is never rewrapped;
+      // only one that was blank when opened gets its first <p>.
+      if (d.body.textContent?.trim() && blankRef.current === null) return;
+      const sel = d.getSelection();
+      const anchor = sel?.rangeCount ? sel.getRangeAt(0) : null;
+      const at = anchor && d.body.contains(anchor.startContainer) && anchor.startContainer !== d.body
+        ? { node: anchor.startContainer, offset: anchor.startOffset }
+        : null;
+      const p = d.createElement("p");
+      if (d.body.textContent?.trim()) {
+        // Text typed straight into the body (WebKit types before it can be
+        // seeded): it moves into the <p>, the caret stays in it.
+        while (d.body.firstChild) p.appendChild(d.body.firstChild);
+      } else {
+        d.body.textContent = "";
+        p.appendChild(d.createElement("br"));
+      }
+      d.body.appendChild(p);
+      const range = d.createRange();
+      if (at && p.contains(at.node)) range.setStart(at.node, at.offset);
+      else range.setStart(p, 0);
+      range.collapse(true);
+      sel?.removeAllRanges();
+      sel?.addRange(range);
     }
 
     // (Re)load `html` into the iframe. document.open() drops all listeners, so
@@ -261,6 +312,7 @@ export const DocumentEmailEditor = React.forwardRef<EmailBodyEditorHandle, Props
         sessionRef.current = loadEmail(d, html, urlsRef.current);
         shownRef.current = html;
         rangeRef.current = null;
+        blankRef.current = null;
         setImage(null);
         const style = d.createElement("style");
         style.setAttribute("data-outly-editor", "");
@@ -270,8 +322,8 @@ export const DocumentEmailEditor = React.forwardRef<EmailBodyEditorHandle, Props
         d.body.setAttribute("role", "textbox");
         d.body.setAttribute("aria-multiline", "true");
         d.body.setAttribute("aria-label", "Email body");
-        d.body.setAttribute("data-placeholder", placeholder);
-        markEmpty(d);
+        d.body.setAttribute("aria-placeholder", placeholder);
+        if (markEmpty(d)) blankRef.current = html;
         try {
           d.execCommand?.("defaultParagraphSeparator", false, "p"); // I-83: <p> lines
         } catch {
@@ -279,21 +331,19 @@ export const DocumentEmailEditor = React.forwardRef<EmailBodyEditorHandle, Props
         }
         d.addEventListener("input", () => {
           setImage(null);
+          if (d.hasFocus()) seedParagraph(d);
+          markEmpty(d);
           commitSoon();
         });
-        // The first line typed into an empty body gets a <p>, like every
-        // following one (I-83).
+        const onFocus = () => {
+          if (d.activeElement === d.body) seedParagraph(d);
+        };
+        d.body.addEventListener("focus", onFocus);
+        // WebKit: the body is already the frame's active element, so a click
+        // only focuses the window.
+        d.defaultView?.addEventListener("focus", onFocus);
         d.addEventListener("beforeinput", (event) => {
-          if (!(event as InputEvent).inputType.startsWith("insert")) return;
-          if (d.body.textContent?.trim() || d.body.querySelector("p, div, li, table, img, hr, h1, h2, h3, blockquote")) {
-            return;
-          }
-          d.body.innerHTML = "<p><br></p>";
-          const range = d.createRange();
-          range.setStart(d.body.firstChild!, 0);
-          range.collapse(true);
-          d.getSelection()?.removeAllRanges();
-          d.getSelection()?.addRange(range);
+          if ((event as InputEvent).inputType.startsWith("insert")) seedParagraph(d);
         });
         d.addEventListener("keydown", (event) => {
           const undo = undoRef.current;
@@ -547,14 +597,24 @@ export const DocumentEmailEditor = React.forwardRef<EmailBodyEditorHandle, Props
             ref={frameRef}
             id={id}
             title="Email body"
-            // Scripts in an email never run; the page edits it from outside.
-            sandbox="allow-same-origin"
+            // Scripts in an email never run (EDITOR_CSP_META); scripts are
+            // allowed only so the page's own listeners fire in every engine.
+            sandbox="allow-same-origin allow-scripts"
             className={cn(
               "block h-[26rem] w-full bg-white",
               width === "mobile" && "mx-auto w-[375px] border-x border-slate-200",
               codeView && "hidden",
             )}
           />
+          {hint && !codeView ? (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute select-none text-sm leading-normal text-slate-400"
+              style={{ top: hint.top, left: hint.left, fontFamily: "Arial, Helvetica, sans-serif", fontSize: 14 }}
+            >
+              {placeholder}
+            </div>
+          ) : null}
           {handle ? (
             <div
               aria-hidden="true"

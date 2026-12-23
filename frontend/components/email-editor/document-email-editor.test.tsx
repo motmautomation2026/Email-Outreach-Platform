@@ -157,6 +157,37 @@ describe("DocumentEmailEditor", () => {
     expect(last()).toContain("</a>👋</p>");
   });
 
+  it("shows the placeholder over an empty body, never inside it", () => {
+    const { doc } = setup("");
+    const hint = screen.getByText("Write your email…");
+    expect(doc.body.contains(hint)).toBe(false);
+    expect(doc.body.hasAttribute("data-placeholder")).toBe(false);
+    expect(doc.head.querySelector("style[data-outly-editor]")!.textContent).not.toContain("::before");
+    doc.body.innerHTML = "<p>Hi</p>";
+    fireEvent.input(doc.body);
+    expect(screen.queryByText("Write your email…")).toBeNull();
+    doc.body.innerHTML = "<p><br></p>";
+    fireEvent.input(doc.body);
+    expect(screen.getByText("Write your email…")).toBeTruthy();
+  });
+
+  it("gives a blank body its first <p> on focus, but never rewraps a stored body", () => {
+    const blank = setup("");
+    fireEvent.focus(blank.doc.body);
+    expect(blank.doc.body.innerHTML).toBe("<p><br></p>");
+    fireEvent.blur(blank.doc.defaultView!);
+    expect(blank.onChange).not.toHaveBeenCalled(); // still blank: unchanged
+  });
+
+  it("does not touch a stored body without blocks when it is focused", () => {
+    const { doc, onChange } = setup("Hi<br>there");
+    fireEvent.focus(doc.body);
+    fireEvent.input(doc.body);
+    fireEvent.blur(doc.defaultView!);
+    expect(doc.body.innerHTML).toBe("Hi<br>there");
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it("Ctrl+Z right after an insert takes it out again", () => {
     const { doc, last } = setup("<p>Bye</p>");
     caretAfter(doc, "Bye");
