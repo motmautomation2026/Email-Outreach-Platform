@@ -116,12 +116,12 @@ describe("EmailBodyEditor", () => {
     expect(screen.getByTestId("value")).toHaveTextContent("{{first_name|there}}");
   });
 
-  it("keeps a pasted table exactly instead of flattening it", async () => {
+  it("keeps a pasted table in the visual editor with its layout (I-98)", async () => {
     const onAdvancedPaste = vi.fn();
     render(<Harness initial="" onAdvancedPaste={onAdvancedPaste} />);
     const body = await screen.findByLabelText("Email body");
     const table =
-      '<table cellpadding="0"><tr><td style="width: 24px">▸</td><td>Laser cutting</td></tr></table>';
+      '<table cellpadding="0"><tbody><tr><td style="width: 24px" valign="top">▸</td><td>Laser cutting</td></tr></tbody></table>';
     fireEvent.paste(body, {
       clipboardData: {
         getData: (type: string) =>
@@ -130,8 +130,20 @@ describe("EmailBodyEditor", () => {
             : "",
       },
     });
-    await waitFor(() => expect(onAdvancedPaste).toHaveBeenCalledTimes(1));
-    expect(onAdvancedPaste).toHaveBeenCalledWith(`Dear {{first_name}},${table}`);
+    await waitFor(() => expect(screen.getByTestId("value")).toHaveTextContent(table));
+    expect(screen.getByTestId("value")).toHaveTextContent("Dear {{first_name}},");
+    expect(onAdvancedPaste).not.toHaveBeenCalled();
+  });
+
+  it("keeps a layout the visual editor can't show exactly, as HTML", async () => {
+    const onAdvancedPaste = vi.fn();
+    render(<Harness initial="" onAdvancedPaste={onAdvancedPaste} />);
+    const body = await screen.findByLabelText("Email body");
+    const layout = "<style>.x{color:red}</style><table><tr><td class=\"x\">▸</td></tr></table>";
+    fireEvent.paste(body, {
+      clipboardData: { getData: (type: string) => (type === "text/html" ? layout : "") },
+    });
+    await waitFor(() => expect(onAdvancedPaste).toHaveBeenCalledWith(layout));
     // The visual editor did not take the paste.
     expect(screen.getByTestId("value")).toHaveTextContent(/^$/);
   });
@@ -140,14 +152,11 @@ describe("EmailBodyEditor", () => {
     const onAdvancedPaste = vi.fn();
     render(<Harness initial="<p>Before</p>" onAdvancedPaste={onAdvancedPaste} />);
     const body = await screen.findByLabelText("Email body");
+    const sig = '<style>.sig{color:red}</style><div class="sig">Sig</div>';
     fireEvent.paste(body, {
-      clipboardData: {
-        getData: (type: string) => (type === "text/html" ? '<div class="sig">Sig</div>' : ""),
-      },
+      clipboardData: { getData: (type: string) => (type === "text/html" ? sig : "") },
     });
-    await waitFor(() =>
-      expect(onAdvancedPaste).toHaveBeenCalledWith('<p>Before</p><div class="sig">Sig</div>'),
-    );
+    await waitFor(() => expect(onAdvancedPaste).toHaveBeenCalledWith(`<p>Before</p>${sig}`));
   });
 
   it("maps merge tags pasted into the HTML source", async () => {

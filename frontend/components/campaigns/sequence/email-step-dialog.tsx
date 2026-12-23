@@ -8,15 +8,14 @@ import { EmailPreviewPane } from "@/components/email-editor/email-preview-pane";
 import {
   ADVANCED_LAYOUT_NOTE,
   cidToPreviewHtml,
-  describeVisualLoss,
   findExpiringImages,
   findTextVariables,
   mapMergeTags,
-  normalizeThroughEditor,
   removeCidImages,
   replaceImageSrc,
   replaceTextVariables,
   roundTripsCleanly,
+  visualSwitchLoss,
 } from "@/components/email-editor/email-html";
 import {
   EmailBodyEditor,
@@ -132,23 +131,19 @@ export function EmailStepDialog({
   // A designed email stays in source mode: switching to visual would silently
   // rewrite the layout (tables, colours, button) into plain paragraphs.
   const mode: EditorMode = designedEmail || draft.editorMode === "HTML" ? "source" : "visual";
+  // HTML -> visual is offered only when nothing would be lost (I-98); otherwise
+  // the switch is disabled and names the loss. Deferred: it builds an editor.
+  const deferredBody = React.useDeferredValue(draft.bodyHtml);
+  const visualLoss = React.useMemo(
+    () => (mode === "source" && !designedEmail ? visualSwitchLoss(deferredBody) : null),
+    [mode, designedEmail, deferredBody],
+  );
+  const visualBlockedReason = visualLoss
+    ? `The visual editor can’t keep ${visualLoss.join(", ")}. Keep editing in HTML mode, or use Edit text.`
+    : null;
   function setMode(next: EditorMode) {
     if (designedEmail || next === mode) return;
-    // HTML -> visual only after the user has seen what the visual editor would
-    // remove (ADR-0025); it then rewrites the HTML.
-    if (next === "visual" && !roundTripsCleanly(draft.bodyHtml)) {
-      const lost = describeVisualLoss(draft.bodyHtml, normalizeThroughEditor(draft.bodyHtml) ?? "");
-      const list = (lost.length ? lost : ["some formatting (spacing, fonts or attributes)"])
-        .map((item) => `• ${item}`)
-        .join("\n");
-      if (
-        !window.confirm(
-          `The visual editor can’t keep everything in this HTML. Switching will remove:\n${list}\n\nSwitch to the visual editor anyway?`,
-        )
-      ) {
-        return;
-      }
-    }
+    if (next === "visual" && visualSwitchLoss(draft.bodyHtml)) return;
     update({ editorMode: next === "source" ? "HTML" : "VISUAL" });
   }
   const [showPreheader, setShowPreheader] = React.useState(Boolean(step.email_preheader));
@@ -695,6 +690,7 @@ export function EmailStepDialog({
             onChange={(html) => update({ bodyHtml: html })}
             mode={mode}
             onModeChange={setMode}
+            visualBlockedReason={visualBlockedReason}
             readOnly={readOnly}
             placeholder="Write your email…"
             onAdvancedPaste={(html) => {

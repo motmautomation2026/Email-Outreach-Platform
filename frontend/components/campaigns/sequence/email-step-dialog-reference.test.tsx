@@ -171,8 +171,9 @@ describe("EmailStepDialog reference mode", () => {
       expect(screen.queryByText(/designed email in your brand/i)).not.toBeInTheDocument();
     });
 
-    it("still tells a non-designed table email that it opened as source, without the designed copy", async () => {
-      setup(true, false, designed);
+    it("still tells a non-designed email the visual editor can't keep that it opened as source, without the designed copy", async () => {
+      // A plain table is kept by the visual editor since I-98; a <style> block isn't.
+      setup(true, false, `<style>td{color:#333}</style>${designed}`);
       await screen.findByText("Reference email");
       expect(screen.getByText(/kept in HTML mode to preserve it exactly/i)).toBeInTheDocument();
       expect(screen.queryByText(/designed email in your brand/i)).not.toBeInTheDocument();

@@ -142,6 +142,13 @@ select {
 .email-editor .ProseMirror h2 {
   font-size: 1.25em;
 }
+/* Email layout tables (I-98): a faint guide so borderless cells can be found;
+   it is not part of the email. */
+.email-editor .ProseMirror td,
+.email-editor .ProseMirror th {
+  outline: 1px dashed rgb(226 232 240);
+  outline-offset: -1px;
+}
 /* Inline images: resizable, optionally floated so text wraps beside them. */
 .email-editor .ProseMirror .email-image {
   position: relative;

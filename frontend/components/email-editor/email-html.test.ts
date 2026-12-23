@@ -83,8 +83,11 @@ describe("roundTripsCleanly", () => {
     expect(roundTripsCleanly('<p><a href="https://example.com">link</a></p>')).toBe(true);
   });
   it("rejects markup the visual editor would drop", () => {
-    expect(roundTripsCleanly("<table><tr><td>cell</td></tr></table>")).toBe(false);
-    expect(roundTripsCleanly('<div class="x"><span>hi</span></div>')).toBe(false);
+    // Tables and styled divs are kept since I-98.
+    expect(roundTripsCleanly("<table><tr><td>cell</td></tr></table>")).toBe(true);
+    expect(roundTripsCleanly("<style>p{color:red}</style><p>x</p>")).toBe(false);
+    expect(roundTripsCleanly("<p>x</p><!--[if mso]><p>y</p><![endif]-->")).toBe(false);
+    expect(roundTripsCleanly('<div class="x"><span style="letter-spacing:2px">hi</span></div>')).toBe(false);
   });
 });
 

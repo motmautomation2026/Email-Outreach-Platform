@@ -15,6 +15,7 @@ import {
   List,
   ListOrdered,
   MoreHorizontal,
+  Type,
   Underline,
 } from "lucide-react";
 
@@ -31,6 +32,10 @@ import {
 } from "@/components/email-editor/email-html";
 import { EMAIL_IMAGE_DEFAULT_WIDTH } from "@/components/email-editor/email-image";
 import { HtmlCodeEditor } from "@/components/email-editor/html-code-editor";
+import {
+  TextBlocksEditor,
+  type TextBlocksEditorHandle,
+} from "@/components/email-editor/text-blocks-editor";
 import { VariablePicker } from "@/components/email-editor/variable-picker";
 import { Popover } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
@@ -51,6 +56,9 @@ type Props = {
   // exactly; the caller switches the step to HTML mode (ADR-0025). Without it
   // such a paste is simplified by the visual editor.
   onAdvancedPaste?: (html: string) => void;
+  // Set when switching HTML -> visual would lose something (I-98): the switch
+  // is then not offered, and this says what would be lost.
+  visualBlockedReason?: string | null;
   // content id -> temporary display URL for uploaded inline images. The stored
   // HTML keeps cid: references; URLs are only used while editing.
   imageUrls?: Record<string, string>;
@@ -64,12 +72,16 @@ export type EmailBodyEditorHandle = {
 
 function ToolbarButton({
   label,
+  title,
+  describedBy,
   active,
   disabled,
   onClick,
   children,
 }: {
   label: string;
+  title?: string;
+  describedBy?: string;
   active?: boolean;
   disabled?: boolean;
   onClick: () => void;
@@ -79,7 +91,8 @@ function ToolbarButton({
     <button
       type="button"
       aria-label={label}
-      title={label}
+      aria-describedby={describedBy}
+      title={title ?? label}
       aria-pressed={active === undefined ? undefined : active}
       disabled={disabled}
       // Keep the editor selection while a toolbar button is pressed.
@@ -420,11 +433,15 @@ export const EmailBodyEditor = React.forwardRef<EmailBodyEditorHandle, Props>(
       placeholder,
       toolbarExtras,
       onAdvancedPaste,
+      visualBlockedReason,
       imageUrls,
       id,
     },
     ref,
   ) {
+    const [textOnly, setTextOnly] = React.useState(false);
+    const textBlocksRef = React.useRef<TextBlocksEditorHandle>(null);
+    const blockedId = React.useId();
     const urlsRef = React.useRef<Record<string, string>>(imageUrls ?? {});
     urlsRef.current = imageUrls ?? {};
     const valueRef = React.useRef(value);
@@ -557,6 +574,10 @@ export const EmailBodyEditor = React.forwardRef<EmailBodyEditorHandle, Props>(
 
     function insertVariable(code: string) {
       if (readOnly) return;
+      if (mode === "source" && textOnly) {
+        textBlocksRef.current?.insert(code);
+        return;
+      }
       if (mode === "source") {
         const el = sourceRef.current;
         const result = insertAtCursor(
@@ -590,13 +611,37 @@ export const EmailBodyEditor = React.forwardRef<EmailBodyEditorHandle, Props>(
           )}
           {toolbarExtras}
           <Divider />
+          {mode === "source" ? (
+            <ToolbarButton
+              label="Edit text"
+              title="Edit only the text; the HTML layout stays as it is"
+              active={textOnly}
+              onClick={() => setTextOnly((on) => !on)}
+            >
+              <Type className="h-4 w-4" aria-hidden="true" />
+            </ToolbarButton>
+          ) : null}
+          {/* The wrapper shows the reason on hover: a disabled button gets no pointer events. */}
+          <span className="inline-flex" title={mode === "source" ? (visualBlockedReason ?? undefined) : undefined}>
           <ToolbarButton
             label={mode === "source" ? "Switch to visual editor" : "Edit HTML source"}
+            title={mode === "source" && visualBlockedReason ? visualBlockedReason : undefined}
+            describedBy={mode === "source" && visualBlockedReason ? blockedId : undefined}
+            disabled={mode === "source" && Boolean(visualBlockedReason)}
             active={mode === "source"}
-            onClick={() => onModeChange(mode === "source" ? "visual" : "source")}
+            onClick={() => {
+              setTextOnly(false);
+              onModeChange(mode === "source" ? "visual" : "source");
+            }}
           >
             <Code2 className="h-4 w-4" aria-hidden="true" />
           </ToolbarButton>
+          </span>
+          {mode === "source" && visualBlockedReason ? (
+            <span id={blockedId} className="sr-only">
+              {visualBlockedReason}
+            </span>
+          ) : null}
           {mode === "visual" && editor ? <MoreMenu editor={editor} disabled={readOnly} /> : null}
           <VariablePicker
             onInsert={insertVariable}
@@ -606,6 +651,16 @@ export const EmailBodyEditor = React.forwardRef<EmailBodyEditorHandle, Props>(
         </div>
         {mode === "visual" ? (
           <EditorContent editor={editor} className="email-editor" />
+        ) : textOnly ? (
+          <TextBlocksEditor
+            ref={textBlocksRef}
+            value={value}
+            readOnly={readOnly}
+            onChange={(next) => {
+              synced.current = null;
+              onChange(next);
+            }}
+          />
         ) : (
           <HtmlCodeEditor
             ref={sourceRef}

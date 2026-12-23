@@ -1,5 +1,9 @@
 import { Editor, type Extensions } from "@tiptap/core";
 import { EmailImage } from "@/components/email-editor/email-image";
+import {
+  EMAIL_LAYOUT_EXTENSIONS,
+  fillEmptyDivs,
+} from "@/components/email-editor/email-layout-nodes";
 import { Color, FontFamily, FontSize, TextStyle } from "@tiptap/extension-text-style";
 import Placeholder from "@tiptap/extension-placeholder";
 import TextAlign from "@tiptap/extension-text-align";
@@ -34,6 +38,7 @@ export function buildEmailExtensions(placeholder?: string): Extensions {
     FontSize,
     TextAlign.configure({ types: ["heading", "paragraph"] }),
     EmailImage,
+    ...EMAIL_LAYOUT_EXTENSIONS,
     ...(placeholder ? [Placeholder.configure({ placeholder })] : []),
   ];
 }
@@ -61,8 +66,10 @@ export function cidToEditorHtml(html: string, urls: Record<string, string>): str
   );
 }
 
-// Editor HTML -> stored HTML: the display URL goes back to cid:<id>.
-export function editorHtmlToCid(html: string): string {
+// Editor HTML -> stored HTML: the display URL goes back to cid:<id>, and empty
+// div lines get their <br>.
+export function editorHtmlToCid(editorHtml: string): string {
+  const html = fillEmptyDivs(editorHtml);
   if (!html.includes("data-cid")) return html;
   return html.replace(DATA_CID_IMG, (tag: string, _quote: string, id: string) =>
     tag.replace(DATA_CID_ATTR, "").replace(SRC_ATTR, () => `src="cid:${id}"`),
@@ -144,25 +151,36 @@ function canonicalStyle(style: string) {
     .join(";");
 }
 
+const isBlockNode = (n?: Node) =>
+  n !== undefined && n.nodeType === 1 && BLOCK_TAGS.has((n as Element).tagName.toLowerCase());
+
 function canonicalChildren(parent: Node): string {
-  const kids = Array.from(parent.childNodes);
-  return kids
-    .map((kid, index) => {
-      if (kid.nodeType === 3) {
-        const text = (kid.textContent ?? "").replace(/\s+/g, " ");
-        if (!text.trim()) {
-          const prev = kids[index - 1];
-          const next = kids[index + 1];
-          const isBlock = (n?: Node) =>
-            !n || (n.nodeType === 1 && BLOCK_TAGS.has((n as Element).tagName.toLowerCase()));
-          if (isBlock(prev) || isBlock(next)) return "";
-        }
-        return escapeText(text);
-      }
-      if (kid.nodeType === 1) return canonicalElement(kid as Element);
-      return "";
-    })
-    .join("");
+  // Comments count: the visual editor drops them, and Outlook's conditional
+  // comments carry layout.
+  const kids = Array.from(parent.childNodes).filter((kid) => [1, 3, 8].includes(kid.nodeType));
+  const parts = kids.map((kid, index) => {
+    if (kid.nodeType === 1) return canonicalElement(kid as Element);
+    if (kid.nodeType === 8) return `<!--${kid.textContent ?? ""}-->`;
+    let text = (kid.textContent ?? "").replace(/\s+/g, " ");
+    // Spaces next to a block edge are not rendered.
+    if (index === 0 || isBlockNode(kids[index - 1])) text = text.trimStart();
+    if (index === kids.length - 1 || isBlockNode(kids[index + 1])) text = text.trimEnd();
+    return escapeText(text);
+  });
+  if (!kids.some((kid) => isBlockNode(kid))) return parts.join("");
+  // Text beside blocks renders as an anonymous block, i.e. like a bare <div>.
+  let out = "";
+  let run = "";
+  kids.forEach((kid, index) => {
+    if (isBlockNode(kid)) {
+      if (run) out += `<div>${run}</div>`;
+      run = "";
+      out += parts[index];
+    } else {
+      run += parts[index];
+    }
+  });
+  return run ? `${out}<div>${run}</div>` : out;
 }
 
 function canonicalElement(el: Element): string {
@@ -199,7 +217,7 @@ export function canonicalizeHtml(html: string): string {
 export function normalizeThroughEditor(html: string): string | null {
   try {
     const editor = new Editor({ extensions: buildEmailExtensions(), content: html });
-    const out = editor.getHTML();
+    const out = fillEmptyDivs(editor.getHTML());
     editor.destroy();
     return out;
   } catch {
@@ -215,6 +233,65 @@ export function roundTripsCleanly(html: string): boolean {
   const out = normalizeThroughEditor(html);
   if (out === null) return false;
   return canonicalizeHtml(out) === canonicalizeHtml(html);
+}
+
+// What switching `html` to the visual editor would lose, or null when it
+// round-trips (the switch is then silent). I-98: a lossy switch is not offered.
+export function visualSwitchLoss(html: string): string[] | null {
+  if (!html.trim()) return null;
+  const out = normalizeThroughEditor(html);
+  if (out !== null && canonicalizeHtml(out) === canonicalizeHtml(html)) return null;
+  const lost = describeVisualLoss(html, out ?? "");
+  return lost.length ? lost : ["some formatting (spacing, fonts or attributes)"];
+}
+
+// --- text blocks of HTML source (the "Edit text" panel, I-98) ----------------
+
+export type TextBlock = { start: number; end: number; text: string };
+
+// Markup a text block never includes: comments (also Outlook conditional ones),
+// <![if]>, <!DOCTYPE>, elements whose text is not shown, and tags (quoted
+// attribute values may contain ">").
+const NON_TEXT =
+  /<!--[\s\S]*?-->|<!\[[\s\S]*?\]>|<![^>]*>|<(head|style|script|title|textarea|noscript)\b[\s\S]*?<\/\1\s*>|<\/?[a-zA-Z][^"'<>]*(?:(?:"[^"]*"|'[^']*')[^"'<>]*)*>/gi;
+
+function decodeEntities(raw: string): string {
+  if (!raw.includes("&")) return raw;
+  const el = document.createElement("textarea");
+  el.innerHTML = raw;
+  return el.value;
+}
+
+// The visible text runs of `html` with their source offsets, so one can be
+// replaced without re-serialising (and so changing) the rest of the HTML.
+export function listTextBlocks(html: string): TextBlock[] {
+  const blocks: TextBlock[] = [];
+  const add = (from: number, to: number) => {
+    const raw = html.slice(from, to);
+    const lead = raw.length - raw.trimStart().length;
+    const trail = raw.length - raw.trimEnd().length;
+    const text = decodeEntities(raw.slice(lead, raw.length - trail));
+    if (text.trim()) blocks.push({ start: from + lead, end: to - trail, text });
+  };
+  let last = 0;
+  for (const match of html.matchAll(NON_TEXT)) {
+    add(last, match.index);
+    last = match.index + match[0].length;
+  }
+  add(last, html.length);
+  return blocks;
+}
+
+export function encodeBlockText(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\u00a0/g, "&nbsp;");
+}
+
+export function replaceTextBlock(html: string, block: TextBlock, text: string): string {
+  return html.slice(0, block.start) + encodeBlockText(text) + html.slice(block.end);
 }
 
 // --- lossless HTML (ADR-0025) ----------------------------------------------

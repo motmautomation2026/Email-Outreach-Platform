@@ -33,27 +33,26 @@ describe("real-world fixtures", () => {
     ]);
   });
 
-  it.each(NAMES)("%s: a paste is kept exactly and goes to HTML mode", (name) => {
-    const source = fixture(name);
-    const pasted = analyzePastedHtml(source);
-    expect(pasted.advanced).toBe(true);
-    // Nothing but merge-tag mapping changes the pasted HTML.
-    expect(pasted.html).toBe(mapMergeTags(source));
-    expect(roundTripsCleanly(pasted.html)).toBe(false);
+  // I-98: layouts the visual editor now keeps (tables, styled divs, <font>)
+  // are pasted into it; the rest still goes to HTML mode, kept exactly.
+  const HTML_ONLY = ["hand-written.html", "mailchimp-responsive.html", "outlook-word.html"];
+
+  it.each(HTML_ONLY)("%s: does not round-trip through the visual editor", (name) => {
+    expect(roundTripsCleanly(mapMergeTags(fixture(name)))).toBe(false);
   });
 
-  it.each(NAMES)("%s: the visual editor would lose layout, and the loss is listed", (name) => {
-    const source = fixture(name);
-    const lost = describeVisualLoss(source, normalizeThroughEditor(source) ?? "");
-    expect(lost.length).toBeGreaterThan(0);
-    expect(lost.some((item) => /table/.test(item))).toBe(true);
-  });
-
-  it("lists the Instantly paste's flattened table rows (the Stancor bug)", () => {
-    const source = fixture("instantly-paste.html");
-    const lost = describeVisualLoss(source, normalizeThroughEditor(source) ?? "");
-    expect(lost).toEqual(expect.arrayContaining(["1 table", "6 table cells"]));
-  });
+  it.each(["mailchimp-responsive.html", "outlook-word.html"])(
+    "%s: a paste is kept exactly, goes to HTML mode, and the loss is listed",
+    (name) => {
+      const source = fixture(name);
+      const pasted = analyzePastedHtml(source);
+      expect(pasted.advanced).toBe(true);
+      // Nothing but merge-tag mapping changes the pasted HTML.
+      expect(pasted.html).toBe(mapMergeTags(source));
+      const lost = describeVisualLoss(source, normalizeThroughEditor(source) ?? "");
+      expect(lost.length).toBeGreaterThan(0);
+    },
+  );
 
   it("lists Outlook conditional comments and <style> blocks", () => {
     const source = fixture("mailchimp-responsive.html");

@@ -643,12 +643,9 @@ describe("EmailStepDialog", () => {
   });
 
   it("opens HTML the visual editor can't keep in source mode with an explanation", async () => {
-    setup({
-      step: makeStep({ email_body_html: "<table><tr><td>cell</td></tr></table>" }),
-    });
-    expect(await screen.findByLabelText("HTML source")).toHaveValue(
-      "<table><tr><td>cell</td></tr></table>",
-    );
+    const html = "<style>td{color:red}</style><table><tr><td>cell</td></tr></table>";
+    setup({ step: makeStep({ email_body_html: html }) });
+    expect(await screen.findByLabelText("HTML source")).toHaveValue(html);
     expect(screen.getByText(/kept in HTML mode to preserve it exactly/i)).toBeInTheDocument();
   });
 
@@ -658,26 +655,55 @@ describe("EmailStepDialog", () => {
     expect(screen.queryByText(/kept in HTML mode/i)).not.toBeInTheDocument();
   });
 
-  it("switches HTML to visual only after confirming what would be lost", async () => {
+  it("does not offer a switch to visual that would lose layout, and says what would be lost (I-98)", async () => {
     const user = userEvent.setup();
-    const table = '<table width="600"><tr><td bgcolor="#eeeeee" class="x">cell</td></tr></table>';
-    setup({ step: makeStep({ email_body_html: table, email_editor_mode: "HTML" }) });
+    const html =
+      '<style>.x{color:red}</style><table width="600"><tr><td class="x">cell</td></tr></table><!--[if mso]><p>o</p><![endif]-->';
+    setup({ step: makeStep({ email_body_html: html, email_editor_mode: "HTML" }) });
     await screen.findByLabelText("HTML source");
 
-    vi.mocked(window.confirm).mockReturnValue(false);
-    await user.click(screen.getByRole("button", { name: /switch to visual editor/i }));
-    const message = vi.mocked(window.confirm).mock.calls.at(-1)?.[0] ?? "";
-    expect(message).toMatch(/1 table\b/);
-    expect(message).toMatch(/1 table cell/);
-    expect(message).toMatch(/1 class attribute/);
-    expect(message).toMatch(/background colour/);
-    // Cancelled: still HTML, untouched.
-    expect(screen.getByLabelText("HTML source")).toHaveValue(table);
+    const button = screen.getByRole("button", { name: /switch to visual editor/i });
+    await waitFor(() => expect(button).toBeDisabled());
+    const reason = button.getAttribute("title") ?? "";
+    expect(reason).toMatch(/1 <style> block/);
+    expect(reason).toMatch(/Outlook conditional comment/);
+    expect(screen.getByText(reason)).toBeInTheDocument(); // also read out (aria-describedby)
+    await user.click(button);
+    expect(window.confirm).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("HTML source")).toHaveValue(html);
     expect(screen.getByRole("button", { name: /^save$/i })).toBeDisabled();
+  });
 
-    vi.mocked(window.confirm).mockReturnValue(true);
-    await user.click(screen.getByRole("button", { name: /switch to visual editor/i }));
+  it("switches a table layout the visual editor keeps silently, without changing it", async () => {
+    const user = userEvent.setup();
+    const table =
+      '<table width="600" bgcolor="#eeeeee"><tbody><tr><td valign="top" style="color:#c0392b">▸</td><td>Laser cutting</td></tr></tbody></table>';
+    setup({ step: makeStep({ email_body_html: table, email_editor_mode: "HTML" }) });
+    await screen.findByLabelText("HTML source");
+    const button = screen.getByRole("button", { name: /switch to visual editor/i });
+    await waitFor(() => expect(button).toBeEnabled());
+    await user.click(button);
     await waitFor(() => expect(screen.queryByLabelText("HTML source")).not.toBeInTheDocument());
+    expect(window.confirm).not.toHaveBeenCalled();
+    // Back to HTML: the same table, byte for byte.
+    await user.click(screen.getByRole("button", { name: /edit html source/i }));
+    expect(await screen.findByLabelText("HTML source")).toHaveValue(table);
+  });
+
+  it("edits the text of an HTML email without touching its markup", async () => {
+    const user = userEvent.setup();
+    const html = '<style>p{color:red}</style><p class="a">Hello <b>there</b></p>';
+    setup({ step: makeStep({ email_body_html: html, email_editor_mode: "HTML" }) });
+    await screen.findByLabelText("HTML source");
+    await user.click(screen.getByRole("button", { name: /edit text/i }));
+    const field = screen.getByLabelText("Text 1");
+    expect(field).toHaveValue("Hello");
+    await user.clear(field);
+    await user.type(field, "Hi & bye");
+    await user.click(screen.getByRole("button", { name: /edit text/i }));
+    expect(screen.getByLabelText("HTML source")).toHaveValue(
+      '<style>p{color:red}</style><p class="a">Hi &amp; bye <b>there</b></p>',
+    );
   });
 
   it("saves the HTML mode chosen by switching, with the body unchanged", async () => {

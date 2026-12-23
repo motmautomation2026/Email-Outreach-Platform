@@ -51,6 +51,12 @@ export const EmailImage = Node.create({
       src: { default: null },
       alt: { default: "" },
       width: { default: null },
+      height: { default: null },
+      style: {
+        default: null,
+        renderHTML: (attributes) =>
+          attributes.style ? { STYLE: attributes.style as string } : {},
+      },
       align: {
         default: null,
         parseHTML: (element) => {
