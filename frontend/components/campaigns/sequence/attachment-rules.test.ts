@@ -5,6 +5,7 @@ import {
   MAX_ATTACHMENTS,
   MAX_FILE_BYTES,
   MAX_INLINE_IMAGES,
+  MAX_RAW_IMAGE_BYTES,
   validateFileForUpload,
 } from "@/components/campaigns/sequence/attachment-rules";
 import type { StepAttachment } from "@/types/domain";
@@ -37,6 +38,17 @@ describe("validateFileForUpload", () => {
     expect(
       validateFileForUpload({ name: "big.pdf", size: MAX_FILE_BYTES + 1 }, "ATTACHMENT", []),
     ).toMatch(/at most 2\.5 MB/);
+  });
+
+  it("lets images in the body up to 10 MB through, because the server shrinks them first", () => {
+    expect(validateFileForUpload({ name: "photo.jpg", size: 8_000_000 }, "INLINE", [])).toBeNull();
+    expect(
+      validateFileForUpload({ name: "photo.jpg", size: MAX_RAW_IMAGE_BYTES + 1 }, "INLINE", []),
+    ).toMatch(/at most 10\.0 MB/);
+    // The same photo as an attachment is sent as it is, so 2.5 MB still applies.
+    expect(validateFileForUpload({ name: "photo.jpg", size: 8_000_000 }, "ATTACHMENT", [])).toMatch(
+      /at most 2\.5 MB/,
+    );
   });
 
   it.each(["x.exe", "x.svg", "x.html", "x.zip", "noextension"])("rejects %s", (name) => {

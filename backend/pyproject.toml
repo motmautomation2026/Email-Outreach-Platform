@@ -21,7 +21,8 @@ dependencies = [
   # the same no-lock-file reason; HTTP goes through httpx, not its requests extra.
   "google-auth==2.63.7",
   # Inline image resizing (I-99, ADR-0028). Exact pin for the no-lock-file reason;
-  # it decodes untrusted images, so upgrade deliberately (security releases).
+  # it decodes untrusted images (limits: ADR-0028 decision 6), so upgrade
+  # deliberately for security releases and re-run tests/test_email_images.py.
   "pillow==12.3.0",
   "fastapi>=0.115,<1",
   "httpx>=0.27,<1",

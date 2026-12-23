@@ -18,6 +18,19 @@ const templatesApi = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/templates-api", () => templatesApi);
 
+// Pass-through that counts the (expensive) HTML -> visual round-trip check.
+const switchCheck = vi.hoisted(() => ({ calls: 0 }));
+vi.mock("@/components/email-editor/email-html", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/email-editor/email-html")>();
+  return {
+    ...actual,
+    visualSwitchLoss: (html: string) => {
+      switchCheck.calls += 1;
+      return actual.visualSwitchLoss(html);
+    },
+  };
+});
+
 import { ToastProvider } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api-client";
 import type { CampaignMailbox, SequenceStep } from "@/types/domain";
@@ -190,10 +203,13 @@ describe("EmailStepDialog", () => {
     const user = userEvent.setup();
     setup();
     const subject = await screen.findByLabelText("Subject", { selector: "input" });
+    // Whole values in one change each: this is about the preview following the
+    // fields, not about typing; 29 separate keystrokes made it time out under load.
     await user.clear(subject);
-    await user.type(subject, "Brand new subject");
+    await user.paste("Brand new subject");
     await user.click(screen.getByRole("button", { name: /set pre-header/i }));
-    await user.type(screen.getByLabelText("Pre-header"), "Short teaser");
+    await user.click(screen.getByLabelText("Pre-header"));
+    await user.paste("Short teaser");
 
     await waitFor(() =>
       expect(templatesApi.previewTemplate).toHaveBeenLastCalledWith(
@@ -673,6 +689,37 @@ describe("EmailStepDialog", () => {
     expect(window.confirm).not.toHaveBeenCalled();
     expect(screen.getByLabelText("HTML source")).toHaveValue(html);
     expect(screen.getByRole("button", { name: /^save$/i })).toBeDisabled();
+  });
+
+  it("checks the switch once typing pauses, not on every keystroke", async () => {
+    const user = userEvent.setup();
+    setup({ step: makeStep({ email_editor_mode: "HTML" }) });
+    const source = await screen.findByLabelText("HTML source");
+    const button = screen.getByRole("button", { name: /switch to visual editor/i });
+    await waitFor(() => expect(button).toBeEnabled());
+    switchCheck.calls = 0;
+
+    await user.type(source, "abcdefghij");
+    await waitFor(() => expect(switchCheck.calls).toBeGreaterThan(0));
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    // Once after the pause (a stalled machine may add one); never once per key.
+    expect(switchCheck.calls).toBeLessThan(4);
+  });
+
+  it("refuses a switch clicked before the check caught up, and says why at once", async () => {
+    const user = userEvent.setup();
+    setup({ step: makeStep({ email_editor_mode: "HTML" }) });
+    const source = await screen.findByLabelText("HTML source");
+    const button = screen.getByRole("button", { name: /switch to visual editor/i });
+    await waitFor(() => expect(button).toBeEnabled());
+
+    const lossy = "<style>p{color:red}</style><p>Hi</p>";
+    await user.clear(source);
+    await user.paste(lossy);
+    await user.click(button);
+    expect(screen.getByLabelText("HTML source")).toHaveValue(lossy);
+    expect(button).toBeDisabled();
+    expect(button.getAttribute("title")).toMatch(/1 <style> block/);
   });
 
   it("switches a table layout the visual editor keeps silently, without changing it", async () => {

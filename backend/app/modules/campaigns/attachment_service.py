@@ -17,13 +17,19 @@ from app.core.errors import AppError
 from app.core.permissions import has_permission
 from app.modules.campaigns.attachments import (
     MAX_ATTACHMENTS,
+    MAX_FILE_BYTES,
     MAX_INLINE_IMAGES,
     MAX_TOTAL_BYTES,
     extract_cid_references,
     storage_safe_name,
     validate_upload,
 )
-from app.modules.campaigns.inline_images import RESIZE_MIN_BYTES, optimise_image
+from app.modules.campaigns.inline_images import (
+    RESIZE_MIN_BYTES,
+    ImageBusyError,
+    is_animated,
+    optimise_image,
+)
 from app.modules.campaigns.repository import CampaignRepository
 from app.modules.campaigns.schemas import StepAttachmentOut, StepAttachmentUrlOut
 from app.modules.imports.storage import (
@@ -56,6 +62,19 @@ def to_attachment_out(row: RowMapping | dict[str, Any]) -> StepAttachmentOut:
         disposition=row["disposition"],
         content_id=row["content_id"],
         created_at=row["created_at"],
+    )
+
+
+def _still_too_large(data: bytes) -> str:
+    size = f"{len(data) / 1_048_576:.1f} MB"
+    if is_animated(data):
+        return (
+            f"Animated images are sent exactly as they are, and this one is {size}. "
+            "Images in the email can be at most 2.5 MB."
+        )
+    return (
+        f"This image is {size} even after shrinking. Images in the email can be "
+        "at most 2.5 MB: use a smaller or simpler image."
     )
 
 
@@ -203,11 +222,25 @@ class StepAttachmentService:
         if disposition == "INLINE":
             # I-99: stored (and sent) at most 1200 px wide, re-encoded. A file
             # attached as a file is sent exactly as uploaded.
-            optimised = optimise_image(data, validated.filename)
+            try:
+                optimised = optimise_image(data, validated.filename)
+            except ImageBusyError:
+                raise AppError(
+                    "image_busy",
+                    "Too many images are being processed right now. "
+                    "Try again in a moment.",
+                    status_code=503,
+                ) from None
             if optimised is not None:
                 data = optimised.data
                 validated = validate_upload(
                     filename=optimised.filename, data=data, disposition=disposition
+                )
+            if validated.size_bytes > MAX_FILE_BYTES:
+                raise AppError(
+                    "attachment_too_large",
+                    _still_too_large(data),
+                    status_code=422,
                 )
 
         existing = self.repo.list_step_attachments(
@@ -329,7 +362,11 @@ class StepAttachmentService:
                 continue
             if hashlib.sha256(data).hexdigest() != row["sha256"]:
                 continue
-            optimised = optimise_image(data, row["filename"])
+            try:
+                optimised = optimise_image(data, row["filename"])
+            except ImageBusyError:
+                logger.warning("Inline images not resized: image decoding is busy")
+                break  # the next save tries again
             if optimised is None:
                 continue
             try:

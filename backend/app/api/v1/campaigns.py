@@ -21,7 +21,7 @@ from app.core.permissions import require_permission
 from app.modules.bulk.runner import run_bulk
 from app.modules.campaigns.activation_service import CampaignActivationService
 from app.modules.campaigns.attachment_service import StepAttachmentService
-from app.modules.campaigns.attachments import MAX_FILE_BYTES
+from app.modules.campaigns.attachments import MAX_RAW_IMAGE_BYTES
 from app.modules.campaigns.audience_service import AudienceService
 from app.modules.campaigns.leads_sheet import (
     MAX_PAGE,
@@ -390,9 +390,10 @@ def upload_step_attachment(
     context: WorkspaceContext = Depends(require_permission("campaigns.draft")),
     db: Session = Depends(get_db),
 ) -> StepAttachmentOut:
-    # Read at most one byte over the cap so an oversized upload is rejected
-    # without buffering the whole body.
-    data = file.file.read(MAX_FILE_BYTES + 1)
+    # Read at most one byte over the largest cap (an image for the body, before
+    # it is shrunk) so an oversized upload is rejected without buffering it all;
+    # validate_upload applies the cap for the disposition.
+    data = file.file.read(MAX_RAW_IMAGE_BYTES + 1)
     attachment, created = StepAttachmentService(db).upload(
         context,
         campaign_id,

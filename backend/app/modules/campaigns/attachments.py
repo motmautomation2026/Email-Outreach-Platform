@@ -12,6 +12,9 @@ from app.core.errors import AppError
 # Graph's ~4 MB JSON sendMail limit once attachments are base64-encoded.
 MAX_FILE_BYTES = 2_621_440  # 2.5 MiB (also the DB CHECK on size_bytes)
 MAX_TOTAL_BYTES = 2_621_440
+# An image inserted into the body may be uploaded this large: it is shrunk
+# first (inline_images.py), and what is stored must still fit MAX_FILE_BYTES.
+MAX_RAW_IMAGE_BYTES = 10_485_760  # 10 MiB
 MAX_ATTACHMENTS = 5
 MAX_INLINE_IMAGES = 10
 
@@ -112,6 +115,15 @@ def _matches_signature(kind: str, data: bytes) -> bool:
     return False
 
 
+# Inline images are typed by their bytes alone (I-99): these four formats only.
+_INLINE_IMAGE_KINDS = {"jpeg": "jpg", "png": "png", "gif": "gif", "webp": "webp"}
+
+
+def sniff_image(data: bytes) -> str | None:
+    """'jpeg', 'png', 'gif' or 'webp' from the file's signature, else None."""
+    return next((k for k in _INLINE_IMAGE_KINDS if _matches_signature(k, data)), None)
+
+
 def _reject(message: str, *, code: str = "attachment_invalid") -> AppError:
     return AppError(code, message, status_code=422)
 
@@ -121,11 +133,14 @@ def validate_upload(
 ) -> ValidatedFile:
     """Decide whether an uploaded file may be attached.
 
-    Checks, in order: size, extension allow-list, that the bytes really are that
-    kind of file (magic bytes / structure), and that an inline file is an image.
+    Checks, in order: size, extension allow-list, and that the bytes really are
+    that kind of file (magic bytes / structure). An inline file follows
+    _validate_inline_image instead: typed by its bytes, larger raw size.
     """
     if not data:
         raise _reject("The file is empty")
+    if disposition == "INLINE":
+        return _validate_inline_image(filename, data)
     if len(data) > MAX_FILE_BYTES:
         raise _reject(
             "The file is too large (maximum 2.5 MB)", code="attachment_too_large"
@@ -145,15 +160,42 @@ def validate_upload(
             "The file contents don't match its type",
             code="attachment_type_mismatch",
         )
-    is_image = content_type.startswith("image/")
-    if disposition == "INLINE" and not is_image:
-        raise _reject("Only images can be inserted into the email body")
     return ValidatedFile(
         filename=clean_name,
         content_type=content_type,
         size_bytes=len(data),
         sha256=hashlib.sha256(data).hexdigest(),
-        is_image=is_image,
+        is_image=content_type.startswith("image/"),
+    )
+
+
+def _validate_inline_image(filename: str | None, data: bytes) -> ValidatedFile:
+    """An image for the body: at most 10 MiB before shrinking, and JPEG, PNG,
+    GIF or WebP by its bytes, whatever its name says. The name's extension is
+    corrected to match, so the stored content type is the real one."""
+    if len(data) > MAX_RAW_IMAGE_BYTES:
+        raise _reject(
+            "The image is too large (maximum 10 MB)", code="attachment_too_large"
+        )
+    kind = sniff_image(data)
+    if kind is None:
+        raise _reject(
+            "Only JPEG, PNG, GIF or WebP images can be inserted into the email body",
+            code="attachment_type_not_allowed",
+        )
+    clean_name = sanitize_filename(filename)
+    stem, dot, ext = clean_name.rpartition(".")
+    if not dot or _TYPES.get(ext.lower(), ("", ""))[1] != kind:
+        clean_name = sanitize_filename(
+            f"{stem if dot else clean_name}.{_INLINE_IMAGE_KINDS[kind]}"
+        )
+    content_type = _TYPES[clean_name.rpartition(".")[2].lower()][0]
+    return ValidatedFile(
+        filename=clean_name,
+        content_type=content_type,
+        size_bytes=len(data),
+        sha256=hashlib.sha256(data).hexdigest(),
+        is_image=True,
     )
 
 

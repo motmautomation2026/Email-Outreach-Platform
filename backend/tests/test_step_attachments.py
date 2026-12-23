@@ -26,6 +26,7 @@ from app.modules.campaigns.attachments import (
     MAX_ATTACHMENTS,
     MAX_FILE_BYTES,
     MAX_INLINE_IMAGES,
+    MAX_RAW_IMAGE_BYTES,
     extract_cid_references,
     sanitize_filename,
     storage_safe_name,
@@ -153,6 +154,54 @@ class TestValidateUpload:
         ).is_image
         with pytest.raises(AppError):
             validate_upload(filename="a.pdf", data=PDF, disposition="INLINE")
+
+    @pytest.mark.parametrize(
+        ("name", "data", "filename", "content_type"),
+        [
+            ("photo.jpg", PNG, "photo.png", "image/png"),  # name says JPEG, bytes PNG
+            ("image", b"\xff\xd8\xff\xe0rest", "image.jpg", "image/jpeg"),  # no ext.
+            ("pic.jpeg", b"\xff\xd8\xff\xe0rest", "pic.jpeg", "image/jpeg"),
+            ("shot.heic", b"GIF89arest", "shot.gif", "image/gif"),
+            ("a.png", b"RIFF\x00\x00\x00\x00WEBPrest", "a.webp", "image/webp"),
+        ],
+    )
+    def test_an_inline_image_type_comes_from_its_bytes_not_its_name(
+        self, name: str, data: bytes, filename: str, content_type: str
+    ) -> None:
+        result = validate_upload(filename=name, data=data, disposition="INLINE")
+        assert (result.filename, result.content_type) == (filename, content_type)
+
+    @pytest.mark.parametrize(
+        ("name", "data"),
+        [
+            ("x.png", b"<svg xmlns='http://www.w3.org/2000/svg'></svg>"),
+            ("x.jpg", PDF),
+            ("x.gif", b"<script>alert(1)</script>"),
+            ("x.png", b"BM\x00\x00"),  # BMP: a real image, but not one we accept
+        ],
+    )
+    def test_inline_bytes_that_are_not_jpeg_png_gif_or_webp_are_refused(
+        self, name: str, data: bytes
+    ) -> None:
+        with pytest.raises(AppError) as exc:
+            validate_upload(filename=name, data=data, disposition="INLINE")
+        assert exc.value.code == "attachment_type_not_allowed"
+        assert "JPEG, PNG, GIF or WebP" in exc.value.message
+
+    def test_inline_images_may_be_up_to_10_mb_before_they_are_shrunk(self) -> None:
+        ok = PNG + b"\x00" * (MAX_RAW_IMAGE_BYTES - len(PNG))
+        assert (
+            validate_upload(filename="a.png", data=ok, disposition="INLINE").size_bytes
+            == MAX_RAW_IMAGE_BYTES
+        )
+        with pytest.raises(AppError) as exc:
+            validate_upload(filename="a.png", data=ok + b"\x00", disposition="INLINE")
+        assert exc.value.code == "attachment_too_large"
+        assert "10 MB" in exc.value.message
+        # Files attached as files are sent as uploaded: 2.5 MB still applies.
+        with pytest.raises(AppError) as exc:
+            validate_upload(filename="a.png", data=ok, disposition="ATTACHMENT")
+        assert exc.value.code == "attachment_too_large"
 
 
 class TestFilenames:

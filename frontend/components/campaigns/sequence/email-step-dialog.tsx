@@ -140,18 +140,28 @@ export function EmailStepDialog({
   // rewrite the layout (tables, colours, button) into plain paragraphs.
   const mode: EditorMode = designedEmail || draft.editorMode === "HTML" ? "source" : "visual";
   // HTML -> visual is offered only when nothing would be lost (I-98); otherwise
-  // the switch is disabled and names the loss. Deferred: it builds an editor.
-  const deferredBody = React.useDeferredValue(draft.bodyHtml);
+  // the switch is disabled and names the loss. The check builds a whole editor
+  // (~0.1 s on a 50 KB body in a browser), so it runs once typing pauses for
+  // 500 ms, not per keystroke; a click re-checks the current body.
+  const [checkedBody, setCheckedBody] = React.useState(draft.bodyHtml);
+  React.useEffect(() => {
+    if (mode !== "source") return;
+    const timer = window.setTimeout(() => setCheckedBody(draft.bodyHtml), 500);
+    return () => window.clearTimeout(timer);
+  }, [mode, draft.bodyHtml]);
   const visualLoss = React.useMemo(
-    () => (mode === "source" && !designedEmail ? visualSwitchLoss(deferredBody) : null),
-    [mode, designedEmail, deferredBody],
+    () => (mode === "source" && !designedEmail ? visualSwitchLoss(checkedBody) : null),
+    [mode, designedEmail, checkedBody],
   );
   const visualBlockedReason = visualLoss
     ? `The visual editor can’t keep ${visualLoss.join(", ")}. Keep editing in HTML mode, or use Edit text.`
     : null;
   function setMode(next: EditorMode) {
     if (designedEmail || next === mode) return;
-    if (next === "visual" && visualSwitchLoss(draft.bodyHtml)) return;
+    if (next === "visual" && visualSwitchLoss(draft.bodyHtml)) {
+      setCheckedBody(draft.bodyHtml); // show why now, not after the pause
+      return;
+    }
     update({ editorMode: next === "source" ? "HTML" : "VISUAL" });
   }
   const [showPreheader, setShowPreheader] = React.useState(Boolean(step.email_preheader));

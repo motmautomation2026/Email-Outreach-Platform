@@ -5,6 +5,8 @@ import type { StepAttachment } from "@/types/domain";
 // file is uploaded.
 export const MAX_FILE_BYTES = 2_621_440; // 2.5 MiB
 export const MAX_TOTAL_BYTES = 2_621_440;
+// An image for the body may be uploaded this large: the server shrinks it first.
+export const MAX_RAW_IMAGE_BYTES = 10_485_760; // 10 MiB
 export const MAX_ATTACHMENTS = 5;
 export const MAX_INLINE_IMAGES = 10;
 
@@ -40,8 +42,9 @@ export function validateFileForUpload(
   existing: StepAttachment[],
 ): string | null {
   if (file.size === 0) return "That file is empty.";
-  if (file.size > MAX_FILE_BYTES) {
-    return `"${file.name}" is ${formatBytes(file.size)}. Files can be at most ${formatBytes(MAX_FILE_BYTES)}.`;
+  const maxBytes = disposition === "INLINE" ? MAX_RAW_IMAGE_BYTES : MAX_FILE_BYTES;
+  if (file.size > maxBytes) {
+    return `"${file.name}" is ${formatBytes(file.size)}. ${disposition === "INLINE" ? "Images" : "Files"} can be at most ${formatBytes(maxBytes)}.`;
   }
   const ext = extensionOf(file.name);
   const allowed = disposition === "INLINE" ? IMAGE_EXTENSIONS : FILE_EXTENSIONS;

@@ -20,12 +20,19 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from PIL import Image
+from PIL import Image, JpegImagePlugin
 
 from app.api.deps import WorkspaceContext
+from app.core.errors import AppError
+from app.modules.campaigns import inline_images
 from app.modules.campaigns.attachment_service import StepAttachmentService
+from app.modules.campaigns.attachments import MAX_FILE_BYTES, MAX_RAW_IMAGE_BYTES
 from app.modules.campaigns.inline_images import (
     MAX_IMAGE_WIDTH,
+    MAX_PIXELS,
+    MAX_WEBP_PIXELS,
+    ImageBusyError,
+    is_animated,
     optimise_image,
 )
 from app.modules.campaigns.message_rendering import render_step_content
@@ -172,6 +179,31 @@ def _open(data: bytes) -> Image.Image:
     return Image.open(io.BytesIO(data))
 
 
+def _fast_jpeg(width: int, height: int, *, quality: int = 85, noise: int = 24) -> bytes:
+    """A big photo-like JPEG, quickly: a gradient blended with noise."""
+    base = Image.linear_gradient("L").resize((width, height)).convert("RGB")
+    img = Image.blend(
+        base, Image.effect_noise((width, height), noise).convert("RGB"), 0.5
+    )
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=quality)
+    return out.getvalue()
+
+
+def _animated_gif(width: int, height: int, *, frames: int) -> bytes:
+    images = [
+        Image.effect_noise((width, height), 40 + i)
+        .convert("RGB")
+        .convert("P", palette=Image.Palette.ADAPTIVE)
+        for i in range(frames)
+    ]
+    out = io.BytesIO()
+    images[0].save(
+        out, "GIF", save_all=True, append_images=images[1:], duration=100, loop=0
+    )
+    return out.getvalue()
+
+
 class TestOptimiseImage:
     def test_a_large_photo_is_resized_and_recompressed(self) -> None:
         original = _photo(2400, 1600)
@@ -217,9 +249,51 @@ class TestOptimiseImage:
     def test_a_small_image_is_kept_when_re_encoding_is_not_smaller(self) -> None:
         assert optimise_image(_logo_png(), "logo.png") is None
 
-    @pytest.mark.parametrize("name", ["anim.gif", "doc.pdf"])
-    def test_gif_and_non_images_are_left_alone(self, name: str) -> None:
-        assert optimise_image(_photo(1600, 900), name) is None
+    @pytest.mark.parametrize(
+        "data", [b"%PDF-1.7 rest", b"<svg></svg>", b"BM\x00\x00\x00\x00"]
+    )
+    def test_non_images_are_left_alone_whatever_their_name(self, data: bytes) -> None:
+        assert optimise_image(data, "photo.jpg") is None
+
+    def test_the_format_comes_from_the_bytes_not_the_name(self) -> None:
+        buf = io.BytesIO()
+        _open(_photo(1600, 900)).save(buf, "PNG")
+        result = optimise_image(buf.getvalue(), "photo.gif")  # a PNG, misnamed
+        assert result is not None
+        assert _open(result.data).format == "JPEG"
+        assert result.filename == "photo.jpg"
+
+    def test_a_static_gif_is_resized_like_any_other_image(self) -> None:
+        buf = io.BytesIO()
+        _open(_photo(2400, 1600)).convert("P", palette=Image.Palette.ADAPTIVE).save(
+            buf, "GIF"
+        )
+        result = optimise_image(buf.getvalue(), "banner.gif")
+        assert result is not None
+        assert _open(result.data).width == MAX_IMAGE_WIDTH
+
+    def test_an_animated_gif_is_kept_exactly_as_uploaded(self) -> None:
+        data = _animated_gif(1600, 900, frames=3)
+        assert is_animated(data)
+        assert optimise_image(data, "demo.gif") is None
+
+    def test_a_48_megapixel_jpeg_is_decoded_at_a_reduced_scale(self) -> None:
+        # Over the full-decode cap; JPEG is decoded at 1/2-1/8 scale instead.
+        data = _fast_jpeg(8000, 6000)
+        scales: list[tuple[int, int]] = []
+        real_draft = JpegImagePlugin.JpegImageFile.draft
+
+        def draft(self: Any, mode: Any, size: Any) -> Any:
+            result = real_draft(self, mode, size)
+            scales.append(self.size)
+            return result
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(JpegImagePlugin.JpegImageFile, "draft", draft)
+            result = optimise_image(data, "phone-48mp.jpg")
+        assert result is not None
+        assert _open(result.data).width == MAX_IMAGE_WIDTH
+        assert scales == [(2000, 1500)]  # decoded at 1/4: 3 MP, not 48 MP
 
     def test_undecodable_bytes_are_left_alone(self) -> None:
         assert optimise_image(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64, "x.png") is None
@@ -230,6 +304,36 @@ class TestOptimiseImage:
         Image.new("1", (10_000, 10_000)).save(buf, "PNG")
         assert len(buf.getvalue()) < 100_000
         assert optimise_image(buf.getvalue(), "bomb.png") is None
+
+    @pytest.mark.parametrize(
+        ("fmt", "cap"), [("PNG", MAX_PIXELS), ("WEBP", MAX_WEBP_PIXELS)]
+    )
+    def test_a_fully_decoded_format_over_its_cap_is_not_decoded(
+        self, fmt: str, cap: int
+    ) -> None:
+        side = int(cap**0.5) + 1
+        buf = io.BytesIO()
+        Image.new("RGB", (side, side), "white").save(buf, fmt)
+        assert optimise_image(buf.getvalue(), "flat.img") is None
+        smaller = io.BytesIO()
+        Image.new("RGB", (side - 2, side - 2), "white").save(smaller, fmt)
+        assert optimise_image(smaller.getvalue(), "flat.img") is not None
+
+    def test_decoding_waits_for_a_free_slot_then_gives_up(self) -> None:
+        # Bounds memory: at most DECODE_SLOTS images are decoded at once.
+        held = 0
+        try:
+            while inline_images._decode_slots.acquire(blocking=False):
+                held += 1
+            assert held == inline_images.DECODE_SLOTS
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setattr(inline_images, "DECODE_WAIT_SECONDS", 0.05)
+                with pytest.raises(ImageBusyError):
+                    optimise_image(_photo(1600, 900), "hero.jpg")
+        finally:
+            for _ in range(held):
+                inline_images._decode_slots.release()
+        assert optimise_image(_photo(1600, 900), "hero.jpg") is not None
 
 
 def test_alan_scott_like_step_before_after(capsys: pytest.CaptureFixture[str]) -> None:
@@ -363,6 +467,87 @@ class TestUploadShrinks:
         )
         assert list(storage.objects.values()) == [original]
 
+    def _upload(
+        self,
+        service: StepAttachmentService,
+        data: bytes,
+        name: str,
+        disposition: str = "INLINE",
+    ) -> Any:
+        return service.upload(
+            _context(),
+            CAMPAIGN,
+            STEP,
+            filename=name,
+            data=data,
+            disposition=disposition,
+        )
+
+    def test_a_photo_up_to_10_mb_is_accepted_and_stored_shrunk(self) -> None:
+        service, storage, _ = _service()
+        original = _fast_jpeg(6000, 4000)
+        assert MAX_FILE_BYTES < len(original) <= MAX_RAW_IMAGE_BYTES
+        attachment, created = self._upload(service, original, "camera.jpg")
+        assert created
+        (stored,) = storage.objects.values()
+        assert len(stored) <= MAX_FILE_BYTES and _open(stored).width == MAX_IMAGE_WIDTH
+        assert attachment.size_bytes == len(stored)
+
+    def test_an_image_over_10_mb_is_refused_before_it_is_decoded(self) -> None:
+        service, storage, _ = _service()
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(
+                "app.modules.campaigns.attachment_service.optimise_image",
+                MagicMock(side_effect=AssertionError),
+            )
+            with pytest.raises(AppError) as exc:
+                self._upload(
+                    service, b"\xff\xd8\xff" + b"\x00" * MAX_RAW_IMAGE_BYTES, "huge.jpg"
+                )
+        assert exc.value.code == "attachment_too_large"
+        assert "10 MB" in exc.value.message
+        assert not storage.objects
+
+    def test_an_animated_gif_over_the_limit_is_refused_clearly(self) -> None:
+        service, storage, _ = _service()
+        data = _animated_gif(800, 600, frames=12)
+        assert MAX_FILE_BYTES < len(data) <= MAX_RAW_IMAGE_BYTES
+        with pytest.raises(AppError) as exc:
+            self._upload(service, data, "demo.gif")
+        assert exc.value.code == "attachment_too_large"
+        assert "Animated" in exc.value.message and "2.5 MB" in exc.value.message
+        assert not storage.objects
+
+    def test_an_image_still_too_big_after_shrinking_is_refused_clearly(self) -> None:
+        # Already 1200 px wide and pure noise: re-encoding can't get it under 2.5 MB.
+        service, storage, _ = _service()
+        data = _fast_jpeg(1200, 4800, quality=95, noise=200)
+        assert MAX_FILE_BYTES < len(data) <= MAX_RAW_IMAGE_BYTES
+        with pytest.raises(AppError) as exc:
+            self._upload(service, data, "noise.jpg")
+        assert exc.value.code == "attachment_too_large"
+        assert "after shrinking" in exc.value.message and "2.5 MB" in exc.value.message
+        assert not storage.objects
+
+    def test_an_attached_file_over_2_5_mb_is_still_refused(self) -> None:
+        service, storage, _ = _service()
+        with pytest.raises(AppError) as exc:
+            self._upload(service, _fast_jpeg(6000, 4000), "camera.jpg", "ATTACHMENT")
+        assert exc.value.code == "attachment_too_large"
+        assert not storage.objects
+
+    def test_a_busy_decoder_refuses_the_upload_with_a_retry_message(self) -> None:
+        service, storage, _ = _service()
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(
+                "app.modules.campaigns.attachment_service.optimise_image",
+                MagicMock(side_effect=ImageBusyError),
+            )
+            with pytest.raises(AppError) as exc:
+                self._upload(service, _photo(2400, 1600), "hero.jpg")
+        assert (exc.value.code, exc.value.status_code) == ("image_busy", 503)
+        assert not storage.objects
+
 
 class TestNextSaveShrinksExisting:
     def test_large_existing_images_are_replaced_under_the_same_content_id(self) -> None:
@@ -395,6 +580,19 @@ class TestNextSaveShrinksExisting:
         )
         assert service.optimise_inline_images(_context(), CAMPAIGN, STEP) == 0
         repo.delete_attachment.assert_not_called()
+
+    def test_a_busy_decoder_leaves_images_for_a_later_save(self) -> None:
+        big = _photo(3000, 2000, quality=92)
+        row = _inline_row(big, "photo.jpg", "cidPhoto01")
+        service, storage, repo = _service(existing=[row])
+        storage.objects[row["storage_key"]] = big
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(
+                "app.modules.campaigns.attachment_service.optimise_image",
+                MagicMock(side_effect=ImageBusyError),
+            )
+            assert service.optimise_inline_images(_context(), CAMPAIGN, STEP) == 0
+        repo.insert_attachment.assert_not_called()
 
     def test_a_file_that_no_longer_matches_its_digest_is_left_alone(self) -> None:
         big = _photo(3000, 2000, quality=92)
