@@ -1,6 +1,7 @@
 import { Editor, type Extensions } from "@tiptap/core";
 import { addButtonFallbacks, EmailButton } from "@/components/email-editor/email-button";
 import { EmailImage } from "@/components/email-editor/email-image";
+import { NON_TEXT_MARKUP } from "@/components/email-editor/html-document";
 import {
   EMAIL_LAYOUT_EXTENSIONS,
   fillEmptyDivs,
@@ -251,11 +252,8 @@ export function visualSwitchLoss(html: string): string[] | null {
 
 export type TextBlock = { start: number; end: number; text: string };
 
-// Markup a text block never includes: comments (also Outlook conditional ones),
-// <![if]>, <!DOCTYPE>, elements whose text is not shown, and tags (quoted
-// attribute values may contain ">").
-const NON_TEXT =
-  /<!--[\s\S]*?-->|<!\[[\s\S]*?\]>|<![^>]*>|<(head|style|script|title|textarea|noscript)\b[\s\S]*?<\/\1\s*>|<\/?[a-zA-Z][^"'<>]*(?:(?:"[^"]*"|'[^']*')[^"'<>]*)*>/gi;
+// Markup a text block never includes (shared with the document editor).
+const NON_TEXT = NON_TEXT_MARKUP;
 
 function decodeEntities(raw: string): string {
   if (!raw.includes("&")) return raw;
