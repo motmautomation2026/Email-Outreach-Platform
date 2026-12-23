@@ -597,9 +597,9 @@ export const DocumentEmailEditor = React.forwardRef<EmailBodyEditorHandle, Props
             ref={frameRef}
             id={id}
             title="Email body"
-            // Scripts in an email never run (EDITOR_CSP_META); scripts are
-            // allowed only so the page's own listeners fire in every engine.
-            sandbox="allow-same-origin allow-scripts"
+            // Scripts in an email never run; the page edits it from outside.
+            // (WebKit then delivers none of the page's listeners: I-101.)
+            sandbox="allow-same-origin"
             className={cn(
               "block h-[26rem] w-full bg-white",
               width === "mobile" && "mx-auto w-[375px] border-x border-slate-200",

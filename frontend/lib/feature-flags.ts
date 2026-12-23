@@ -14,7 +14,7 @@ export function isChromiumBrowser(nav: Navigator | undefined = typeof navigator 
 
 // I-100 / ADR-0029: the document email editor. Off unless exactly "true", and
 // only in Chromium browsers: in Firefox the first opened body takes no typing
-// and in Safari clearing a body and typing again saves nothing (I-101), so
+// and in Safari typing is not seen at all in the script-less frame (I-101), so
 // those keep the existing editor without a message.
 export function newEmailEditorEnabled(): boolean {
   return process.env.NEXT_PUBLIC_NEW_EMAIL_EDITOR === "true" && isChromiumBrowser();

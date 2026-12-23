@@ -123,9 +123,8 @@ export function structureKey(root: Node): string {
 // display URL; the stored HTML keeps cid:.
 // First thing in the editor's document, so nothing in an email runs: no
 // <script>, on* handler or javascript: link, no plugin, frame or form post.
-// The frame allows scripts only so the page's own listeners fire (WebKit
-// fires none into a script-less document, Firefox no input events). Never
-// saved: only the stored prefix and the body are.
+// A second guard behind the frame's sandbox (no allow-scripts). Never saved:
+// only the stored prefix and the body are.
 export const EDITOR_CSP_META =
   `<meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'">`;
 
