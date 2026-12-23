@@ -142,7 +142,16 @@ class TestDatabaseChecks:
     """One database, in the order a real deployment goes: 0037 only, then 0038.
     The tests are numbered because each builds on the state the one before left."""
 
-    def test_a_01_before_0038_the_preflight_reports_what_is_missing(self, engine):
+    def test_in_deployment_order(self, database, engine):
+        """The steps share one database and must run in order on one worker: as separate tests, --dist worksteal could hand a later step to a worker whose copy of the database never ran the earlier ones."""
+        self.step_a_01_before_0038_the_preflight_reports_what_is_missing(engine)
+        self.step_a_02_after_0038_everything_it_checks_is_in_place(database, engine)
+        self.step_a_03_rate_control_is_reported_not_assumed(engine)
+        self.step_a_04_a_mailbox_without_a_limit_is_a_failure(database, engine)
+        self.step_a_05_it_changes_nothing(database, engine)
+        self.step_a_06_the_read_only_guard_is_real(engine)
+
+    def step_a_01_before_0038_the_preflight_reports_what_is_missing(self, engine):
         with engine.connect() as connection:
             result = by_name(connection)
 
@@ -155,7 +164,7 @@ class TestDatabaseChecks:
         assert result["Mailbox limits"].status == "FAIL"
         assert "1 mailbox" in result["Mailbox limits"].detail
 
-    def test_a_02_after_0038_everything_it_checks_is_in_place(self, database, engine):
+    def step_a_02_after_0038_everything_it_checks_is_in_place(self, database, engine):
         apply_range(database, 38, 38)
 
         with engine.connect() as connection:
@@ -167,7 +176,7 @@ class TestDatabaseChecks:
         assert result["Mailboxes"].detail == "1 connected"
         assert result["Safety holds"].status == "OK"
 
-    def test_a_03_rate_control_is_reported_not_assumed(self, engine):
+    def step_a_03_rate_control_is_reported_not_assumed(self, engine):
         with engine.connect() as connection:
             result = by_name(connection)
 
@@ -176,7 +185,7 @@ class TestDatabaseChecks:
         assert result["Rate control"].status == "FAIL"
         assert "rate controller" in result["Rate control"].detail
 
-    def test_a_04_a_mailbox_without_a_limit_is_a_failure(self, database, engine):
+    def step_a_04_a_mailbox_without_a_limit_is_a_failure(self, database, engine):
         connect_a_mailbox(database)  # created after 0038, so it has no limit row
 
         with engine.connect() as connection:
@@ -185,7 +194,7 @@ class TestDatabaseChecks:
         assert result["Mailbox limits"].status == "FAIL"
         assert "1 mailbox" in result["Mailbox limits"].detail
 
-    def test_a_05_it_changes_nothing(self, database, engine):
+    def step_a_05_it_changes_nothing(self, database, engine):
         counts = (
             "SELECT (SELECT count(*) FROM public.tenant_rate_policies), "
             "(SELECT count(*) FROM public.mailboxes), "
@@ -200,7 +209,7 @@ class TestDatabaseChecks:
         with psycopg.connect(database, autocommit=True) as su:
             assert su.execute(counts).fetchone() == before
 
-    def test_a_06_the_read_only_guard_is_real(self, engine):
+    def step_a_06_the_read_only_guard_is_real(self, engine):
         """Inside the preflight's transaction even a stray write would be refused."""
         with engine.connect() as connection:
             connection.execute(text("SET TRANSACTION READ ONLY"))
@@ -230,7 +239,16 @@ def engine_0039(migrated_to_0039):
 class TestMigrationState:
     """Numbered like TestDatabaseChecks: one database, moved forward step by step."""
 
-    def test_b_01_a_database_at_0039_reports_the_pause_migrations_as_missing(self, engine_0039):
+    def test_in_migration_order(self, migrated_to_0039, engine_0039):
+        """One test for the same reason as TestDatabaseChecks.test_in_deployment_order."""
+        self.step_b_01_a_database_at_0039_reports_the_pause_migrations_as_missing(engine_0039)
+        self.step_b_02_the_report_line_carries_the_remedy_only_when_something_is_wrong(engine_0039)
+        self.step_b_03_a_skipped_migration_is_a_chain_gap(migrated_to_0039, engine_0039)
+        self.step_b_04_applying_them_in_order_clears_the_findings(migrated_to_0039, engine_0039)
+        self.step_b_05_a_guard_function_with_the_wrong_owner_is_a_failure(migrated_to_0039, engine_0039)
+        self.step_b_06_a_personalized_deployment_treats_its_migrations_as_blocking(engine_0039)
+
+    def step_b_01_a_database_at_0039_reports_the_pause_migrations_as_missing(self, engine_0039):
         with engine_0039.connect() as connection:
             result = by_name(connection)
 
@@ -253,7 +271,7 @@ class TestMigrationState:
         assert result["Function ownership"].status == "OK", result["Function ownership"].detail
         assert result["Migration history table"].status == "INFO"
 
-    def test_b_02_the_report_line_carries_the_remedy_only_when_something_is_wrong(self, engine_0039):
+    def step_b_02_the_report_line_carries_the_remedy_only_when_something_is_wrong(self, engine_0039):
         with engine_0039.connect() as connection:
             checks_ = database_checks(connection)
             connection.rollback()
@@ -261,7 +279,7 @@ class TestMigrationState:
         assert any(line.startswith("[FAIL]") and "Migration 0040" in line and "->" in line for line in lines)
         assert not any(line.startswith("[OK") and "->" in line for line in lines)
 
-    def test_b_03_a_skipped_migration_is_a_chain_gap(self, migrated_to_0039, engine_0039):
+    def step_b_03_a_skipped_migration_is_a_chain_gap(self, migrated_to_0039, engine_0039):
         apply_range(migrated_to_0039, 43, 43)  # 0043 without 0040 and 0042
 
         with engine_0039.connect() as connection:
@@ -271,7 +289,7 @@ class TestMigrationState:
         assert result["Migration chain"].status == "FAIL"
         assert "0040" in result["Migration chain"].detail and "0042" in result["Migration chain"].detail
 
-    def test_b_04_applying_them_in_order_clears_the_findings(self, migrated_to_0039, engine_0039):
+    def step_b_04_applying_them_in_order_clears_the_findings(self, migrated_to_0039, engine_0039):
         apply_range(migrated_to_0039, 40, 42)
 
         with engine_0039.connect() as connection:
@@ -280,7 +298,7 @@ class TestMigrationState:
         for number in ("0040", "0041", "0042", "0043"):
             assert result[f"Migration {number}"].status == "OK", result[f"Migration {number}"].detail
 
-    def test_b_05_a_guard_function_with_the_wrong_owner_is_a_failure(self, migrated_to_0039, engine_0039):
+    def step_b_05_a_guard_function_with_the_wrong_owner_is_a_failure(self, migrated_to_0039, engine_0039):
         with psycopg.connect(migrated_to_0039, autocommit=True) as su:
             su.execute("ALTER FUNCTION public.app_guard_frozen_sequence_steps() OWNER TO postgres")
 
@@ -294,7 +312,7 @@ class TestMigrationState:
         assert "0041_" in result["Migration 0041"].remedy
         assert "app_integrity_guard" in result["Function ownership"].detail
 
-    def test_b_06_a_personalized_deployment_treats_its_migrations_as_blocking(self, engine_0039):
+    def step_b_06_a_personalized_deployment_treats_its_migrations_as_blocking(self, engine_0039):
         with engine_0039.connect() as connection:
             quiet = {c.name: c for c in database_checks(connection, Settings(**{**READY_ENV, "personalization_enabled": False}))}
             connection.rollback()
