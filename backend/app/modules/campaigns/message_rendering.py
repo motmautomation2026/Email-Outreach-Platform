@@ -68,11 +68,23 @@ def reply_subject(subject: str) -> str:
     return clean[:500]
 
 
-def compute_content_digest(subject: str, body_html: str, renderer_version: int) -> str:
+def compute_content_digest(
+    subject: str,
+    body_html: str,
+    renderer_version: int,
+    *,
+    cc: Sequence[str] = (),
+    bcc: Sequence[str] = (),
+) -> str:
     """The message content digest the send gate recomputes from the stored
     subject, body and renderer version. Shared by template rendering and by
-    model-generated content so both hash identically."""
+    model-generated content so both hash identically.
+
+    CC/BCC (ADR-0027) are covered only when present, so every message without
+    them keeps exactly the digest it always had."""
     digest_input = f"{subject}\x00{body_html}\x00{renderer_version}"
+    if cc or bcc:
+        digest_input += f"\x00cc:{','.join(cc)}\x00bcc:{','.join(bcc)}"
     return hashlib.sha256(digest_input.encode("utf-8")).hexdigest()
 
 
