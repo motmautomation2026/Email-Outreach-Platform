@@ -9,7 +9,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ApiError } from "@/lib/api-client";
-import { formatNumber } from "@/lib/format";
+import { formatDateTime, formatNumber } from "@/lib/format";
 import { listSafetyHolds, releaseSafetyHold } from "@/lib/safety-holds-api";
 import type { SafetyHold } from "@/types/domain";
 
@@ -26,6 +26,13 @@ const KIND_ADVICE: Record<SafetyHold["kind"], string> = {
     "This clears by itself once the inbox has been fully re-read. Release it only if you are sure no replies were missed.",
   OTHER: "Release it once you have looked into the reason shown.",
 };
+
+// A release stands until the UTC day ends (safety/evaluator.py, end_of_utc_day);
+// shown in the reader's own time zone.
+function releaseLastsUntil(): Date {
+  const now = new Date();
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+}
 
 function ReleaseDetails({ hold }: { hold: SafetyHold }) {
   if (hold.kind !== "HIGH_BOUNCE_RATE") return <p>{KIND_ADVICE[hold.kind]}</p>;
@@ -51,8 +58,9 @@ function ReleaseDetails({ hold }: { hold: SafetyHold }) {
         reputation.
       </Alert>
       <p>
-        Waiting emails go out again within this mailbox&apos;s daily limit and spacing. If the
-        bounce rate is still over the limit tomorrow, the mailbox is paused again.
+        Waiting emails go out again within this mailbox&apos;s daily limit and spacing. It
+        won&apos;t be paused for bounces again before {formatDateTime(releaseLastsUntil())}; if
+        its bounce rate is still over the limit then, it will be.
       </p>
     </div>
   );

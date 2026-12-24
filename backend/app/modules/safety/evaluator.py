@@ -69,6 +69,12 @@ def hold_reason(bounced: int, sent: int, rate: float, limit: float) -> str:
     )
 
 
+def end_of_utc_day(now: datetime) -> datetime:
+    """When a release made at `now` stops protecting the mailbox from a new hold."""
+    midnight = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    return midnight + timedelta(days=1)
+
+
 _HOLD_NUMBERS = re.compile(
     r"^Bounce rate ([\d.]+)% over the last 7 days \((\d+) of (\d+) emails\)"
 )
@@ -107,8 +113,13 @@ class MailboxSafetyEvaluator:
         bounced = sum(n for c, n in tally(rows).items() if counts_toward_hold(c))
         return sum(int(r["n"]) for r in rows), bounced
 
-    def _already_held(self, *, workspace_id: UUID, mailbox_id: UUID) -> bool:
-        """An earlier automatic hold on this mailbox is still waiting for a person."""
+    def _held_or_released_today(
+        self, *, workspace_id: UUID, mailbox_id: UUID, now: datetime
+    ) -> bool:
+        """An automatic hold on this mailbox is still waiting for a person, or a
+        person released one today (whatever day it was from): their decision stands
+        until the end of the UTC day."""
+        tomorrow = end_of_utc_day(now)
         enter_worker_scope(
             self.session, workspace_id=workspace_id, role_name="app_worker_sync"
         )
@@ -117,7 +128,9 @@ class MailboxSafetyEvaluator:
                 """
                 SELECT 1 FROM public.safety_holds
                 WHERE workspace_id = :ws AND target_mailbox_id = :mid
-                  AND status = 'ACTIVE' AND source_work_identity LIKE :prefix
+                  AND source_work_identity LIKE :prefix
+                  AND (status = 'ACTIVE'
+                       OR (resolved_at >= :today AND resolved_at < :tomorrow))
                 LIMIT 1
                 """
             ),
@@ -125,6 +138,8 @@ class MailboxSafetyEvaluator:
                 "ws": str(workspace_id),
                 "mid": str(mailbox_id),
                 "prefix": f"{AUTO_BOUNCE_PREFIX}{mailbox_id}:%",
+                "today": tomorrow - timedelta(days=1),
+                "tomorrow": tomorrow,
             },
         ).first()
         return found is not None
@@ -214,7 +229,9 @@ class MailboxSafetyEvaluator:
             )
             return SafetyEvaluation(sent, bounced, rate, level, held=False)
 
-        if self._already_held(workspace_id=workspace_id, mailbox_id=mailbox_id):
+        if self._held_or_released_today(
+            workspace_id=workspace_id, mailbox_id=mailbox_id, now=now
+        ):
             return SafetyEvaluation(sent, bounced, rate, level, held=False)
 
         inserted = self.replies.insert_safety_hold(

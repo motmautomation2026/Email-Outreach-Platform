@@ -5,17 +5,20 @@ import uuid
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
+import fakeredis
 import pytest
 
 from app.core.config import Settings
 from app.modules.mailboxes.providers.base import ProviderSendResult
 from app.modules.mailboxes.providers.registry import ProviderRegistry
+from app.modules.rate_limit.limiter import RedisRateLimiter
 from app.modules.rate_limit.schemas import (
     RateDenial,
     RateLimitDenied,
     RateLimitUnavailable,
     RatePolicySpec,
     RateReservation,
+    RateReservationRequest,
     RateScopeKind,
 )
 from app.modules.scheduler.schemas import SendTaskPayload
@@ -649,6 +652,125 @@ def test_retry_budget_exhausted_fails_instead_of_retrying() -> None:
         )
 
     assert outcome.outcome == "FAILED"
+
+
+class _Clock:
+    """The limiter's clock, moved by hand."""
+
+    def __init__(self) -> None:
+        self.now = 1_766_550_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _paced(service: SendingService, client: fakeredis.FakeStrictRedis) -> None:
+    """The service on the real limiter, its mailbox at 60 s between emails."""
+    client.set("rl:generation", "1")
+    client.set("rl:status", "READY")
+    service.rate_limiter = RedisRateLimiter(client=client)
+
+
+@pytest.mark.parametrize("slow_step", ["before_the_call", "in_the_call"])
+def test_a_slow_send_still_keeps_the_next_one_a_minute_away(slow_step: str) -> None:
+    """Production, 2026-12-24: two emails 14 s apart at 60 s spacing. The first was
+    granted its turn, then took ~48 s to go out; the second went at once."""
+    clock = _Clock()
+    client = fakeredis.FakeStrictRedis(decode_responses=True)
+    sent_at: list[float] = []
+
+    def slow(step: str) -> None:
+        if slow_step == step and not sent_at:
+            clock.now += 48
+
+    def decrypt(*_args: object, **_kwargs: object) -> dict[str, str]:
+        slow("before_the_call")
+        return {"access_token": "x"}
+
+    def send(*_args: object, **_kwargs: object) -> ProviderSendResult:
+        slow("in_the_call")
+        sent_at.append(clock.now)
+        return ProviderSendResult(status="ACCEPTED", provider_message_id="p")
+
+    provider = MagicMock(capabilities=frozenset())
+    provider.send_message.side_effect = send
+    ProviderRegistry.register("GMAIL", provider)
+    start = clock.now
+
+    def attempt() -> str:
+        ctx = _ctx(mailbox_id=mailbox_id)
+        service = _authorized_service(ctx)
+        _paced(service, client)
+        payload = _payload(workspace_id=ctx.workspace_id, message_id=ctx.message_id)
+        return service.execute(payload).outcome
+
+    mailbox_id = uuid.uuid4()
+    with (
+        patch("app.modules.rate_limit.limiter.time.time", clock),
+        patch("app.modules.sending.service.decrypt_credentials", decrypt),
+    ):
+        assert attempt() == "SENT"
+        clock.now = start + 62  # a minute after the grant, 14 s after the email
+        assert attempt() == "DEFERRED"
+        clock.now = sent_at[0] + 60
+        assert attempt() == "SENT"
+    assert sent_at[1] - sent_at[0] >= 60
+
+
+def test_a_send_that_took_over_a_minute_to_start_gives_up_its_turn() -> None:
+    """Another email of the mailbox went meanwhile: calling the provider now would
+    put the two seconds apart. Nothing is sent; the message is retried later."""
+    clock = _Clock()
+    client = fakeredis.FakeStrictRedis(decode_responses=True)
+    provider = MagicMock(capabilities=frozenset())
+    ProviderRegistry.register("GMAIL", provider)
+    ctx = _ctx()
+    service = _authorized_service(ctx)
+    _paced(service, client)
+
+    def decrypt(*_args: object, **_kwargs: object) -> dict[str, str]:
+        clock.now += 61
+        policies = service.rate_policy_repository.resolve_applicable_policies()
+        service.rate_limiter.reserve(
+            RateReservationRequest(message_id="other", policies=tuple(policies)),
+            expected_generation=1,
+        )
+        return {"access_token": "x"}
+
+    with (
+        patch("app.modules.rate_limit.limiter.time.time", clock),
+        patch("app.modules.sending.service.decrypt_credentials", decrypt),
+    ):
+        outcome = service.execute(
+            _payload(workspace_id=ctx.workspace_id, message_id=ctx.message_id)
+        )
+
+    assert (outcome.outcome, outcome.reason) == ("RETRY_SCHEDULED", "RATE_LIMIT")
+    provider.send_message.assert_not_called()
+    kwargs = service.repository.finalize_attempt_result.call_args.kwargs
+    assert kwargs["evidence_state"] == "NOT_INVOKED"
+
+
+def test_losing_redis_after_the_send_does_not_change_its_result() -> None:
+    provider = MagicMock(capabilities=frozenset())
+    provider.send_message.return_value = ProviderSendResult(
+        status="ACCEPTED", provider_message_id="p"
+    )
+    ProviderRegistry.register("GMAIL", provider)
+    ctx = _ctx()
+    service = _authorized_service(ctx)
+    service.rate_limiter.restart_spacing.side_effect = [
+        datetime.now(UTC),
+        RateLimitUnavailable("down"),
+    ]
+    with patch(
+        "app.modules.sending.service.decrypt_credentials",
+        return_value={"access_token": "x"},
+    ):
+        outcome = service.execute(
+            _payload(workspace_id=ctx.workspace_id, message_id=ctx.message_id)
+        )
+    assert outcome.outcome == "SENT"
 
 
 def test_credential_missing_marks_not_invoked_failed_never_calls_provider() -> None:

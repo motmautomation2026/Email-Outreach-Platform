@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
 import fakeredis
@@ -8,7 +8,13 @@ import pytest
 
 from app.modules.rate_limit import key_builder
 from app.modules.rate_limit.controller import RateController
-from app.modules.rate_limit.schemas import RateScopeKind
+from app.modules.rate_limit.limiter import RedisRateLimiter
+from app.modules.rate_limit.schemas import (
+    RateLimitDenied,
+    RatePolicySpec,
+    RateReservationRequest,
+    RateScopeKind,
+)
 
 
 @pytest.fixture
@@ -111,6 +117,54 @@ def test_bootstrap_rebuilds_rolling_window_from_durable_debits(
 
     bkey = key_builder.bucket_key(RateScopeKind.PROVIDER, "GMAIL", "MESSAGE", 3600)
     assert redis_client.zscore(bkey, "res-1") is not None
+
+
+def test_a_restart_does_not_forget_when_a_mailbox_last_sent(
+    redis_client: fakeredis.FakeStrictRedis,
+) -> None:
+    """The rebuild flushes the spacing markers: without them a mailbox could send
+    again seconds after its last email."""
+    controller, repository = _controller(redis_client)
+    now = datetime.now(UTC)
+    repository.list_open_tenant_policies.return_value = [
+        {
+            "id": "policy-1",
+            "kind": "MAILBOX",
+            "workspace_id": "ws",
+            "campaign_id": None,
+            "mailbox_id": "mb1",
+            "unit": "MESSAGE",
+            "window_seconds": 86400,
+            "limit_value": 50,
+            "cooldown_seconds": 0,
+            "min_spacing_seconds": 60,
+        }
+    ]
+    repository.list_recent_capacity_debit_scopes.return_value = [
+        {
+            "rate_scope_id": None,
+            "tenant_rate_policy_id": "policy-1",
+            "unit": "MESSAGE",
+            "quantity": 1,
+            "authorized_at": now - timedelta(seconds=age),
+            "window_kind": "ROLLING",
+            "reservation_id": f"res-{age}",
+        }
+        for age in (14, 500)  # the order the rows come in must not matter
+    ]
+
+    controller.bootstrap()
+
+    policy = RatePolicySpec(
+        kind=RateScopeKind.MAILBOX, source_id="policy-1", scope_key="mb1",
+        unit="MESSAGE", window_seconds=86400, limit_value=50, min_spacing_seconds=60,
+    )  # fmt: skip
+    with pytest.raises(RateLimitDenied) as refused:
+        RedisRateLimiter(client=redis_client).reserve(
+            RateReservationRequest(message_id="m", policies=(policy,)),
+            expected_generation=1,
+        )
+    assert refused.value.denial.retry_after_seconds == pytest.approx(46, abs=2)
 
 
 def test_bootstrap_does_not_reconstruct_short_window_token_buckets(

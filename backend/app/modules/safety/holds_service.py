@@ -25,6 +25,7 @@ from app.modules.safety.bounce_stats import mailbox_bounce_rows
 from app.modules.safety.evaluator import (
     AUTO_BOUNCE_PREFIX,
     EVALUATION_WINDOW,
+    end_of_utc_day,
     hold_numbers,
 )
 
@@ -256,6 +257,15 @@ class SafetyHoldService:
             # Someone released it between the read and the write.
             return _out(self.session.execute(select, params).mappings().one())
 
+        after = self.session.execute(select, params).mappings().one()
+        kind = hold_kind(row["source_work_identity"])
+        # resolved_at is the marker the evaluator reads: no new bounce hold on this
+        # mailbox for the rest of that UTC day.
+        until = (
+            {"no_auto_hold_until": end_of_utc_day(after["resolved_at"]).isoformat()}
+            if kind == "HIGH_BOUNCE_RATE"
+            else {}
+        )
         record_user_audit(
             self.session,
             context,
@@ -264,8 +274,9 @@ class SafetyHoldService:
             target_id=mailbox_id,
             after_state={
                 "hold_id": str(hold_id),
-                "kind": hold_kind(row["source_work_identity"]),
+                "kind": kind,
                 "reason": row["reason"],
+                **until,
             },
         )
-        return _out(self.session.execute(select, params).mappings().one())
+        return _out(after)

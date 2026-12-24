@@ -343,6 +343,62 @@ class TestReleaseAndEvaluateTogether:
         assert pending(su, w) == 1
 
 
+class TestReleaseLastsUntilTheEndOfTheDay:
+    """A release counts from the day it is made, whatever day the hold is from.
+    Production, 2026-12-24: holds of 22 December were released and back in minutes."""
+
+    def held_since_yesterday(self, su, session_factory) -> tuple[World, uuid.UUID, datetime]:
+        w = seed_world(su, running=False, members=1)
+        now = datetime.now(UTC)
+        add_sent(su, w, sent=40, bounced=12, age=NOW - now + timedelta(hours=1))
+        yesterday = now - timedelta(days=1)
+        su.execute(
+            """INSERT INTO public.safety_holds
+               (workspace_id, source_work_identity, target_kind, target_mailbox_id, status, reason, created_at)
+               VALUES (%s,%s,'MAILBOX',%s,'ACTIVE','Bounce rate 30.0%% over the last 7 days (12 of 40 emails).',%s)""",
+            [w.ws, f"auto-bounce:{w.mailbox_id}:{yesterday:%Y-%m-%d}", w.mailbox_id, yesterday],
+        )
+        hold_id = scalar(su, "SELECT id FROM public.safety_holds WHERE workspace_id=%s", [w.ws])
+        return w, hold_id, now
+
+    def test_a_hold_from_yesterday_released_today(self, su, session_factory, client_as):
+        w, hold_id, now = self.held_since_yesterday(su, session_factory)
+        released = client_as(w, w.manager, "MANAGER").post(f"{holds_url(w)}/{hold_id}/release")
+        assert released.status_code == 200, released.text
+
+        end_of_day = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+        for at in (now, end_of_day - timedelta(seconds=1)):
+            assert evaluate(session_factory, w, now=at).held is False
+        assert pending(su, w) == 0 and len(holds(su, w)) == 1
+
+        assert evaluate(session_factory, w, now=end_of_day).held is True
+        assert pending(su, w) == 1
+
+        [state] = su.execute(
+            "SELECT after_state FROM public.audit_events WHERE workspace_id=%s "
+            "AND action='mailbox.safety_hold_released'",
+            [w.ws],
+        ).fetchone()
+        assert datetime.fromisoformat(state["no_auto_hold_until"]) == end_of_day
+
+    def test_it_only_covers_the_released_mailbox_and_bounce_holds(self, su, session_factory):
+        w = seed_world(su, running=False, members=1)
+        other = new_mailbox(su, w)
+        for mailbox in (w.mailbox_id, other):
+            add_sent(su, w, sent=40, bounced=12, mailbox_id=mailbox)
+        # Released today: another mailbox's bounce hold, and this one's sync hold.
+        for identity, mailbox in ((f"auto-bounce:{other}:2026-01-01", other), ("resync:x", w.mailbox_id)):
+            su.execute(
+                """INSERT INTO public.safety_holds
+                   (workspace_id, source_work_identity, target_kind, target_mailbox_id, status, reason, resolved_at)
+                   VALUES (%s,%s,'MAILBOX',%s,'RESOLVED','x',%s)""",
+                [w.ws, identity, mailbox, NOW],
+            )
+
+        assert evaluate(session_factory, w).held is True
+        assert evaluate(session_factory, w, other).held is False
+
+
 @pytest.fixture()
 def client_as(session_factory):
     def make(w: World, user: uuid.UUID, role: str) -> TestClient:

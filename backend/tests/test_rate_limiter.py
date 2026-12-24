@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import fakeredis
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -150,6 +152,56 @@ def test_min_spacing_enforced(limiter: RedisRateLimiter) -> None:
             expected_generation=1,
         )
     assert exc_info.value.denial.retry_after_seconds == pytest.approx(5.0, abs=0.1)
+
+
+def _reserve_at(limiter: RedisRateLimiter, policy: RatePolicySpec, at: float):
+    with patch("app.modules.rate_limit.limiter.time.time", return_value=at):
+        return limiter.reserve(
+            RateReservationRequest(message_id="m", policies=(policy,)),
+            expected_generation=1,
+        )
+
+
+def _restart_at(limiter: RedisRateLimiter, policy: RatePolicySpec, since, at: float):
+    with patch("app.modules.rate_limit.limiter.time.time", return_value=at):
+        return limiter.restart_spacing([policy], since)
+
+
+def test_spacing_counts_from_the_send_not_from_the_grant(
+    limiter: RedisRateLimiter,
+) -> None:
+    policy = _mailbox_policy(
+        limit_value=50, window_seconds=86400, min_spacing_seconds=60
+    )
+    granted = _reserve_at(limiter, policy, 1000.0).granted_at
+    sent = _restart_at(limiter, policy, granted, 1048.0)
+    assert sent is not None and sent.timestamp() == 1048.0
+
+    with pytest.raises(RateLimitDenied) as refused:
+        _reserve_at(limiter, policy, 1062.0)
+    assert refused.value.denial.retry_after_seconds == pytest.approx(46.0)
+    _reserve_at(limiter, policy, 1108.0)
+
+
+def test_a_send_that_lost_its_turn_is_told_so(limiter: RedisRateLimiter) -> None:
+    policy = _mailbox_policy(
+        limit_value=50, window_seconds=86400, min_spacing_seconds=60
+    )
+    slow = _reserve_at(limiter, policy, 1000.0).granted_at
+    _reserve_at(limiter, policy, 1061.0)
+
+    assert _restart_at(limiter, policy, slow, 1062.0) is None
+    # The one that has the turn keeps its own time.
+    with pytest.raises(RateLimitDenied):
+        _reserve_at(limiter, policy, 1120.0)
+    _reserve_at(limiter, policy, 1121.0)
+
+
+def test_no_spacing_means_nothing_to_restart(limiter: RedisRateLimiter) -> None:
+    policy = _mailbox_policy(limit_value=50, window_seconds=86400)
+    granted = _reserve_at(limiter, policy, 1000.0).granted_at
+    assert _restart_at(limiter, policy, granted, 1001.0) is not None
+    _reserve_at(limiter, policy, 1001.0)
 
 
 def test_generation_mismatch_fails_closed(limiter: RedisRateLimiter) -> None:

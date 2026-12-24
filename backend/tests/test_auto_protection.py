@@ -153,7 +153,7 @@ class TestConfigurableAutoHold:
         evaluator.replies.insert_safety_hold.return_value = True
         with (
             patch.object(evaluator, "_counts", return_value=(sent, bounced)),
-            patch.object(evaluator, "_already_held", return_value=False),
+            patch.object(evaluator, "_held_or_released_today", return_value=False),
         ):
             result = evaluator.evaluate(
                 workspace_id=uuid.uuid4(), mailbox_id=uuid.uuid4()

@@ -104,7 +104,9 @@ def campaign_send(session_factory, w: World, message, attempt, provider: MagicMo
             patch("app.modules.sending.service.ProviderRegistry.get", return_value=provider),
             patch("app.modules.sending.service.decrypt_credentials", return_value={"access_token": "t", "refresh_token": "r"}),
         ):
-            return service._invoke_provider_and_finalize(attempt, ctx, ctx.mailbox_current_connection_generation)
+            return service._invoke_provider_and_finalize(
+                attempt, ctx, ctx.mailbox_current_connection_generation, policies=[], granted_at=datetime.now(UTC)
+            )
     finally:
         session.close()
 

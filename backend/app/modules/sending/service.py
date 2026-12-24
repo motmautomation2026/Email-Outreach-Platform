@@ -405,7 +405,13 @@ class SendingService:
         if fresh_ctx.retry_count > 0:
             record_retry_executed(fresh_ctx.mailbox_provider)
         return self._invoke_provider_and_finalize(
-            attempt_id, fresh_ctx, cred_gen, compliance, authorization_deadline=deadline
+            attempt_id,
+            fresh_ctx,
+            cred_gen,
+            compliance,
+            authorization_deadline=deadline,
+            policies=policies,
+            granted_at=reservation.granted_at,
         )
 
     def _free_slot(
@@ -628,6 +634,8 @@ class SendingService:
         compliance: ComplianceInfo | None = None,
         *,
         authorization_deadline: datetime | None = None,
+        policies: list[RatePolicySpec],
+        granted_at: datetime,
     ) -> SendOutcome:
         provider = ProviderRegistry.get(ctx.mailbox_provider)
 
@@ -673,6 +681,22 @@ class SendingService:
                 cc_addresses=ctx.cc_addresses,
                 bcc_addresses=ctx.bcc_addresses,
             )
+
+            # The steps above can take most of a minute. The mailbox's spacing counts
+            # from the email, not from the grant, or the next one follows too soon.
+            called_at = self.rate_limiter.restart_spacing(policies, granted_at)
+            if called_at is None:
+                logger.warning(
+                    "SEND_TURN_LOST message=%s mailbox=%s: another email of the "
+                    "mailbox went while this one was being prepared",
+                    ctx.message_id,
+                    ctx.mailbox_id,
+                )
+                raise _CredentialFailure(
+                    error_category="RATE_LIMIT",
+                    error_code="mailbox_turn_lost",
+                    message_status="RETRY_SCHEDULED",
+                )
         except Exception as exc:  # noqa: BLE001 -- the provider was not called
             failure = exc
             if not isinstance(failure, _CredentialFailure):
@@ -723,6 +747,14 @@ class SendingService:
                 error_category="NETWORK_ERROR",
                 error_code=type(exc).__name__,
             )
+
+        # The call itself can be slow too (SMTP connects and logs in inside it).
+        # shortcut: a call longer than the spacing can still overlap the next email;
+        # bound the providers' total call time if that is ever seen.
+        try:
+            self.rate_limiter.restart_spacing(policies, called_at)
+        except RateLimitUnavailable:
+            logger.warning("MAILBOX_SPACING_NOT_RESTARTED mailbox=%s", ctx.mailbox_id)
 
         return self._persist(
             ctx,

@@ -4,6 +4,7 @@ import json
 import logging
 import time
 import uuid
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -86,6 +87,9 @@ class RedisRateLimiter:
         )
         self._release_script = self._client.register_script(
             (_LUA_DIR / "release.lua").read_text(encoding="utf-8")
+        )
+        self._restart_spacing_script = self._client.register_script(
+            (_LUA_DIR / "restart_spacing.lua").read_text(encoding="utf-8")
         )
 
     def current_generation(self) -> int | None:
@@ -195,6 +199,41 @@ class RedisRateLimiter:
             expires_at=expires_at,
             scopes=scopes,
         )
+
+    def restart_spacing(
+        self, policies: Iterable[RatePolicySpec], since: datetime
+    ) -> datetime | None:
+        """Count the mailbox's spacing from now, not from `since` (when this send was
+        granted its turn, or last restarted it). None if another email of the mailbox
+        has been granted the turn meanwhile: this one must not go now. Mailbox scope
+        only; wider scopes pace grants, which many sends share."""
+        now_ms = int(time.time() * 1000)
+        spaced = [
+            (p, max(p.min_spacing_seconds, p.cooldown_seconds))
+            for p in policies
+            if p.kind == RateScopeKind.MAILBOX
+            and max(p.min_spacing_seconds, p.cooldown_seconds) > 0
+        ]
+        if spaced:
+            try:
+                kept = self._restart_spacing_script(
+                    keys=[
+                        key_builder.spacing_key(
+                            p.kind, p.scope_key, p.unit, p.window_seconds
+                        )
+                        for p, _ in spaced
+                    ],
+                    args=[
+                        now_ms,
+                        round(since.timestamp() * 1000),
+                        *(seconds for _, seconds in spaced),
+                    ],
+                )
+            except RedisError as exc:
+                raise RateLimitUnavailable("Redis unavailable pacing a send") from exc
+            if not kept:
+                return None
+        return datetime.fromtimestamp(now_ms / 1000, tz=UTC)
 
     def rolling_usage(self, policy: RatePolicySpec) -> list[datetime]:
         """When each unit now in a rolling window was granted, one entry per unit."""

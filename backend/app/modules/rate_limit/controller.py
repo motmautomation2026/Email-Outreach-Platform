@@ -169,6 +169,7 @@ class RateController:
             row["id"]: row for row in self.repository.list_open_tenant_policies()
         }
 
+        last_sent: dict[tuple[RateScopeKind, str, str, int], tuple[datetime, int]] = {}
         for row in debit_scopes:
             if row["rate_scope_id"] is not None:
                 source = rate_scopes_by_id.get(row["rate_scope_id"])
@@ -193,6 +194,17 @@ class RateController:
             else:
                 continue
 
+            # When the scope last sent, or its next email could follow within
+            # seconds of the last one.
+            spacing = max(
+                source.get("min_spacing_seconds") or 0,
+                source.get("cooldown_seconds") or 0,
+            )
+            if spacing:
+                key = (kind, scope_key, row["unit"], window_seconds)
+                sent, _ = last_sent.get(key, (row["authorized_at"], spacing))
+                last_sent[key] = (max(sent, row["authorized_at"]), spacing)
+
             # Only long windows are represented as a rolling-window sorted
             # set; short windows are continuously-refilling token buckets
             # and are deliberately NOT reconstructed from historical debits
@@ -215,3 +227,10 @@ class RateController:
             ]
             self._redis.zadd(bkey, dict.fromkeys(members, score))
             self._redis.expire(bkey, window_seconds * 2)
+
+        for key, (sent, spacing) in last_sent.items():
+            self._redis.set(
+                key_builder.spacing_key(*key),
+                int(sent.timestamp() * 1000),
+                ex=spacing * 2,
+            )

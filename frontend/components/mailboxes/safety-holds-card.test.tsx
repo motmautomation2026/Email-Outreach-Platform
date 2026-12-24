@@ -11,6 +11,7 @@ const { listSafetyHolds, releaseSafetyHold } = vi.hoisted(() => ({
 vi.mock("@/lib/safety-holds-api", () => ({ listSafetyHolds, releaseSafetyHold }));
 
 import { ApiError } from "@/lib/api-client";
+import { formatDateTime } from "@/lib/format";
 import { SafetyHoldsCard } from "./safety-holds-card";
 
 const BOUNCE_HOLD = {
@@ -88,6 +89,22 @@ describe("SafetyHoldsCard", () => {
     await waitFor(() =>
       expect(releaseSafetyHold).toHaveBeenCalledWith("ws-1", "mb-1", "hold-1"),
     );
+  });
+
+  it("says until when a release protects the mailbox from being paused again", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-24T04:39:00Z") });
+    try {
+      listSafetyHolds.mockResolvedValue([BOUNCE_HOLD]);
+      const user = userEvent.setup();
+      renderCard();
+
+      const dialog = await openRelease(user);
+      const until = formatDateTime("2026-12-25T00:00:00Z");
+      expect(dialog.getByText(new RegExp(`won't be paused for bounces again before ${until}`)))
+        .toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("releases nothing when the dialog is cancelled", async () => {
