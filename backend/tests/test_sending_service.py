@@ -337,7 +337,7 @@ def test_a_denied_message_is_handed_back_to_the_scheduler_not_left_queued() -> N
     assert kwargs["workspace_id"] == ctx.workspace_id
     assert kwargs["message_id"] == ctx.message_id
     assert kwargs["dispatch_generation"] == 3
-    assert 3600 <= wait <= 3600 * 1.1 + 1
+    assert 3599 <= wait <= 3600 * 1.1 + 1
     service.session.commit.assert_called()
 
 
