@@ -37,7 +37,7 @@ from app.modules.mailboxes.reply_capability import (
     ReplySyncStatus,
     reply_sync_status,
 )
-from app.modules.mailboxes.repository import MailboxRepository
+from app.modules.mailboxes.repository import MailboxRepository, _safe_set_role
 from app.modules.mailboxes.schemas import (
     DisconnectResponse,
     GmailConnectCompleteResponse,
@@ -53,7 +53,7 @@ from app.modules.mailboxes.schemas import (
     SmtpConnectResponse,
     SmtpUpdateRequest,
 )
-from app.modules.safety.holds_service import active_bounce_holds
+from app.modules.safety.holds_service import MailboxBounceHold, active_bounce_holds
 
 _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -64,7 +64,7 @@ class MailboxService:
 
     def list_mailboxes(self, workspace_id: UUID) -> list[MailboxListItem]:
         rows = self.repo.list_mailboxes(workspace_id)
-        holds = active_bounce_holds(self.repo.session, workspace_id)
+        holds = self._bounce_holds(workspace_id)
         return [
             MailboxListItem(
                 id=UUID(str(r["id"])),
@@ -84,6 +84,12 @@ class MailboxService:
             )
             for r in rows
         ]
+
+    def _bounce_holds(self, workspace_id: UUID) -> dict[UUID, MailboxBounceHold]:
+        # Reading a mailbox's connection leaves the transaction as app_connection,
+        # which may not read safety_holds (I-104).
+        _safe_set_role(self.repo.session, "app_api")
+        return active_bounce_holds(self.repo.session, workspace_id)
 
     def _reply_sync_status(
         self, workspace_id: UUID, r: Mapping[str, Any], conn: Mapping[str, Any] | None = None
@@ -147,7 +153,7 @@ class MailboxService:
             updated_at=r["updated_at"],
             smtp_config=smtp_config,
             bounce_hold=(
-                active_bounce_holds(self.repo.session, workspace_id).get(mailbox_id)
+                self._bounce_holds(workspace_id).get(mailbox_id)
                 if r["pending_safety_count"]
                 else None
             ),

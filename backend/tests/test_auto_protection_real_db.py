@@ -19,10 +19,11 @@ pytest.importorskip("pgserver")
 psycopg = pytest.importorskip("psycopg")
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker
 
 from app.api.deps import WorkspaceContext, get_db, get_workspace_context
+from app.core.crypto import encrypt_credentials
 from app.main import app
 from app.modules.notifications.service import NotificationService
 from app.modules.safety.evaluator import MailboxSafetyEvaluator
@@ -422,8 +423,29 @@ def client_as(session_factory):
     app.dependency_overrides.clear()
 
 
+def connect_mailbox(su, w: World) -> None:
+    """A live SMTP connection: reading it switches the transaction to app_connection."""
+    su.execute("SET session_replication_role = replica")
+    ciphertext, key_id, nonce = encrypt_credentials({"password": "x"}, w.ws, w.mailbox_id, "SMTP")
+    su.execute(
+        """INSERT INTO public.mailbox_connections
+           (workspace_id, mailbox_id, generation, auth_mechanism, credential_ciphertext,
+            encryption_key_id, nonce, protected_config)
+           VALUES (%s,%s,1,'SMTP_PASSWORD',%s,%s,%s,%s)""",
+        [w.ws, w.mailbox_id, ciphertext, key_id, nonce,
+         '{"host": "smtp.acme.test", "port": 587, "security_mode": "STARTTLS", "username": "sender"}'],
+    )
+    su.execute(
+        "UPDATE public.mailboxes SET connection_state='CONNECTED', provider_account_id=id::text, connected_generation=1, "
+        "current_connection_generation=1 WHERE id=%s",
+        [w.mailbox_id],
+    )
+    su.execute("SET session_replication_role = origin")
+
+
 def held_world(su, session_factory) -> tuple[World, uuid.UUID]:
     w = seed_world(su, running=False, members=1)
+    connect_mailbox(su, w)
     add_sent(su, w, sent=40, bounced=4)
     evaluate(session_factory, w)
     hold_id = scalar(su, "SELECT id FROM public.safety_holds WHERE workspace_id=%s", [w.ws])
@@ -531,6 +553,67 @@ class TestVisibility:
         assert item["bounce_hold"] is None and item["bounce_stats"] is None
         assert [m["bounce_hold"] for m in client.get(f"{base}/mailboxes").json()] == [None]
         assert client.get(f"{base}/campaigns/{mine.campaign_id}").status_code == 404
+
+
+class TestSafetyHoldRoles:
+    """I-104: each read runs as a role production lets read safety_holds."""
+
+    def test_the_test_database_grants_what_production_does(self, su):
+        # Production, read-only check 2026-12-24. A wider grant here would hide a read
+        # under the wrong role.
+        readers = {"app_api", "app_erasure", "app_worker_general", "app_worker_sync"}
+        granted = su.execute(
+            "SELECT rolname FROM pg_roles WHERE rolname LIKE 'app\\_%' "
+            "AND has_any_column_privilege(oid, 'public.safety_holds', 'SELECT')"
+        ).fetchall()
+        policies = su.execute(
+            "SELECT DISTINCT unnest(roles)::text FROM pg_policies "
+            "WHERE schemaname='public' AND tablename='safety_holds'"
+        ).fetchall()
+
+        assert {r[0] for r in granted} == readers
+        assert {r[0] for r in policies} == readers
+
+    def test_every_read_runs_as_a_role_that_may(self, su, session_factory, client_as):
+        roles: list[str] = []
+
+        def record(conn, cursor, statement, parameters, context, executemany):
+            if "public.safety_holds" in statement:
+                cursor.execute("SELECT current_user")
+                roles.append(cursor.fetchone()[0])
+
+        engine = session_factory.kw["bind"]
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            w = launched_world(su, session_factory)  # evaluator: check, hold, notify
+            assert set(roles) == {"app_worker_sync"}
+            assert len(hold_notifications(su, w)) == 2
+            roles.clear()
+            connect_mailbox(su, w)
+            client = client_as(w, w.manager, "MANAGER")
+            base = f"/api/v1/workspaces/{w.ws}"
+            for path in (
+                "mailboxes", f"mailboxes/{w.mailbox_id}", f"mailboxes/{w.mailbox_id}/safety-holds",
+                "campaigns", f"campaigns/{w.campaign_id}",
+            ):
+                assert client.get(f"{base}/{path}").status_code == 200, path
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+
+        assert roles == ["app_api"] * 5
+
+    def test_a_held_mailbox_can_still_be_edited(self, su, session_factory, client_as):
+        w, _ = held_world(su, session_factory)
+        client = client_as(w, w.manager, "MANAGER")
+        url = f"/api/v1/workspaces/{w.ws}/mailboxes/{w.mailbox_id}"
+
+        renamed = client.patch(url, json={"sender_display_name": "Ada", "signature_html": None})
+        with patch("app.modules.mailboxes.providers.smtp.SmtpProvider.validate_connection"):
+            moved = client.patch(f"{url}/smtp", json={"host": "smtp2.acme.test"})
+
+        assert (renamed.status_code, moved.status_code) == (200, 200)
+        assert moved.json()["smtp_config"]["host"] == "smtp2.acme.test"
+        assert moved.json()["bounce_hold"]["bounced"] == 4
 
 
 class TestHoldEndpoints:
