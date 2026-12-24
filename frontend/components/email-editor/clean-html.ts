@@ -1,6 +1,6 @@
 // I-100 / ADR-0029 decision 5: "Clean HTML" and the I-99 block-image rule for
 // bodies saved from the document editor.
-import { serializeBody, splitEmailDocument } from "@/components/email-editor/html-document";
+import { NON_TEXT_MARKUP, serializeBody, splitEmailDocument } from "@/components/email-editor/html-document";
 
 // --- I-99 block images ----------------------------------------------------------
 
@@ -61,6 +61,55 @@ const EMPTY_PARAGRAPH = /(<p(?:\s[^<>]*)?>)[ \t\r\n]*(<\/p>)/gi;
 // what is sent.
 export function visualBodyAsHtml(html: string): string {
   return styleBlockImages(html).replace(EMPTY_PARAGRAPH, "$1<br>$2");
+}
+
+// Leading and trailing blank lines go when an edited body is saved (I-103).
+// Works on the source, so everything between them keeps its bytes. Only at the
+// top level of the body; what a reader could see (a styled bar) is kept.
+const BLANK_TEXT = /^(?:\s|&nbsp;|&#160;|&#xa0;)*$/i;
+const BLANK_TAGS = /^(?:p|div|span|font|b|strong|i|em|u|o:p)$/;
+const DRAWS = /[\s;"'](?:min-)?height\s*:|background|border|padding/i;
+
+export function trimBlankEdges(html: string): string {
+  const { prefix, inner, suffix } = splitEmailDocument(html);
+  const classMayDraw = /<style\b/i.test(html);
+  const tokens: { start: number; end: number }[] = [];
+  let at = 0;
+  for (const match of inner.matchAll(NON_TEXT_MARKUP)) {
+    if (match.index > at) tokens.push({ start: at, end: match.index });
+    at = match.index + match[0].length;
+    tokens.push({ start: match.index, end: at });
+  }
+  if (at < inner.length) tokens.push({ start: at, end: inner.length });
+
+  // The last token of the blank run at one edge (null: none), or "all".
+  const blankRun = (list: typeof tokens, backwards: boolean) => {
+    const open: string[] = [];
+    let edge: { start: number; end: number } | null = null;
+    for (const token of list) {
+      const source = inner.slice(token.start, token.end);
+      if (BLANK_TEXT.test(source)) continue;
+      const [, slash, tag] = /^<(\/?)([a-z][^\s/>]*)/i.exec(source) ?? [];
+      const name = tag?.toLowerCase() ?? "";
+      if (name !== "br") {
+        if (!BLANK_TAGS.test(name)) return edge;
+        if (!slash && (DRAWS.test(source) || (classMayDraw && /\s(?:class|id)=/i.test(source)))) return edge;
+        if ((slash === "/") === backwards) {
+          open.push(name);
+          continue;
+        }
+        if (open.pop() !== name) return edge;
+      }
+      if (open.length === 0 && /^(?:p|div|br)$/.test(name)) edge = token;
+    }
+    return "all" as const;
+  };
+
+  const lead = blankRun(tokens, false);
+  if (lead === "all") return html; // nothing but blank lines: not ours to judge
+  const trail = blankRun(tokens.reverse(), true);
+  if (trail === "all") return html;
+  return prefix + inner.slice(lead?.end ?? 0, trail?.start ?? inner.length) + suffix;
 }
 
 // --- Clean HTML -------------------------------------------------------------------

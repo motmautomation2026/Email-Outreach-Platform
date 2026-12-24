@@ -1,7 +1,7 @@
 // I-100 / ADR-0029: the step dialog with NEXT_PUBLIC_NEW_EMAIL_EDITOR on.
 // Flag off is covered by the existing dialog tests (unchanged).
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const campaignsApi = vi.hoisted(() => ({
@@ -149,14 +149,32 @@ describe("EmailStepDialog with the document editor", () => {
   });
 
   it("a body edit of a VISUAL step saves HTML with the block-image styles and blank lines it was sent with", async () => {
-    setup(makeStep({ email_body_html: makeStep().email_body_html + "<p></p>" }));
+    setup(makeStep({ email_body_html: "<p></p>" + makeStep().email_body_html + "<p></p><p>Bye</p>" }));
     editInCodeView((html) => html.replace("Hi", "Hello"));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(campaignsApi.updateSequenceStep).toHaveBeenCalled());
     const payload = campaignsApi.updateSequenceStep.mock.calls[0][3];
     expect(payload.email_editor_mode).toBe("HTML");
     expect(payload.email_body_html).toBe(
-      `<p>Hello {{first_name}}</p><p><img src="cid:a" width="600" style="${BLOCK}"><img src="cid:b" width="600" style="${BLOCK}"></p><p><br></p>`,
+      `<p>Hello {{first_name}}</p><p><img src="cid:a" width="600" style="${BLOCK}"><img src="cid:b" width="600" style="${BLOCK}"></p><p><br></p><p>Bye</p>`,
+    );
+  });
+
+  it("trims blank lines around the body only when an edited body is saved (I-103)", async () => {
+    const body = "<p></p><p></p><div>Dear {{first_name}} ,</div><p></p><div>We make coils.</div><p><br></p>";
+    setup(makeStep({ email_body_html: body, email_editor_mode: "HTML" }));
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "New subject" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(campaignsApi.updateSequenceStep).toHaveBeenCalledTimes(1));
+    expect(campaignsApi.updateSequenceStep.mock.calls[0][3].email_body_html).toBe(body);
+    cleanup();
+    setup(makeStep({ email_body_html: body, email_editor_mode: "HTML" }));
+    editInCodeView((html) => html.replace("coils", "slitters"));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(campaignsApi.updateSequenceStep).toHaveBeenCalledTimes(2));
+    expect(campaignsApi.updateSequenceStep.mock.calls[1][3].email_body_html).toBe(
+      "<div>Dear {{first_name}} ,</div><p></p><div>We make slitters.</div>",
     );
   });
 

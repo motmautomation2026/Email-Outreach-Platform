@@ -200,6 +200,56 @@ test("typing into an empty body starts on the placeholder's line and saves no ex
   expect((await lastSavedBody()).email_body_html).toBe("<p>Hello</p>");
 });
 
+const SPACING = {
+  fragment:
+    '<p></p><p> </p><h2 class="m">Offer</h2><p class="m">One</p><p></p><p class="m">Two</p><p><br></p><p>&nbsp;</p>' +
+    '<div class="m">Three</div><div></div><div class="m">Four</div><p style="margin:0;font-size:20px"></p><p class="m">Five</p>',
+  document:
+    '<!DOCTYPE html><html><head><style>body{margin:30px;font:18px/2 Georgia}p{margin:0 0 5px}</style></head><body>' +
+    '<p class="m">One</p><p></p><p class="m">Two</p><p> </p><div class="m">Three</div></body></html>',
+};
+for (const [name, html] of Object.entries(SPACING)) {
+  test(`the editor and the preview space blank lines the same (${name}, I-103)`, async ({ page }) => {
+    const dialog = await openStep2(page);
+    await dialog.getByRole("button", { name: "Code view" }).click();
+    await dialog.getByLabel("HTML source").fill(html);
+    await dialog.getByRole("button", { name: "Back to the editor" }).click();
+    await dialog.getByRole("button", { name: "Preview", exact: true }).click();
+    const boxes = async (title: string) => {
+      const frame = dialog.locator(`iframe[title="${title}"]`);
+      const marks = dialog.frameLocator(`iframe[title="${title}"]`).locator(".m");
+      await expect(marks.last()).toBeVisible();
+      const top = (await frame.boundingBox())!.y;
+      const out: number[][] = [];
+      for (const mark of await marks.all()) {
+        const box = (await mark.boundingBox())!;
+        out.push([box.y - top, box.height].map((n) => Math.round(n * 10) / 10));
+      }
+      return out;
+    };
+    const editor = await boxes("Email body");
+    expect(editor.length).toBeGreaterThan(2);
+    await expect(async () => expect(await boxes("Email preview")).toEqual(editor)).toPass({ timeout: 10_000 });
+  });
+}
+
+test("select all and paste replaces the text without leaving empty lines (I-103)", async ({ page }) => {
+  const dialog = await openStep2(page);
+  await dialog.getByRole("button", { name: "Code view" }).click();
+  await dialog.getByLabel("HTML source").fill("<p>One</p><p>Two</p><p>Three</p>");
+  await dialog.getByRole("button", { name: "Back to the editor" }).click();
+  await dialog.frameLocator('iframe[title="Email body"]').getByText("Two").click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.evaluate(() => {
+    const frame = document.querySelector<HTMLIFrameElement>('iframe[title="Email body"]')!;
+    const data = new DataTransfer();
+    data.setData("text/html", "<!--StartFragment--><div>Dear Sam ,</div><p></p><div>Bye</div><!--EndFragment-->");
+    frame.contentDocument!.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  });
+  await save(dialog);
+  expect((await lastSavedBody()).email_body_html).toBe("<div>Dear Sam ,</div><p></p><div>Bye</div>");
+});
+
 test("typing in a 50 KB email stays fast", async ({ page }) => {
   const dialog = await openStep2(page);
   let large = "";

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { AlertTriangle, ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import * as React from "react";
 
+import { emailBaseCss } from "@/components/email-editor/html-document";
 import type {
   PreviewRecipient,
   PreviewState,
@@ -33,12 +34,9 @@ type Props = {
 };
 
 export function buildSrcDoc(bodyHtml: string) {
-  // A full email document is shown as it is sent, not inside our defaults.
-  if (/^\s*(?:<!doctype\b|<html\b)/i.test(bodyHtml)) return bodyHtml;
-  return `<!doctype html><html><head><meta charset="utf-8"><style>
-body{margin:16px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#0f172a}
-img{max-width:100%;height:auto}p{margin:0 0 .75em}
-</style></head><body>${bodyHtml}</body></html>`;
+  const css = emailBaseCss(bodyHtml);
+  if (!css) return bodyHtml;
+  return `<!doctype html><html><head><meta charset="utf-8"><style>${css}</style></head><body>${bodyHtml}</body></html>`;
 }
 
 export function EmailPreviewPane({

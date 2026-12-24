@@ -476,6 +476,17 @@ async function route(req, res) {
     }
   }
 
+  // The preview: the body with the backend's I-83 rule (an empty <p> gets a <br>).
+  if (rest.endsWith("/templates/preview") && method === "POST") {
+    return json(res, 200, {
+      subject: payload.subject,
+      body_html: payload.body_html.replace(/(<p(?:\s[^<>]*)?>)[ \t\r\n]*(<\/p>)/gi, "$1<br>$2"),
+      preheader: "",
+      detected_variables: [],
+      missing_variables: [],
+    });
+  }
+
   // --- sequence
   if (rest === `${campaignPrefix}/sequence` && method === "GET") return json(res, 200, sequenceOut());
   if (rest === `${campaignPrefix}/sequence/preview-recipients`) {

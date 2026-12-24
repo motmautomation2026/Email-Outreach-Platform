@@ -4,13 +4,14 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import * as React from "react";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import {
   DocumentEmailEditor,
   UNSUBSCRIBE_LINK_HTML,
 } from "@/components/email-editor/document-email-editor";
+import { buildSrcDoc } from "@/components/email-editor/email-preview-pane";
 import { editableTextNodes } from "@/components/email-editor/html-document";
 import type { EmailBodyEditorHandle } from "@/components/email-editor/rich-text-editor";
 
@@ -52,6 +53,17 @@ function caretAfter(doc: Document, text: string) {
   const at = node.data.indexOf(text) + text.length;
   range.setStart(node, at);
   range.collapse(true);
+  doc.getSelection()!.removeAllRanges();
+  doc.getSelection()!.addRange(range);
+  fireEvent(doc, new Event("selectionchange"));
+}
+
+// Selects from the start of the text `from` to the end of the text `to`.
+function select(doc: Document, from: string, to: string) {
+  const nodes = editableTextNodes(doc.body);
+  const range = doc.createRange();
+  range.setStart(nodes.find((n) => n.data === from)!, 0);
+  range.setEnd(nodes.find((n) => n.data === to)!, to.length);
   doc.getSelection()!.removeAllRanges();
   doc.getSelection()!.addRange(range);
   fireEvent(doc, new Event("selectionchange"));
@@ -177,6 +189,70 @@ describe("DocumentEmailEditor", () => {
     expect(blank.doc.body.innerHTML).toBe("<p><br></p>");
     fireEvent.blur(blank.doc.defaultView!);
     expect(blank.onChange).not.toHaveBeenCalled(); // still blank: unchanged
+  });
+
+  it("focus and blur never add a second empty <p>", () => {
+    const { doc, onChange } = setup("");
+    for (let i = 0; i < 3; i++) {
+      fireEvent.focus(doc.body);
+      fireEvent.input(doc.body);
+      fireEvent.blur(doc.defaultView!);
+    }
+    expect(doc.body.innerHTML).toBe("<p><br></p>");
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("a paste or insert into an empty body replaces the placeholder <p>", () => {
+    const pasted = setup("");
+    fireEvent.focus(pasted.doc.body);
+    paste(pasted.doc, { "text/html": "<!--StartFragment--><div>Dear Sam</div><!--EndFragment-->" });
+    expect(pasted.last()).toBe("<div>Dear Sam</div>");
+    cleanup();
+    const image = setup("");
+    fireEvent.focus(image.doc.body);
+    act(() => image.ref.current!.insertImage("a@outly", "a.jpg", undefined, 1600));
+    expect(image.last()).toMatch(/^<p><img [^>]*><\/p>$/);
+    cleanup();
+    const link = setup("");
+    fireEvent.focus(link.doc.body);
+    fireEvent.click(toolbar().getByRole("button", { name: "Insert unsubscribe link" }));
+    expect(link.last()).toBe(`<p>${UNSUBSCRIBE_LINK_HTML}</p>`);
+  });
+
+  it("a paste over the whole selected text leaves no empty <p> behind", () => {
+    const { doc, last } = setup("<p>One</p><p>Two</p><p>Three</p>");
+    select(doc, "One", "Three");
+    paste(doc, { "text/html": "<div>Dear Sam</div>" });
+    expect(last()).toBe("<div>Dear Sam</div>");
+    fireEvent.keyDown(doc.body, { key: "z", ctrlKey: true });
+    expect(last()).toBe("<p>One</p><p>Two</p><p>Three</p>");
+  });
+
+  it("a paste over some lines leaves no empty <p>, and keeps blank lines around it", () => {
+    const { doc, last } = setup("<p>Top</p><p><br></p><p>One</p><p>Two</p><p><br></p><p>End</p>");
+    select(doc, "One", "Two");
+    paste(doc, { "text/html": "<div>New</div>" });
+    expect(last()).toBe("<p>Top</p><p><br></p><div>New</div><p><br></p><p>End</p>");
+  });
+
+  it("an inline insert over selected lines stays in its line", () => {
+    const { doc, last } = setup("<p>Top</p><p>One</p><p>Two</p>");
+    select(doc, "One", "Two");
+    fireEvent.click(toolbar().getByRole("button", { name: "Insert unsubscribe link" }));
+    expect(last()).toBe(`<p>Top</p><p>${UNSUBSCRIBE_LINK_HTML}</p>`);
+  });
+
+  it("uses the preview's base styles, and none for a full email document", () => {
+    const { doc } = setup("<p>A</p><p></p><p>B</p>");
+    const base = doc.head.querySelector("style[data-outly-editor=base]")!.textContent!;
+    expect(base).toContain("p{margin:");
+    expect(buildSrcDoc("<p>A</p>")).toContain(`<style>${base}</style>`);
+    cleanup();
+    const full = setup(fixture("email-html", "mailchimp-responsive.html"));
+    expect(full.doc.head.querySelector("style[data-outly-editor=base]")).toBeNull();
+    // The editor's own CSS never sets a margin, padding, font or line height.
+    const own = full.doc.head.querySelector("style[data-outly-editor=tools]")!.textContent!;
+    expect(own).not.toMatch(/margin|padding|font|line-height/);
   });
 
   it("does not touch a stored body without blocks when it is focused", () => {

@@ -46,6 +46,16 @@ export function splitEmailDocument(html: string): SplitDocument {
   return { prefix: html.slice(0, start), inner: html.slice(start, close), suffix: html.slice(close) };
 }
 
+// The one base stylesheet of the editor and the preview (I-103), so spacing is
+// the same in both. None for a full email document: it is shown as it is sent.
+export function emailBaseCss(html: string): string {
+  if (/^\s*(?:<!doctype\b|<html\b)/i.test(html)) return "";
+  return `
+body{margin:0;padding:16px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#0f172a;overflow-wrap:break-word}
+img{max-width:100%;height:auto}p{margin:0 0 .75em}
+`;
+}
+
 export type EmailSession = SplitDocument & {
   // Source offsets of each text run of `inner`, in document order, or null when
   // they do not line up 1:1 with the DOM's text nodes (then every edit is saved

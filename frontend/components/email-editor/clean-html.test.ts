@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { cleanEmailHtml, styleBlockImages, visualBodyAsHtml } from "@/components/email-editor/clean-html";
+import { cleanEmailHtml, styleBlockImages, trimBlankEdges, visualBodyAsHtml } from "@/components/email-editor/clean-html";
 
 const fixture = (dir: string, name: string) =>
   readFileSync(path.resolve(__dirname, "../../../tests/fixtures", dir, name), "utf8");
@@ -118,5 +118,32 @@ describe("cleanEmailHtml", () => {
         expect(cleaned.match(re)?.length ?? 0).toBe(html.match(re)?.length ?? 0);
       }
     }
+  });
+});
+
+describe("trimBlankEdges (I-103)", () => {
+  it.each([
+    ["<p></p><p></p><div>Dear {{first_name}} ,</div><div>Hi</div>", "<div>Dear {{first_name}} ,</div><div>Hi</div>"],
+    ["<p>A</p><p><br></p>\n<p>&nbsp;</p><br/><div>\u00a0</div>", "<p>A</p>"],
+    ['<div dir="ltr"><p style="margin:0;line-height:1.5"><span><br></span></p></div><p>A</p>', "<p>A</p>"],
+    ["Hi<br>there<br>", "Hi<br>there"],
+    // The document wrapper stays.
+    ["<html><body><p></p><p>A</p><p></p></body></html>", "<html><body><p>A</p></body></html>"],
+  ])("trims %s", (html, expected) => {
+    expect(trimBlankEdges(html)).toBe(expected);
+  });
+
+  it.each([
+    "<p>A</p><p></p><p><br></p><p>&nbsp;</p><br><p>B</p>", // I-83: blank lines between content
+    "\n<p>A</p>\n", // whitespace alone is not a blank line
+    "&nbsp;A",
+    '<div style="height:20px;background:#c00"></div><p>A</p>', // drawn, though empty
+    '<style>.bar{height:9px}</style><p>A</p><div class="bar"></div>',
+    "<p><!--[if mso]>x<![endif]--></p><p>A</p>",
+    '<p><img src="cid:a"></p><p>A</p><table><tr><td></td></tr></table>',
+    "<p></p><p><br></p>", // nothing but blank lines
+    "",
+  ])("keeps %s", (html) => {
+    expect(trimBlankEdges(html)).toBe(html);
   });
 });

@@ -51,6 +51,7 @@ import {
 import { EmojiPicker } from "@/components/email-editor/emoji-picker";
 import { HtmlCodeEditor } from "@/components/email-editor/html-code-editor";
 import {
+  emailBaseCss,
   encodeText,
   loadEmail,
   serializeEmail,
@@ -70,14 +71,33 @@ const BLOCK_IMAGE_STYLE = "display:block;max-width:100%;height:auto;border:0";
 // and when the editor loses focus (before a click on Save lands).
 const COMMIT_DELAY_MS = 250;
 
-// Only inside the editor's own document; never part of the saved HTML.
 // Body children that already make the first line a block.
 const BLOCKS = "p, div, li, ul, ol, table, img, hr, h1, h2, h3, h4, h5, h6, blockquote, center, pre";
 
+// What a body or line without text can still show.
+const VISIBLE = "img, table, hr";
+
+const isBlankBody = (d: Document) => !d.body.textContent?.trim() && !d.body.querySelector(VISIBLE);
+
+// The outermost line block around `node` that shows nothing, or null.
+function blankLine(node: Node): Element | null {
+  let found: Element | null = null;
+  let el = node.nodeType === 1 ? (node as Element) : node.parentElement;
+  for (; el && !/^(BODY|T[DH]|LI)$/.test(el.tagName); el = el.parentElement) {
+    if (el.textContent?.trim() || el.querySelector(VISIBLE)) break;
+    if (/^(P|DIV|H[1-6])$/.test(el.tagName)) found = el;
+  }
+  return found;
+}
+
+// Only inside the editor's own document, next to emailBaseCss; never part of
+// the saved HTML. Nothing here may change the email's spacing. An empty <p> is
+// one line high, as the preview and the sent email show it (I-83 adds a <br>);
+// an empty <div> has no height there, so none here.
 const EDITOR_CSS = `
-html{height:100%}
-body{margin:0;padding:16px;min-height:calc(100% - 32px);font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#0f172a;overflow-wrap:break-word}
+body{min-height:calc(100vh - 32px)}
 body:focus{outline:none}
+p:not(:has(*)){min-height:1lh}
 img[data-outly-selected]{outline:2px solid #4f46e5;outline-offset:1px}
 `;
 
@@ -254,18 +274,17 @@ export const DocumentEmailEditor = React.forwardRef<EmailBodyEditorHandle, Props
     }, [commit]);
 
     function markEmpty(d: Document): boolean {
-      const empty = !d.body.textContent?.trim() && !d.body.querySelector("img, table, hr");
+      const empty = isBlankBody(d);
       const frame = frameRef.current;
       if (!empty || !frame) {
         setHint(null);
         return empty;
       }
       // On the first line's text: the first block's box, or (no block yet) the
-      // body's padding plus a paragraph's 1em top margin, where the seeded
-      // <p> will put it.
+      // body's padding, where the seeded <p> will put it.
       const style = d.defaultView?.getComputedStyle(d.body);
       const first = d.body.firstElementChild?.getBoundingClientRect();
-      const top = first ? first.top : parseFloat(style?.paddingTop || "0") + parseFloat(style?.fontSize || "0");
+      const top = first ? first.top : parseFloat(style?.paddingTop || "0");
       const left = first ? first.left : parseFloat(style?.paddingLeft || "0");
       setHint({ top: frame.offsetTop + top, left: frame.offsetLeft + left });
       return empty;
@@ -314,10 +333,16 @@ export const DocumentEmailEditor = React.forwardRef<EmailBodyEditorHandle, Props
         rangeRef.current = null;
         blankRef.current = null;
         setImage(null);
-        const style = d.createElement("style");
-        style.setAttribute("data-outly-editor", "");
-        style.textContent = EDITOR_CSS;
-        d.head.appendChild(style);
+        // The base first, like in the preview: the email's own styles win.
+        const addStyle = (name: string, css: string) => {
+          const style = d.createElement("style");
+          style.setAttribute("data-outly-editor", name);
+          style.textContent = css;
+          return style;
+        };
+        const base = emailBaseCss(html);
+        if (base) d.head.prepend(addStyle("base", base));
+        d.head.appendChild(addStyle("tools", EDITOR_CSS));
         d.body.contentEditable = readOnlyRef.current ? "false" : "true";
         d.body.setAttribute("role", "textbox");
         d.body.setAttribute("aria-multiline", "true");
@@ -336,7 +361,9 @@ export const DocumentEmailEditor = React.forwardRef<EmailBodyEditorHandle, Props
           commitSoon();
         });
         const onFocus = () => {
-          if (d.activeElement === d.body) seedParagraph(d);
+          if (d.activeElement !== d.body) return;
+          seedParagraph(d);
+          markEmpty(d);
         };
         d.body.addEventListener("focus", onFocus);
         // WebKit: the body is already the frame's active element, so a click
@@ -436,10 +463,30 @@ export const DocumentEmailEditor = React.forwardRef<EmailBodyEditorHandle, Props
         range.selectNodeContents(d.body);
         range.collapse(false);
       }
+      const block = /<(p|div|table|ul|ol|h[1-6]|blockquote|center|hr)\b/i.test(html);
+      const { startContainer, endContainer } = range;
+      const wasBlank = blankLine(endContainer);
       range.deleteContents();
+      if (isBlankBody(d)) {
+        // Only the placeholder <p>, or everything was selected: replaced.
+        d.body.textContent = "";
+        range.selectNodeContents(d.body);
+        if (!block) html = `<p>${html}</p>`;
+      } else {
+        // Deleting across lines leaves the first and last one as empty <p>s
+        // (I-103). A block takes an empty line's place; text goes into it.
+        const from = blankLine(startContainer);
+        const to = blankLine(endContainer);
+        if (to !== from && to !== wasBlank) to?.remove();
+        if (block) from?.remove();
+        else if (from && !from.contains(range.startContainer)) {
+          range.setStart(startContainer, 0);
+          range.collapse(true);
+        }
+      }
       // A block can't sit inside a paragraph (it would re-parse elsewhere):
       // it goes after that paragraph.
-      if (/<(p|div|table|ul|ol|h[1-6]|blockquote|center|hr)\b/i.test(html)) {
+      if (block) {
         const start = range.startContainer;
         const host = start.nodeType === 1 ? (start as Element) : start.parentElement;
         const paragraph = host?.closest("p, h1, h2, h3, h4, h5, h6");
@@ -479,8 +526,7 @@ export const DocumentEmailEditor = React.forwardRef<EmailBodyEditorHandle, Props
         return;
       }
       const d = doc();
-      const empty = d ? !d.body.textContent?.trim() && !d.body.querySelector("img, table") : false;
-      if (empty) {
+      if (d && isBlankBody(d)) {
         // The paste is the whole email: keep it exactly, <head> and all.
         const whole = mapMergeTags(source || clipboardFragment(html));
         undoRef.current = { before: shownRef.current ?? "", after: whole };
