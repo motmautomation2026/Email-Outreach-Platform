@@ -5,6 +5,11 @@ import { useParams, usePathname } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ArrowLeft, Send, Sparkles } from "lucide-react";
 
+import {
+  bounceRateClass,
+  bounceRateHint,
+  CampaignBounceHoldAlert,
+} from "@/components/campaigns/campaign-bounces";
 import { CampaignRunControls } from "@/components/campaigns/campaign-run-controls";
 import { PlanningRetryBanner } from "@/components/campaigns/planning-retry-banner";
 import { SheetSyncButton } from "@/components/campaigns/sheet-sync-button";
@@ -138,6 +143,22 @@ export default function CampaignLayout({ children }: { children: React.ReactNode
                 {campaign.description && (
                   <p className="mt-1 max-w-3xl text-sm text-slate-500">{campaign.description}</p>
                 )}
+                {campaign.bounce_stats && (
+                  <p
+                    className="mt-1 w-fit text-sm text-slate-500"
+                    title={bounceRateHint(campaign.bounce_stats)}
+                  >
+                    Bounce rate{" "}
+                    <span
+                      className={cn(
+                        "font-bold tabular-nums",
+                        bounceRateClass(campaign.bounce_stats.bounce_rate),
+                      )}
+                    >
+                      {campaign.bounce_stats.bounce_rate.toFixed(1)}%
+                    </span>
+                  </p>
+                )}
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -149,6 +170,12 @@ export default function CampaignLayout({ children }: { children: React.ReactNode
           <div className="max-w-3xl px-4 empty:hidden sm:px-5 [&:not(:empty)]:pb-4">
             <PlanningRetryBanner campaign={campaign} />
           </div>
+
+          {campaign.bounce_hold && (
+            <div className="max-w-3xl px-4 pb-4 sm:px-5">
+              <CampaignBounceHoldAlert hold={campaign.bounce_hold} />
+            </div>
+          )}
 
           {campaign.status === "PAUSED" && (
             <div className="max-w-3xl px-4 pb-4 sm:px-5">

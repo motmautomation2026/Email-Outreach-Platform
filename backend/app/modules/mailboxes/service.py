@@ -53,6 +53,7 @@ from app.modules.mailboxes.schemas import (
     SmtpConnectResponse,
     SmtpUpdateRequest,
 )
+from app.modules.safety.holds_service import active_bounce_holds
 
 _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -63,6 +64,7 @@ class MailboxService:
 
     def list_mailboxes(self, workspace_id: UUID) -> list[MailboxListItem]:
         rows = self.repo.list_mailboxes(workspace_id)
+        holds = active_bounce_holds(self.repo.session, workspace_id)
         return [
             MailboxListItem(
                 id=UUID(str(r["id"])),
@@ -78,6 +80,7 @@ class MailboxService:
                 created_at=r["created_at"],
                 updated_at=r["updated_at"],
                 reply_sync_status=self._reply_sync_status(workspace_id, r).value,
+                bounce_hold=holds.get(UUID(str(r["id"]))),
             )
             for r in rows
         ]
@@ -143,6 +146,11 @@ class MailboxService:
             created_at=r["created_at"],
             updated_at=r["updated_at"],
             smtp_config=smtp_config,
+            bounce_hold=(
+                active_bounce_holds(self.repo.session, workspace_id).get(mailbox_id)
+                if r["pending_safety_count"]
+                else None
+            ),
             reply_sync_status=reply_status.value,
         )
 

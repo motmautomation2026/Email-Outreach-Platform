@@ -15,6 +15,12 @@ import {
   Trash2,
 } from "lucide-react";
 
+import {
+  bounceRateClass,
+  bounceRateHint,
+  heldMailboxesText,
+  waitingText,
+} from "@/components/campaigns/campaign-bounces";
 import { CampaignTypeBadge } from "@/components/campaigns/campaign-type-badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -30,12 +36,22 @@ import { formatDateTime, formatNumber, formatRelativeTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { CampaignListItem } from "@/types/domain";
 
-function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) {
+function Stat({
+  label,
+  value,
+  hint,
+  valueClass = "text-slate-900",
+}: {
+  label: string;
+  value: string;
+  hint?: string;
+  valueClass?: string;
+}) {
   return (
     // dt/dd stay in semantic order; the value is shown above its label.
     <div className="flex min-w-0 flex-col-reverse" title={hint}>
       <dt className="truncate text-xs text-slate-500">{label}</dt>
-      <dd className="text-base font-bold tabular-nums leading-6 text-slate-900">{value}</dd>
+      <dd className={cn("text-base font-bold tabular-nums leading-6", valueClass)}>{value}</dd>
     </div>
   );
 }
@@ -55,11 +71,13 @@ function CampaignStats({ campaign }: { campaign: CampaignListItem }) {
     return <StatsNote>Performance metrics are unavailable right now.</StatsNote>;
   }
 
+  const bounces = campaign.bounce_stats;
   const ofEmailed = `of ${formatNumber(stats.leads_emailed)} lead${stats.leads_emailed === 1 ? "" : "s"} emailed`;
 
   return (
-    // Always four slots, so each figure sits in the same place on every row.
-    <dl className="grid grid-cols-4 gap-4 sm:divide-x sm:divide-slate-100 sm:[&>div:not(:first-child)]:pl-4">
+    // Open rate, which not every campaign has, comes last: each figure sits in the
+    // same place on every row.
+    <dl className="grid grid-cols-3 gap-4 sm:grid-cols-5 sm:divide-x sm:divide-slate-100 sm:[&>div:not(:first-child)]:pl-4">
       <Stat
         label="In campaign"
         value={formatNumber(stats.in_campaign)}
@@ -71,15 +89,19 @@ function CampaignStats({ campaign }: { campaign: CampaignListItem }) {
         value={`${stats.reply_rate.toFixed(1)}%`}
         hint={`${formatNumber(stats.replied)} replied, ${ofEmailed}`}
       />
+      <Stat
+        label="Bounce rate"
+        value={bounces ? `${bounces.bounce_rate.toFixed(1)}%` : "–"}
+        hint={bounces ? bounceRateHint(bounces) : "Nothing sent yet"}
+        valueClass={bounces ? bounceRateClass(bounces.bounce_rate) : undefined}
+      />
       {stats.open_tracking_supported ? (
         <Stat
           label="Open rate"
           value={`${stats.open_rate.toFixed(1)}%`}
           hint={`${formatNumber(stats.opened)} opened, ${ofEmailed}`}
         />
-      ) : (
-        <Stat label="Bounced" value={formatNumber(stats.bounced)} hint="Sent emails that bounced" />
-      )}
+      ) : null}
     </dl>
   );
 }
@@ -347,13 +369,19 @@ export function CampaignCard({
               <span className="min-w-0 truncate">{campaign.description}</span>
             ) : null}
           </p>
+          {campaign.bounce_hold ? (
+            <p className="mt-1 text-[13px] font-medium text-red-700">
+              Sending paused: {heldMailboxesText(campaign.bounce_hold)} ·{" "}
+              {waitingText(campaign.bounce_hold)}
+            </p>
+          ) : null}
         </div>
       </div>
 
       <div
         className={cn(
           "col-span-2 row-start-2 border-t border-slate-100 pt-3.5",
-          "xl:col-span-1 xl:col-start-2 xl:row-start-1 xl:w-[23rem] xl:border-t-0 xl:pt-0",
+          "xl:col-span-1 xl:col-start-2 xl:row-start-1 xl:w-[28rem] xl:border-t-0 xl:pt-0",
         )}
       >
         <CampaignStats campaign={campaign} />

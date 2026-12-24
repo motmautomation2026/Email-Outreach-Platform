@@ -591,6 +591,71 @@ class SendingRepository:
         )
         return result.rowcount > 0
 
+    def lock_mailbox_slots(self, *, workspace_id: UUID, mailbox_id: UUID) -> None:
+        """One deferral of a mailbox at a time, until commit: two workers reading
+        the same free slot would both take it."""
+        _safe_set_role(self.session, "app_worker_send")
+        _safe_set_workspace(self.session, workspace_id)
+        self.session.execute(
+            text(
+                "SELECT pg_catalog.pg_advisory_xact_lock("
+                "pg_catalog.hashtextextended('mailbox_slots:' || :mid, 0))"
+            ),
+            {"mid": str(mailbox_id)},
+        )
+
+    def list_mailbox_planned_sends(
+        self, *, workspace_id: UUID, mailbox_id: UUID, after: datetime
+    ) -> list[tuple[datetime, int]]:
+        """(due time, recipients) of the mailbox's emails still to come. Paused
+        campaigns and messages awaiting a resume reconcile are left out: they
+        cannot send at that time and are re-timed when the campaign resumes.
+        shortcut: no (mailbox_id, due_at) index, scans the future part of
+        messages_due_idx; add one if hundreds of thousands of messages wait."""
+        rows = self.session.execute(
+            text(
+                """
+                SELECT m.due_at,
+                       1 + cardinality(m.cc_addresses) + cardinality(m.bcc_addresses)
+                FROM public.messages m
+                LEFT JOIN public.campaigns c
+                  ON c.workspace_id = m.workspace_id AND c.id = m.campaign_id
+                WHERE m.workspace_id = :ws AND m.mailbox_id = :mbid
+                  AND m.status IN ('SCHEDULED', 'RETRY_SCHEDULED')
+                  AND m.due_at > :after
+                  AND (m.purpose <> 'CAMPAIGN'
+                       OR (c.status IN ('RUNNING', 'SCHEDULED')
+                           AND m.schedule_generation = c.schedule_generation))
+                """
+            ),
+            {"ws": str(workspace_id), "mbid": str(mailbox_id), "after": after},
+        ).all()
+        return [(due_at, int(units)) for due_at, units in rows]
+
+    def get_sending_window(
+        self, *, workspace_id: UUID, campaign_id: UUID
+    ) -> dict[str, Any] | None:
+        """The campaign's current window, as project_into_window takes it."""
+        row = (
+            self.session.execute(
+                text(
+                    """
+                    SELECT sv.timezone, sv.weekday_set, sv.window_start_local,
+                           sv.window_end_local
+                    FROM public.campaigns c
+                    JOIN public.campaign_settings_versions sv
+                      ON sv.workspace_id = c.workspace_id
+                     AND sv.id = c.current_settings_id
+                    WHERE c.workspace_id = :ws AND c.id = :cid
+                    """
+                ),
+                {"ws": str(workspace_id), "cid": str(campaign_id)},
+            )
+            .mappings()
+            .first()
+        )
+        return dict(row) if row else None
+
     def defer_for_capacity(
         self,
         *,

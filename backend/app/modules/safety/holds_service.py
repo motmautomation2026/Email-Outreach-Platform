@@ -8,6 +8,7 @@ release is recorded in the audit log.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -19,7 +20,13 @@ from sqlalchemy.orm import Session
 from app.api.deps import WorkspaceContext
 from app.core.audit import record_user_audit
 from app.core.errors import AppError
-from app.modules.safety.evaluator import AUTO_BOUNCE_PREFIX
+from app.modules.safety.bounce_reasons import BounceReason, tally, top_reasons
+from app.modules.safety.bounce_stats import mailbox_bounce_rows
+from app.modules.safety.evaluator import (
+    AUTO_BOUNCE_PREFIX,
+    EVALUATION_WINDOW,
+    hold_numbers,
+)
 
 HoldKind = Literal["HIGH_BOUNCE_RATE", "RESYNC", "OTHER"]
 _RESYNC_PREFIX = "resync:"
@@ -40,6 +47,112 @@ class SafetyHoldOut(BaseModel):
     reason: str
     created_at: datetime
     resolved_at: datetime | None = None
+    # HIGH_BOUNCE_RATE only: the numbers the hold was placed on, and what the
+    # bounces of those seven days said (filled in by the listing).
+    bounce_rate: float | None = None
+    bounced: int | None = None
+    sent: int | None = None
+    top_reasons: list[BounceReason] = []
+
+
+class MailboxBounceHold(BaseModel):
+    """The active bounce hold, as the mailbox badge shows it. The numbers are None
+    if the hold's text does not state them."""
+
+    held_at: datetime
+    bounce_rate: float | None = None
+    bounced: int | None = None
+    sent: int | None = None
+
+
+class HeldMailbox(BaseModel):
+    id: UUID
+    email_address: str
+
+
+class CampaignBounceHold(BaseModel):
+    mailboxes: list[HeldMailbox]
+    waiting: int  # unsent emails of the campaign behind those mailboxes
+
+
+def _numbers(reason: str) -> dict[str, Any]:
+    numbers = hold_numbers(reason)
+    if numbers is None:
+        return {}
+    return dict(zip(("bounce_rate", "bounced", "sent"), numbers, strict=True))
+
+
+def active_bounce_holds(
+    session: Session, workspace_id: UUID
+) -> dict[UUID, MailboxBounceHold]:
+    """The workspace's mailboxes that automatic protection is holding."""
+    rows = session.execute(
+        text(
+            """
+            SELECT target_mailbox_id, reason, created_at FROM public.safety_holds
+            WHERE workspace_id = :ws AND status = 'ACTIVE'
+              AND source_work_identity LIKE :prefix
+            ORDER BY created_at
+            """
+        ),
+        {"ws": str(workspace_id), "prefix": f"{AUTO_BOUNCE_PREFIX}%"},
+    ).mappings()
+    return {
+        UUID(str(r["target_mailbox_id"])): MailboxBounceHold(
+            held_at=r["created_at"], **_numbers(r["reason"])
+        )
+        for r in rows
+    }
+
+
+def campaign_bounce_holds(
+    session: Session, workspace_id: UUID, campaign_ids: Sequence[Any]
+) -> dict[UUID, CampaignBounceHold]:
+    """Launched campaigns with a sender mailbox on a bounce hold."""
+    if not campaign_ids:
+        return {}
+    rows = session.execute(
+        text(
+            """
+            SELECT cm.campaign_id, mb.id, mb.original_address,
+                   (SELECT count(*) FROM public.messages m
+                    WHERE m.workspace_id = cm.workspace_id
+                      AND m.campaign_id = cm.campaign_id AND m.mailbox_id = mb.id
+                      AND m.status IN ('SCHEDULED', 'RETRY_SCHEDULED', 'QUEUED')
+                   ) AS waiting
+            FROM public.campaign_mailboxes cm
+            JOIN public.campaigns c
+              ON c.workspace_id = cm.workspace_id AND c.id = cm.campaign_id
+             AND c.status IN ('SCHEDULED', 'RUNNING', 'PAUSED')
+            JOIN public.mailboxes mb
+              ON mb.workspace_id = cm.workspace_id AND mb.id = cm.mailbox_id
+            WHERE cm.workspace_id = :ws AND cm.active
+              AND cm.campaign_id = ANY(CAST(:cids AS uuid[]))
+              AND EXISTS (
+                  SELECT 1 FROM public.safety_holds h
+                  WHERE h.workspace_id = cm.workspace_id
+                    AND h.target_mailbox_id = mb.id AND h.status = 'ACTIVE'
+                    AND h.source_work_identity LIKE :prefix
+              )
+            ORDER BY cm.campaign_id, mb.original_address
+            """
+        ),
+        {
+            "ws": str(workspace_id),
+            "cids": [str(c) for c in campaign_ids],
+            "prefix": f"{AUTO_BOUNCE_PREFIX}%",
+        },
+    ).mappings()
+    out: dict[UUID, CampaignBounceHold] = {}
+    for r in rows:
+        hold = out.setdefault(
+            r["campaign_id"], CampaignBounceHold(mailboxes=[], waiting=0)
+        )
+        hold.mailboxes.append(
+            HeldMailbox(id=r["id"], email_address=r["original_address"])
+        )
+        hold.waiting += int(r["waiting"])
+    return out
 
 
 def _out(row: Any) -> SafetyHoldOut:
@@ -50,6 +163,7 @@ def _out(row: Any) -> SafetyHoldOut:
         reason=row["reason"],
         created_at=row["created_at"],
         resolved_at=row["resolved_at"],
+        **_numbers(row["reason"]),
     )
 
 
@@ -90,7 +204,18 @@ class SafetyHoldService:
             .mappings()
             .all()
         )
-        return [_out(r) for r in rows]
+        holds = [_out(r) for r in rows]
+        for hold in holds:
+            if hold.kind == "HIGH_BOUNCE_RATE":
+                bounces = mailbox_bounce_rows(
+                    self.session,
+                    workspace_id=context.workspace_id,
+                    mailbox_id=mailbox_id,
+                    since=hold.created_at - EVALUATION_WINDOW,
+                    until=hold.created_at,
+                )
+                hold.top_reasons = top_reasons(tally(bounces))
+        return holds
 
     def release(
         self, context: WorkspaceContext, mailbox_id: UUID, hold_id: UUID

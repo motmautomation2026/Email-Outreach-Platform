@@ -17,6 +17,7 @@ from app.modules.rate_limit.schemas import (
     RateLimitDenied,
     RateLimitGenerationStale,
     RateLimitUnavailable,
+    RatePolicySpec,
     RateReservation,
     RateReservationRequest,
     RateScopeKind,
@@ -194,6 +195,20 @@ class RedisRateLimiter:
             expires_at=expires_at,
             scopes=scopes,
         )
+
+    def rolling_usage(self, policy: RatePolicySpec) -> list[datetime]:
+        """When each unit now in a rolling window was granted, one entry per unit."""
+        key = key_builder.bucket_key(
+            policy.kind, policy.scope_key, policy.unit, policy.window_seconds
+        )
+        try:
+            entries = self._client.zrange(key, 0, -1, withscores=True)
+        except RedisError as exc:
+            raise RateLimitUnavailable("Redis unavailable reading usage") from exc
+        return [
+            datetime.fromtimestamp(score / 1000, tz=UTC)
+            for _, score in entries  # type: ignore[union-attr]
+        ]
 
     def release(self, reservation_id: str) -> None:
         """Best-effort compensating release for a reservation that never

@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Send,
   Shield,
+  ShieldAlert,
   Trash2,
 } from "lucide-react";
 
@@ -28,6 +29,7 @@ import {
   type ImapSettings,
 } from "@/components/mailboxes/imap-settings-fields";
 import { ProviderBadge, providerSubtext } from "@/components/mailboxes/provider-badge";
+import { BounceHoldBadge } from "@/components/mailboxes/bounce-hold-badge";
 import { SafetyHoldsCard } from "@/components/mailboxes/safety-holds-card";
 import { SendingLimitsCard } from "@/components/mailboxes/sending-limits-card";
 import { ApiError } from "@/lib/api-client";
@@ -347,6 +349,11 @@ export function MailboxDetailClient({ mailboxId: propId }: { mailboxId?: string 
                 <ProviderBadge provider={mailbox.provider} />
               </span>
             </div>
+            {mailbox.bounce_hold ? (
+              <div className="mt-2">
+                <BounceHoldBadge hold={mailbox.bounce_hold} />
+              </div>
+            ) : null}
             <p className="mt-1 text-sm text-slate-500">
               Connected generation {mailbox.current_connection_generation} · Added{" "}
               {formatDate(mailbox.created_at)}
@@ -671,17 +678,21 @@ export function MailboxDetailClient({ mailboxId: propId }: { mailboxId?: string 
             <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
               Health State
             </span>
-            {isHealthy ? (
+            {mailbox.bounce_hold ? (
+              <ShieldAlert className="h-4 w-4 text-red-600" />
+            ) : isHealthy ? (
               <CheckCircle2 className="h-4 w-4 text-emerald-600" />
             ) : (
               <AlertTriangle className="h-4 w-4 text-amber-600" />
             )}
           </div>
           <p className="mt-2 text-base font-bold text-slate-900">
-            {mailbox.health_state}
+            {mailbox.bounce_hold ? "PAUSED" : mailbox.health_state}
           </p>
           <p className="mt-0.5 text-xs text-slate-500">
-            {mailbox.provider === "SMTP"
+            {mailbox.bounce_hold
+              ? "On hold: too many emails bounced"
+              : mailbox.provider === "SMTP"
               ? "Connection & authentication validation"
               : "Token freshness & validation"}
           </p>

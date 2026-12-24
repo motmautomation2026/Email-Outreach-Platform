@@ -6,6 +6,9 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.modules.safety.bounce_stats import CampaignBounceStats
+from app.modules.safety.holds_service import CampaignBounceHold
+
 # Weekday bit order (documented here since no migration comment defines it):
 # bit 0 = Monday ... bit 6 = Sunday (ISO week order). A `weekdays` list of
 # ISO weekday integers (1=Monday .. 7=Sunday) is the wire format; the service
@@ -94,6 +97,10 @@ class CampaignListItem(BaseModel):
     # set or are no longer in the workspace directory.
     creator_name: str | None = None
     stats: CampaignListStats | None = None
+    # Hard bounces over emails sent (None until something was sent), and the sender
+    # mailboxes a bounce hold is keeping from sending. Also on the detail.
+    bounce_stats: CampaignBounceStats | None = None
+    bounce_hold: CampaignBounceHold | None = None
     version: int
     created_at: datetime
     updated_at: datetime
@@ -132,6 +139,9 @@ class CampaignDetailOut(BaseModel):
     paused_at: datetime | None = None
     paused_total_seconds: int = 0
     last_resumed_at: datetime | None = None
+    # Filled in when the campaign is read, not on the answer to a command.
+    bounce_stats: CampaignBounceStats | None = None
+    bounce_hold: CampaignBounceHold | None = None
     # Only set on the response to a pause command: messages that were already
     # QUEUED/SENDING/UNKNOWN_OUTCOME and cannot be recalled.
     outstanding_attempts: int | None = None

@@ -1,10 +1,10 @@
 """Deliverability thresholds, in one place.
 
 The dashboard warns at these numbers. The automatic bounce hold has its own,
-configurable limit (SAFETY_AUTO_HOLD_*, core/config.py); its defaults match the
-CRITICAL numbers here. Mailbox providers start throttling or suspending a
-sender when bounces pass a few percent or spam complaints pass about one in a
-thousand.
+configurable limit (SAFETY_AUTO_HOLD_*, core/config.py), needs a larger sample and
+leaves out some bounces (bounce_reasons.py). Mailbox providers start throttling
+or suspending a sender when bounces pass a few percent or spam complaints pass
+about one in a thousand.
 """
 
 from __future__ import annotations

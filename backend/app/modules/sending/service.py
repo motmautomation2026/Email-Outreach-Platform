@@ -33,6 +33,7 @@ from app.modules.campaigns.cc_recipients import (
     filter_recipients,
     log_dropped,
 )
+from app.modules.campaigns.scheduling import project_into_window
 from app.modules.imports.storage import (
     StorageError,
     StorageObjectMissingError,
@@ -48,15 +49,21 @@ from app.modules.mailboxes.providers.base import (
 from app.modules.mailboxes.providers.message_builder import generate_message_id
 from app.modules.mailboxes.providers.registry import ProviderRegistry
 from app.modules.mailboxes.reconnect import mark_reconnect_required
-from app.modules.rate_limit.limiter import RedisRateLimiter
+from app.modules.rate_limit.limiter import (
+    SHORT_WINDOW_THRESHOLD_SECONDS,
+    RedisRateLimiter,
+)
 from app.modules.rate_limit.policy_service import has_mailbox_volume_cap
 from app.modules.rate_limit.repository import RatePolicyRepository
 from app.modules.rate_limit.schemas import (
     RateLimitDenied,
     RateLimitGenerationStale,
     RateLimitUnavailable,
+    RatePolicySpec,
     RateReservationRequest,
+    RateScopeKind,
 )
+from app.modules.rate_limit.slots import RollingCap, next_free_slot
 from app.modules.scheduler.schemas import SendTaskPayload
 from app.modules.sending import gates
 from app.modules.sending.repository import (
@@ -99,16 +106,18 @@ STALE_GENERATION_RETRY = timedelta(minutes=1)
 DEFERRAL_JITTER_FRACTION = 0.1
 
 
+def clamp_deferral(retry_after_seconds: float | None) -> timedelta:
+    wait = timedelta(seconds=retry_after_seconds or 0)
+    return min(max(wait, MIN_DEFERRAL), MAX_DEFERRAL)
+
+
 def deferral_delay(retry_after_seconds: float | None) -> timedelta:
     """How long to wait before offering a deferred message to the scheduler again.
 
     `retry_after_seconds` is the limiter's estimate of when capacity frees up (None
     when it has none): clamped to 30 s..24 h, then spread by up to 10%.
     """
-    base = MIN_DEFERRAL
-    if retry_after_seconds is not None:
-        base = timedelta(seconds=retry_after_seconds)
-    base = min(max(base, MIN_DEFERRAL), MAX_DEFERRAL)
+    base = clamp_deferral(retry_after_seconds)
     jitter = base.total_seconds() * DEFERRAL_JITTER_FRACTION * random.random()
     return base + timedelta(seconds=jitter)
 
@@ -334,7 +343,22 @@ class SendingService:
             self.session.rollback()
             # Back to the scheduler for when capacity frees up, instead of
             # sitting QUEUED until the claim lease expires and being claimed again.
-            self._hand_back(ctx, deferral_delay(exc.denial.retry_after_seconds))
+            # Each message gets its own free slot, or they would all come back at
+            # the same moment and all but one be refused again (I-102).
+            self.repository.lock_mailbox_slots(
+                workspace_id=ctx.workspace_id, mailbox_id=ctx.mailbox_id
+            )
+            self.repository.defer_for_capacity(
+                workspace_id=ctx.workspace_id,
+                message_id=ctx.message_id,
+                dispatch_generation=ctx.dispatch_generation,
+                due_at=self._free_slot(
+                    ctx,
+                    policies,
+                    exc.denial.retry_after_seconds,
+                    copies.recipient_count,
+                ),
+            )
             self.session.commit()
             logger.info(
                 "Rate limit capacity denied; deferring send",
@@ -382,6 +406,60 @@ class SendingService:
             record_retry_executed(fresh_ctx.mailbox_provider)
         return self._invoke_provider_and_finalize(
             attempt_id, fresh_ctx, cred_gen, compliance, authorization_deadline=deadline
+        )
+
+    def _free_slot(
+        self,
+        ctx: LoadedSendContext,
+        policies: list[RatePolicySpec],
+        retry_after_seconds: float | None,
+        units: int,
+    ) -> datetime:
+        """The next time the mailbox's limits and the campaign's sending window
+        leave room for this message, not before the limiter's own hint."""
+        now = datetime.now(UTC)
+        mailbox_policies = [p for p in policies if p.kind == RateScopeKind.MAILBOX]
+        rolling = [
+            p
+            for p in mailbox_policies
+            if p.window_seconds > SHORT_WINDOW_THRESHOLD_SECONDS
+        ]
+        taken = self.repository.list_mailbox_planned_sends(
+            workspace_id=ctx.workspace_id, mailbox_id=ctx.mailbox_id, after=now
+        )
+        taken = list(taken)
+        if rolling:
+            longest = max(rolling, key=lambda p: p.window_seconds)
+            try:
+                taken += [(at, 1) for at in self.rate_limiter.rolling_usage(longest)]
+            except RateLimitUnavailable:
+                # The hint still applies; at worst the message is deferred again.
+                logger.warning("MAILBOX_USAGE_UNAVAILABLE mailbox=%s", ctx.mailbox_id)
+        window = (
+            self.repository.get_sending_window(
+                workspace_id=ctx.workspace_id, campaign_id=ctx.campaign_id
+            )
+            if ctx.campaign_id
+            else None
+        )
+        return next_free_slot(
+            now + clamp_deferral(retry_after_seconds),
+            taken=taken,
+            caps=[
+                RollingCap(timedelta(seconds=p.window_seconds), p.limit_value)
+                for p in rolling
+            ],
+            spacing=timedelta(
+                seconds=max(
+                    (
+                        max(p.min_spacing_seconds, p.cooldown_seconds)
+                        for p in mailbox_policies
+                    ),
+                    default=0,
+                )
+            ),
+            units=units,
+            project=lambda at: project_into_window(at, **window) if window else at,
         )
 
     def _copies_for_send(

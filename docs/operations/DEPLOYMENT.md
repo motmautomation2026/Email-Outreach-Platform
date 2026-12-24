@@ -480,10 +480,11 @@ REPLY_SYNC_MAX_BACKOFF_SECONDS=3600
 # Automatic bounce hold: a mailbox whose 7-day bounce rate is above the limit
 # (a fraction: 0.05 = 5%), once it has sent at least the minimum, stops sending
 # until a manager releases it. ENABLED=false places no automatic bounce holds.
-# Existing holds are never released by changing these.
+# Existing holds are never released by changing these. Soft bounces, mail loops and
+# group restrictions on the recipient's side are not counted.
 SAFETY_AUTO_HOLD_ENABLED=true
 SAFETY_AUTO_HOLD_BOUNCE_RATE=0.05
-SAFETY_AUTO_HOLD_MIN_SENT=20
+SAFETY_AUTO_HOLD_MIN_SENT=40
 # Owner decision 2026-12-07: production uses SAFETY_AUTO_HOLD_BOUNCE_RATE=0.30.
 
 # Images for the email body decoded at once per API process (ADR-0028). Each can
@@ -806,10 +807,12 @@ be automated. Do them with **your own addresses** and a low limit (the default 5
 
 Automatic protection: if a mailbox's bounce rate over the last 7 days goes above
 `SAFETY_AUTO_HOLD_BOUNCE_RATE` (default 0.05 = 5%) with at least `SAFETY_AUTO_HOLD_MIN_SENT` emails
-sent (default 20) it is **held** (`SAFETY_AUTO_HOLD_ENABLED=false` turns this off; would-be holds
+sent (default 40) it is **held** (`SAFETY_AUTO_HOLD_ENABLED=false` turns this off; would-be holds
 are then only logged at INFO). The owner set 30% (`0.30`) on 2026-12-07. The dashboard's
-warning/critical colours stay at 2%/5%. It stops sending until a manager releases the hold on its page,
-after looking at why the list bounced. Reply sync places the hold, every few minutes. Spam
+warning/critical colours stay at 2%/5%. Soft bounces, mail loops and group restrictions on
+the recipient's side are not counted. Workspace owners, admins and managers get an in-app
+notification, and worker-sync logs `MAILBOX_AUTO_HELD`. The mailbox stops sending until a manager
+releases the hold on its page, after looking at why the list bounced. Reply sync places the hold, every few minutes. Spam
 complaints are not measured (no provider feedback loop is wired), so a complaint rate is not acted
 on.
 

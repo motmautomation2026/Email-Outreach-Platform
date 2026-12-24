@@ -32,7 +32,12 @@ import {
 } from "@/lib/campaigns-api";
 import { canDraftCampaign, canExecuteCampaign } from "@/lib/permissions";
 import { useWorkspace } from "@/lib/workspace-context";
-import type { CampaignSequence, CampaignSettings, SequenceStep } from "@/types/domain";
+import type {
+  CampaignDetail,
+  CampaignSequence,
+  CampaignSettings,
+  SequenceStep,
+} from "@/types/domain";
 import { LoadingBlock } from "@/components/ui/skeleton";
 
 // Wait inserted before a newly added email; two days is the common cadence.
@@ -416,7 +421,12 @@ export default function CampaignSequencePage() {
           editable={!readOnly}
           recipients={sequence?.max_recipients_per_email ?? 1}
           onSaved={(next) => {
-            queryClient.setQueryData(campaignKey, next);
+            // The response to a save leaves the bounce figures out.
+            queryClient.setQueryData<CampaignDetail>(campaignKey, (old) => ({
+              ...next,
+              bounce_stats: old?.bounce_stats,
+              bounce_hold: old?.bounce_hold,
+            }));
             afterChange();
           }}
         />

@@ -128,6 +128,10 @@ def _make_service(ctx: LoadedSendContext | None = None) -> SendingService:
     service.repository = MagicMock()
     service.rate_policy_repository = MagicMock()
     service.rate_limiter = MagicMock()
+    # An otherwise idle mailbox and no window: a refused message's slot is the hint.
+    service.repository.list_mailbox_planned_sends.return_value = []
+    service.repository.get_sending_window.return_value = None
+    service.rate_limiter.rolling_usage.return_value = []
 
     service.repository.load_message_for_send.return_value = ctx
     service.rate_policy_repository.resolve_applicable_policies.return_value = [

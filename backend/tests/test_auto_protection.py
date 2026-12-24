@@ -160,11 +160,11 @@ class TestConfigurableAutoHold:
             )
         return result.held, evaluator.replies.insert_safety_hold
 
-    def test_defaults_are_unchanged(self) -> None:
+    def test_defaults(self) -> None:
         settings = self._settings()
         assert settings.safety_auto_hold_enabled is True
         assert settings.safety_auto_hold_bounce_rate == 0.05
-        assert settings.safety_auto_hold_min_sent == 20
+        assert settings.safety_auto_hold_min_sent == 40
         assert self._evaluate(100, 5)[0] is False  # exactly 5% is not above
         held, insert = self._evaluate(100, 6)
         assert held is True

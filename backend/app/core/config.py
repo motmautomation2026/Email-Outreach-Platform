@@ -179,7 +179,7 @@ class Settings(BaseSettings):
     # automatic bounce holds are placed (one INFO log per mailbox that would be).
     safety_auto_hold_enabled: bool = True
     safety_auto_hold_bounce_rate: float = Field(default=0.05, ge=0.01, le=0.5)
-    safety_auto_hold_min_sent: int = Field(default=20, ge=1, le=10_000)
+    safety_auto_hold_min_sent: int = Field(default=40, ge=1, le=10_000)
 
     # ADR-0027 D5: Google does not document that Gmail removes the Bcc header from
     # delivered copies. Set false if the owner's check shows it does not: BCC is

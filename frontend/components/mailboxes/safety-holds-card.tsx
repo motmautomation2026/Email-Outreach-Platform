@@ -2,11 +2,14 @@
 
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Loader2, ShieldAlert } from "lucide-react";
+import { ShieldAlert } from "lucide-react";
 
+import { bounceNumbers } from "@/components/mailboxes/bounce-hold-badge";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ApiError } from "@/lib/api-client";
+import { formatNumber } from "@/lib/format";
 import { listSafetyHolds, releaseSafetyHold } from "@/lib/safety-holds-api";
 import type { SafetyHold } from "@/types/domain";
 
@@ -24,6 +27,37 @@ const KIND_ADVICE: Record<SafetyHold["kind"], string> = {
   OTHER: "Release it once you have looked into the reason shown.",
 };
 
+function ReleaseDetails({ hold }: { hold: SafetyHold }) {
+  if (hold.kind !== "HIGH_BOUNCE_RATE") return <p>{KIND_ADVICE[hold.kind]}</p>;
+  const numbers = bounceNumbers(hold);
+  const reasons = hold.top_reasons ?? [];
+  return (
+    <div className="space-y-3">
+      <p className="font-semibold text-slate-900">{numbers ? `${numbers}.` : hold.reason}</p>
+      {reasons.length > 0 ? (
+        <div>
+          <p>Top bounce reasons:</p>
+          <ul className="list-disc pl-5">
+            {reasons.map((reason) => (
+              <li key={reason.label}>
+                {reason.label}: {formatNumber(reason.count)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      <Alert variant="warning">
+        Releasing keeps sending to the same list; high bounces can damage this domain&apos;s
+        reputation.
+      </Alert>
+      <p>
+        Waiting emails go out again within this mailbox&apos;s daily limit and spacing. If the
+        bounce rate is still over the limit tomorrow, the mailbox is paused again.
+      </p>
+    </div>
+  );
+}
+
 /** Why this mailbox is not sending, and a way for a person to let it send again.
  * Shows nothing when the mailbox has no active hold. */
 export function SafetyHoldsCard({
@@ -38,6 +72,7 @@ export function SafetyHoldsCard({
   const queryClient = useQueryClient();
   const queryKey = ["workspace", workspaceId, "mailbox", mailboxId, "safety-holds"];
   const [error, setError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<SafetyHold | null>(null);
 
   const query = useQuery({
     queryKey,
@@ -48,11 +83,13 @@ export function SafetyHoldsCard({
     mutationFn: (holdId: string) => releaseSafetyHold(workspaceId, mailboxId, holdId),
     onSuccess: () => {
       setError(null);
-      queryClient.invalidateQueries({ queryKey });
-      queryClient.invalidateQueries({
-        queryKey: ["workspace", workspaceId, "mailbox", mailboxId],
-      });
+      // The mailbox (its holds included), the mailbox list and the campaigns all
+      // show the hold.
+      for (const key of [["mailbox", mailboxId], ["mailboxes"], ["campaigns"]]) {
+        queryClient.invalidateQueries({ queryKey: ["workspace", workspaceId, ...key] });
+      }
     },
+    onSettled: () => setConfirming(null),
     onError: (err) => {
       setError(
         err instanceof ApiError && err.status === 403
@@ -86,12 +123,9 @@ export function SafetyHoldsCard({
                 variant="outline"
                 className="mt-2 bg-white"
                 disabled={release.isPending}
-                onClick={() => release.mutate(hold.id)}
+                onClick={() => setConfirming(hold)}
               >
-                {release.isPending && release.variables === hold.id ? (
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
-                ) : null}
-                Release and allow sending
+                Release hold
               </Button>
             ) : (
               <p className="text-xs text-red-800">
@@ -101,6 +135,16 @@ export function SafetyHoldsCard({
           </li>
         ))}
       </ul>
+      <ConfirmDialog
+        open={confirming !== null}
+        title="Release this hold?"
+        description={confirming ? <ReleaseDetails hold={confirming} /> : null}
+        confirmLabel="Release hold"
+        tone="danger"
+        loading={release.isPending}
+        onConfirm={() => confirming && release.mutate(confirming.id)}
+        onCancel={() => setConfirming(null)}
+      />
     </section>
   );
 }

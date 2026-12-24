@@ -29,6 +29,8 @@ from app.modules.personalization.version import (
     CAMPAIGN_TYPE_HYPER,
     CAMPAIGN_TYPE_STANDARD,
 )
+from app.modules.safety.bounce_stats import campaign_bounce_stats
+from app.modules.safety.holds_service import campaign_bounce_holds
 from app.modules.tracking.pixel import open_tracking_ready
 
 _ALLOWED_STATUS_FILTERS = {
@@ -133,7 +135,17 @@ class CampaignService:
         )
         if row is None:
             raise AppError("not_found", "Campaign not found", status_code=404)
-        return self._to_detail_out(row)
+        ids = [row["id"]]
+        return self._to_detail_out(row).model_copy(
+            update={
+                "bounce_stats": campaign_bounce_stats(
+                    self.session, context.workspace_id, ids
+                ).get(row["id"]),
+                "bounce_hold": campaign_bounce_holds(
+                    self.session, context.workspace_id, ids
+                ).get(row["id"]),
+            }
+        )
 
     def list_campaigns(
         self,
@@ -169,16 +181,25 @@ class CampaignService:
         page_rows = rows[:effective_limit]
 
         names = self.repo.member_display_names() if page_rows else {}
+        ids = [row["id"] for row in page_rows]
+        bounces = campaign_bounce_stats(self.session, context.workspace_id, ids)
+        holds = campaign_bounce_holds(self.session, context.workspace_id, ids)
         stats = campaign_list_stats(
             self.session,
             context.workspace_id,
-            [row["id"] for row in page_rows],
+            ids,
             opens_tracked=open_tracking_ready(Settings.current()),
         )
         items = [
             self._to_list_item(
                 row, creator_name=names.get(str(row["creator_id"]))
-            ).model_copy(update={"stats": stats.get(row["id"])})
+            ).model_copy(
+                update={
+                    "stats": stats.get(row["id"]),
+                    "bounce_stats": bounces.get(row["id"]),
+                    "bounce_hold": holds.get(row["id"]),
+                }
+            )
             for row in page_rows
         ]
         next_cursor = None

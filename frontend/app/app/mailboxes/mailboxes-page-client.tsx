@@ -13,6 +13,7 @@ import {
 
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { BounceHoldBadge } from "@/components/mailboxes/bounce-hold-badge";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { ProviderBadge } from "@/components/mailboxes/provider-badge";
 import { ApiError } from "@/lib/api-client";
@@ -34,6 +35,18 @@ function formatDate(value: string) {
 }
 
 function MailboxStatusBadge({ mailbox }: { mailbox: MailboxListItem }) {
+  if (mailbox.bounce_hold) {
+    const connected =
+      mailbox.connection_state === "CONNECTED" && mailbox.health_state === "HEALTHY";
+    return (
+      <div className="flex flex-col items-start gap-1">
+        <BounceHoldBadge hold={mailbox.bounce_hold} />
+        {/* A connection problem still needs its own fix. */}
+        {connected ? null : <MailboxStatusBadge mailbox={{ ...mailbox, bounce_hold: null }} />}
+      </div>
+    );
+  }
+
   if (mailbox.connection_state === "DISCONNECTED") {
     return (
       <StatusBadge tone="muted" icon={<Unplug aria-hidden="true" />}>

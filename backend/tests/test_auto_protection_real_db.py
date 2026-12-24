@@ -8,8 +8,10 @@ safety-counter trigger are all enforced. Nothing here touches a shared database.
 # ruff: noqa: E402, E501 -- imports follow importorskip; long lines are SQL.
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
 import pytest
 
@@ -22,6 +24,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.api.deps import WorkspaceContext, get_db, get_workspace_context
 from app.main import app
+from app.modules.notifications.service import NotificationService
 from app.modules.safety.evaluator import MailboxSafetyEvaluator
 from tests.support.real_pg import throwaway_database
 from tests.support.real_seed import World, seed_world
@@ -56,7 +59,8 @@ def scalar(su, sql: str, params: list | None = None):
 
 
 def add_sent(su, w: World, *, sent: int, bounced: int, age: timedelta = timedelta(hours=1),
-             mailbox_id: uuid.UUID | None = None) -> None:
+             mailbox_id: uuid.UUID | None = None, bounce_type: str = "HARD",
+             code: str | None = None, detail: str | None = None) -> None:
     """`sent` emails accepted `age` ago from the mailbox, `bounced` of them with a BOUNCED event."""
     mailbox = mailbox_id or w.mailbox_id
     accepted = NOW - age
@@ -77,9 +81,10 @@ def add_sent(su, w: World, *, sent: int, bounced: int, age: timedelta = timedelt
         if i < bounced:
             su.execute(
                 """INSERT INTO public.message_events
-                   (workspace_id, message_id, kind, bounce_type, source, first_occurred_at, last_occurred_at)
-                   VALUES (%s,%s,'BOUNCED','HARD','test',%s,%s)""",
-                [w.ws, message, accepted, accepted],
+                   (workspace_id, message_id, kind, bounce_type, bounce_code, detail, source,
+                    first_occurred_at, last_occurred_at)
+                   VALUES (%s,%s,'BOUNCED',%s,%s,%s,'test',%s,%s)""",
+                [w.ws, message, bounce_type, code, detail, accepted, accepted],
             )
     su.execute("SET session_replication_role = origin")
 
@@ -143,7 +148,7 @@ class TestEvaluator:
     @pytest.mark.parametrize(
         ("sent", "bounced", "why"),
         [
-            (19, 19, "too few sends for the rate to mean anything"),
+            (39, 39, "too few sends for the rate to mean anything"),
             (100, 5, "exactly 5% is not above the threshold"),
             (100, 3, "a warning level, not critical"),
             (100, 0, "no bounces"),
@@ -224,6 +229,98 @@ class TestEvaluator:
         assert (result.sent, result.bounced, result.level, result.held) == (0, 0, None, False)
 
 
+class TestFairCounting:
+    """I-102: bounces that say nothing about the list do not hold a mailbox."""
+
+    @pytest.mark.parametrize(
+        ("bounce_type", "code", "detail"),
+        [
+            ("HARD", "5.4.14", "Hop count exceeded - possible mail loop"),
+            ("HARD", "5.7.133", "SenderNotAuthenticatedForGroup"),
+            ("HARD", "5.7.193", None),
+            ("SOFT", "4.2.2", "mailbox full"),
+        ],
+    )
+    def test_recipient_side_bounces_are_left_out(self, su, session_factory, bounce_type, code, detail):
+        w = seed_world(su, running=False, members=1)
+        add_sent(su, w, sent=40, bounced=20, bounce_type=bounce_type, code=code, detail=detail)
+        add_sent(su, w, sent=60, bounced=2, code="5.1.1", detail="user unknown")
+
+        result = evaluate(session_factory, w)
+
+        assert (result.sent, result.bounced, result.held) == (100, 2, False)
+        assert holds(su, w) == []
+
+    @pytest.mark.parametrize(
+        ("code", "detail"),
+        [("5.1.1", "user unknown"), ("5.4.4", None), ("5.7.1", "blocked by policy"), (None, None)],
+    )
+    def test_bad_addresses_and_rejections_still_count(self, su, session_factory, code, detail):
+        w = seed_world(su, running=False, members=1)
+        add_sent(su, w, sent=40, bounced=4, code=code, detail=detail)
+
+        assert evaluate(session_factory, w).held is True
+
+    def test_an_active_hold_stays_even_if_its_bounces_no_longer_count(self, su, session_factory):
+        w = seed_world(su, running=False, members=1)
+        add_sent(su, w, sent=40, bounced=4)
+        evaluate(session_factory, w)
+        su.execute(
+            "UPDATE public.message_events SET bounce_code='5.4.14' WHERE workspace_id=%s", [w.ws]
+        )
+
+        assert evaluate(session_factory, w).bounced == 0
+        assert len(holds(su, w, status="ACTIVE")) == 1 and pending(su, w) == 1
+
+
+def hold_notifications(su, w: World):
+    return su.execute(
+        "SELECT recipient_user_id, summary, resource_link FROM public.notifications "
+        "WHERE workspace_id=%s AND type='mailbox.bounce_hold'",
+        [w.ws],
+    ).fetchall()
+
+
+class TestNotification:
+    def test_each_manager_is_told_once_per_hold(self, su, session_factory, caplog):
+        w = seed_world(su, running=False, members=1)
+        add_sent(su, w, sent=40, bounced=12)
+
+        with caplog.at_level(logging.WARNING, logger="app.modules.safety.evaluator"):
+            evaluate(session_factory, w)
+            evaluate(session_factory, w, now=NOW + timedelta(minutes=5))
+            evaluate(session_factory, w, now=NOW + timedelta(days=1))
+
+        rows = hold_notifications(su, w)
+        assert {r[0] for r in rows} == {w.owner, w.manager} and len(rows) == 2  # not the MEMBER
+        assert "sender@acme.test is paused: 30.0%" in rows[0][1] and "(12 of 40)" in rows[0][1]
+        assert rows[0][2] == f"/app/mailboxes/{w.mailbox_id}"
+        [line] = [r.getMessage() for r in caplog.records]
+        assert line.startswith("MAILBOX_AUTO_HELD") and str(w.mailbox_id) in line and "@" not in line
+
+    def test_a_new_hold_after_a_release_is_announced_again(self, su, session_factory):
+        w = seed_world(su, running=False, members=1)
+        add_sent(su, w, sent=40, bounced=12)
+        evaluate(session_factory, w)
+        su.execute(
+            "UPDATE public.safety_holds SET status='RESOLVED', resolved_at=now() WHERE workspace_id=%s",
+            [w.ws],
+        )
+        evaluate(session_factory, w, now=NOW + timedelta(days=1))
+
+        assert len(hold_notifications(su, w)) == 4
+
+    def test_a_failed_notification_does_not_undo_the_hold(self, su, session_factory, caplog):
+        w = seed_world(su, running=False, members=1)
+        add_sent(su, w, sent=40, bounced=12)
+
+        with patch.object(NotificationService, "create_notification", side_effect=RuntimeError("boom")):
+            assert evaluate(session_factory, w).held is True
+
+        assert pending(su, w) == 1 and hold_notifications(su, w) == []
+        assert "MAILBOX_HOLD_NOTIFICATION_FAILED" in caplog.text
+
+
 class TestReleaseAndEvaluateTogether:
     def test_a_release_holds_for_the_rest_of_the_day_and_returns_the_next(self, su, session_factory):
         """A person who releases a hold is not overridden five minutes later; if the
@@ -279,6 +376,105 @@ def held_world(su, session_factory) -> tuple[World, uuid.UUID]:
 
 def holds_url(w: World, mailbox_id=None) -> str:
     return f"/api/v1/workspaces/{w.ws}/mailboxes/{mailbox_id or w.mailbox_id}/safety-holds"
+
+
+def launched_world(su, session_factory) -> World:
+    """A RUNNING campaign whose sender is held, with three emails still to go."""
+    w = seed_world(su, running=True, members=1)
+    add_sent(su, w, sent=43, bounced=8, code="5.1.1", detail="x@y.test: user unknown")
+    su.execute("SET session_replication_role = replica")
+    su.execute(
+        "INSERT INTO public.campaign_mailboxes (workspace_id, campaign_id, mailbox_id) VALUES (%s,%s,%s) "
+        "ON CONFLICT DO NOTHING",
+        [w.ws, w.campaign_id, w.mailbox_id],
+    )
+    su.execute(
+        """UPDATE public.messages SET status='SCHEDULED', accepted_at=NULL, due_at=now() - interval '1 day'
+           WHERE id IN (SELECT id FROM public.messages WHERE workspace_id=%s AND status='SENT'
+                        AND id NOT IN (SELECT message_id FROM public.message_events WHERE workspace_id=%s)
+                        LIMIT 3)""",
+        [w.ws, w.ws],
+    )
+    su.execute("SET session_replication_role = origin")
+    evaluate(session_factory, w)
+    return w
+
+
+class TestVisibility:
+    def test_the_mailbox_list_and_page_carry_the_hold(self, su, session_factory, client_as):
+        w, hold_id = held_world(su, session_factory)
+        healthy = new_mailbox(su, w)
+        client = client_as(w, w.member, "MEMBER")
+        base = f"/api/v1/workspaces/{w.ws}/mailboxes"
+
+        listed = {m["id"]: m["bounce_hold"] for m in client.get(base).json()}
+
+        hold = listed[str(w.mailbox_id)]
+        assert (hold["bounce_rate"], hold["bounced"], hold["sent"]) == (10.0, 4, 40)
+        assert hold["held_at"]
+        assert listed[str(healthy)] is None
+        assert client.get(f"{base}/{w.mailbox_id}").json()["bounce_hold"] == hold
+
+        client_as(w, w.manager, "MANAGER").post(f"{holds_url(w)}/{hold_id}/release")
+        assert client.get(f"{base}/{w.mailbox_id}").json()["bounce_hold"] is None
+
+    def test_the_hold_lists_its_top_bounce_reasons(self, su, session_factory, client_as):
+        w = seed_world(su, running=False, members=1)
+        now = datetime.now(UTC)
+        age = NOW - now + timedelta(hours=1)  # an hour before the hold row, which is stamped now()
+        add_sent(su, w, sent=40, bounced=9, age=age, code="5.1.1", detail="a@b.test unknown")
+        add_sent(su, w, sent=5, bounced=2, age=age, code="5.4.14", detail="Hop count exceeded")
+        evaluate(session_factory, w, now=now)
+
+        response = client_as(w, w.member, "MEMBER").get(holds_url(w))
+
+        [hold] = response.json()
+        assert (hold["bounce_rate"], hold["bounced"], hold["sent"]) == (20.0, 9, 45)
+        assert hold["top_reasons"] == [
+            {"label": "Address or domain doesn't exist", "count": 9},
+            {"label": "Mail loop on the recipient's side", "count": 2},
+        ]
+        assert "a@b.test" not in response.text
+
+    def test_the_campaign_list_and_page_say_what_is_waiting(self, su, session_factory, client_as):
+        w = launched_world(su, session_factory)
+        client = client_as(w, w.member, "MEMBER")
+        base = f"/api/v1/workspaces/{w.ws}/campaigns"
+
+        [item] = client.get(base).json()["items"]
+        page = client.get(f"{base}/{w.campaign_id}").json()
+
+        assert item["bounce_hold"] == {
+            "mailboxes": [{"id": str(w.mailbox_id), "email_address": "sender@acme.test"}],
+            "waiting": 3,
+        }
+        assert item["bounce_stats"] == {
+            "sent": 40, "hard_bounced": 8, "bounce_rate": 20.0,
+            "top_reasons": [{"label": "Address or domain doesn't exist", "count": 8}],
+        }
+        assert (page["bounce_hold"], page["bounce_stats"]) == (item["bounce_hold"], item["bounce_stats"])
+
+    def test_soft_bounces_are_not_in_the_campaign_rate(self, su, session_factory, client_as):
+        w = seed_world(su, running=True, members=1)
+        add_sent(su, w, sent=10, bounced=5, bounce_type="SOFT")
+
+        page = client_as(w, w.member, "MEMBER").get(
+            f"/api/v1/workspaces/{w.ws}/campaigns/{w.campaign_id}"
+        ).json()
+
+        assert page["bounce_stats"] == {"sent": 10, "hard_bounced": 0, "bounce_rate": 0.0, "top_reasons": []}
+        assert page["bounce_hold"] is None
+
+    def test_another_workspace_sees_none_of_it(self, su, session_factory, client_as):
+        mine = launched_world(su, session_factory)
+        theirs = seed_world(su, running=True, members=1)
+        client = client_as(theirs, theirs.manager, "MANAGER")
+        base = f"/api/v1/workspaces/{theirs.ws}"
+
+        [item] = client.get(f"{base}/campaigns").json()["items"]
+        assert item["bounce_hold"] is None and item["bounce_stats"] is None
+        assert [m["bounce_hold"] for m in client.get(f"{base}/mailboxes").json()] == [None]
+        assert client.get(f"{base}/campaigns/{mine.campaign_id}").status_code == 404
 
 
 class TestHoldEndpoints:

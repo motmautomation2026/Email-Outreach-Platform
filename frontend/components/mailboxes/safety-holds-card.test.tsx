@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -20,7 +20,19 @@ const BOUNCE_HOLD = {
   reason: "Bounce rate 12.0% over the last 7 days (12 of 100 emails).",
   created_at: "2026-03-10T12:00:00Z",
   resolved_at: null,
+  bounce_rate: 12,
+  bounced: 12,
+  sent: 100,
+  top_reasons: [
+    { label: "Address or domain doesn't exist", count: 9 },
+    { label: "Blocked by policy or reputation", count: 3 },
+  ],
 };
+
+async function openRelease(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: "Release hold" }));
+  return within(await screen.findByRole("dialog"));
+}
 
 function renderCard(canManage = true) {
   const client = new QueryClient({
@@ -62,11 +74,32 @@ describe("SafetyHoldsCard", () => {
     const user = userEvent.setup();
     renderCard();
 
-    await user.click(await screen.findByRole("button", { name: /release and allow sending/i }));
+    const dialog = await openRelease(user);
+    expect(dialog.getByText("12.0% bounced (12 of 100).")).toBeInTheDocument();
+    expect(dialog.getByText("Address or domain doesn't exist: 9")).toBeInTheDocument();
+    expect(
+      dialog.getByText(
+        "Releasing keeps sending to the same list; high bounces can damage this domain's reputation.",
+      ),
+    ).toBeInTheDocument();
+    expect(releaseSafetyHold).not.toHaveBeenCalled();
+    await user.click(dialog.getByRole("button", { name: "Release hold" }));
 
     await waitFor(() =>
       expect(releaseSafetyHold).toHaveBeenCalledWith("ws-1", "mb-1", "hold-1"),
     );
+  });
+
+  it("releases nothing when the dialog is cancelled", async () => {
+    listSafetyHolds.mockResolvedValue([BOUNCE_HOLD]);
+    const user = userEvent.setup();
+    renderCard();
+
+    const dialog = await openRelease(user);
+    await user.click(dialog.getByRole("button", { name: "Cancel" }));
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(releaseSafetyHold).not.toHaveBeenCalled();
   });
 
   it("offers no release button to someone who cannot manage mailboxes", async () => {
@@ -83,7 +116,8 @@ describe("SafetyHoldsCard", () => {
     const user = userEvent.setup();
     renderCard();
 
-    await user.click(await screen.findByRole("button", { name: /release and allow sending/i }));
+    const dialog = await openRelease(user);
+    await user.click(dialog.getByRole("button", { name: "Release hold" }));
 
     expect(
       await screen.findByText("You don't have permission to release a hold."),

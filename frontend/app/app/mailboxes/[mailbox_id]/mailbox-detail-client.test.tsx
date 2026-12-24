@@ -105,6 +105,23 @@ describe("MailboxDetailClient", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("says a mailbox held for bounces is paused, not healthy", async () => {
+    useWorkspace.mockReturnValue({
+      activeWorkspaceId: "ws-1",
+      activeWorkspace: { role_code: "MEMBER" },
+    });
+    getMailbox.mockResolvedValue(
+      baseMailbox({
+        bounce_hold: { held_at: "2026-12-22T12:00:00Z", bounce_rate: 30, bounced: 12, sent: 40 },
+      }),
+    );
+
+    renderWithClient(<MailboxDetailClient mailboxId="mb-1" />);
+
+    expect(await screen.findByText("Paused: 30.0% bounced (12 of 40)")).toBeInTheDocument();
+    expect(screen.queryByText("HEALTHY")).not.toBeInTheDocument();
+  });
+
   it("shows Reconnect Microsoft when a Microsoft mailbox needs reconnection", async () => {
     useWorkspace.mockReturnValue({
       activeWorkspaceId: "ws-1",

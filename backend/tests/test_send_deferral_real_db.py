@@ -12,10 +12,14 @@ machine.
 from __future__ import annotations
 
 import hashlib
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
-from unittest.mock import MagicMock
+from itertools import pairwise
+from unittest.mock import MagicMock, patch
 
+import fakeredis
 import pytest
 
 pytest.importorskip("pgserver")
@@ -25,8 +29,12 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.core.config import Settings
+from app.modules.rate_limit import key_builder
+from app.modules.rate_limit.limiter import RedisRateLimiter
 from app.modules.rate_limit.schemas import RateDenial, RateLimitDenied, RateScopeKind
+from app.modules.scheduler.repository import SchedulerRepository
 from app.modules.scheduler.schemas import SendTaskPayload
+from app.modules.sending.repository import SendingRepository
 from app.modules.sending.service import SendingService
 from tests.support.real_pg import throwaway_database
 from tests.support.real_seed import World, seed_world
@@ -77,6 +85,12 @@ def claimed_message(su, *, with_limit: bool = True) -> World:
            WHERE id=%s""",
         [now + timedelta(minutes=5), now - timedelta(minutes=1), now - timedelta(minutes=1), now,
          SUBJECT, BODY, digest, w.message1_id],
+    )
+    # Open all day: these tests run at any hour.
+    su.execute(
+        "UPDATE public.campaign_settings_versions SET window_start_local='00:00', "
+        "window_end_local='23:59:59' WHERE id=%s",
+        [w.settings_id],
     )
     su.execute("SET session_replication_role = origin")
     if with_limit:
@@ -147,7 +161,7 @@ class TestAMailboxAtItsLimit:
         assert (outcome.outcome, outcome.reason) == ("DEFERRED", "rate_limit_denied")
         status, origin, claim_cleared, _, _ = state(su, w)
         assert (status, origin, claim_cleared) == ("SCHEDULED", None, True)
-        assert 120 <= minutes_until_due(su, w) <= 133  # two hours plus up to 10% jitter
+        assert 119.9 <= minutes_until_due(su, w) <= 121  # the limiter's own two hours
         assert attempts(su, w) == 0  # nothing was authorized, nothing was sent
         assert generation(su, w) == 2  # the claim that was handed back is now stale
 
@@ -187,6 +201,194 @@ class TestAMailboxAtItsLimit:
         # check, find the message SCHEDULED and have it permanently skipped.
         assert (outcome.outcome, outcome.reason) == ("NOOP", "stale_dispatch_generation")
         assert state(su, w) == before
+
+
+def copy_row(su, table: str, source: uuid.UUID, **changed) -> uuid.UUID:
+    """A copy of a row under a new id, with some columns changed (triggers must be off)."""
+    changed["id"] = uuid.uuid4()
+    cols = [
+        r[0] for r in su.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_schema='public' "
+            "AND table_name=%s AND is_generated='NEVER'",
+            [table],
+        ).fetchall()
+    ]
+    values = ", ".join(f"%({c})s" if c in changed else c for c in cols)
+    su.execute(
+        f"INSERT INTO public.{table} ({', '.join(cols)}) SELECT {values} FROM public.{table} WHERE id=%(source)s",
+        {**changed, "source": source},
+    )
+    return changed["id"]
+
+
+def add_claimed(su, w: World, count: int, *, status: str = "QUEUED") -> list[uuid.UUID]:
+    """More emails of the same campaign and mailbox, claimed (or overdue) like the first."""
+    waiting = {} if status == "QUEUED" else {
+        "status": status, "dispatch_origin": None, "claim_expires_at": None
+    }
+    su.execute("SET session_replication_role = replica")
+    ids = []
+    for _ in range(count):
+        email = f"{uuid.uuid4().hex[:8]}@target.test"
+        address = copy_row(su, "recipient_addresses", w.address_ids[0], canonical_address=email)
+        enrollment = copy_row(
+            su, "campaign_enrollments", w.enrollment_id,
+            address_id=address, lead_id=uuid.uuid4(), audience_member_id=uuid.uuid4(),
+            frozen_destination=email,
+        )
+        ids.append(copy_row(
+            su, "messages", w.message1_id,
+            enrollment_id=enrollment, address_id=address, frozen_destination=email, **waiting,
+        ))
+    su.execute("SET session_replication_role = origin")
+    return ids
+
+
+def full_limiter(w: World, *, sent: int, oldest_minutes_ago: int) -> RedisRateLimiter:
+    """The real limiter with `sent` emails in the mailbox's window, a minute apart."""
+    client = fakeredis.FakeStrictRedis(decode_responses=True)
+    client.set("rl:generation", "1")
+    client.set("rl:status", "READY")
+    first = datetime.now(UTC) - timedelta(minutes=oldest_minutes_ago)
+    times = [(first + timedelta(minutes=i)).timestamp() * 1000 for i in range(sent)]
+    key = key_builder.bucket_key(RateScopeKind.MAILBOX, str(w.mailbox_id), "MESSAGE", 86400)
+    client.zadd(key, {f"r{i}": at for i, at in enumerate(times)})
+    client.set(f"{key}:sp", int(times[-1]))
+    return RedisRateLimiter(client=client)
+
+
+def execute(session_factory, w: World, message_id: uuid.UUID, limiter, generation: int = 1):
+    task = payload(w).model_copy(
+        update={"message_id": str(message_id), "resource_id": str(message_id),
+                "dispatch_generation": generation}
+    )
+    with session_factory() as session:
+        return SendingService(session, settings=Settings.current(), rate_limiter=limiter).execute(task)
+
+
+def due_times(su, ids) -> list[datetime]:
+    return [
+        r[0] for r in su.execute(
+            "SELECT due_at FROM public.messages WHERE id = ANY(%s) AND status='SCHEDULED' ORDER BY due_at",
+            [ids],
+        ).fetchall()
+    ]
+
+
+class TestSuccessiveSlots:
+    """I-102: refused messages do not all come back at the same moment."""
+
+    def assert_spaced(self, due: list[datetime]) -> None:
+        assert all(b - a >= timedelta(seconds=60) for a, b in pairwise(due)), due
+
+    def test_a_backlog_behind_the_cap_gets_one_slot_each_as_sends_expire(self, su, session_factory):
+        w = claimed_message(su)
+        ids = [w.message1_id, *add_claimed(su, w, 5)]
+        limiter = full_limiter(w, sent=50, oldest_minutes_ago=600)
+
+        for mid in ids:
+            assert execute(session_factory, w, mid, limiter).reason == "rate_limit_denied"
+
+        due = due_times(su, ids)
+        assert len(due) == 6
+        self.assert_spaced(due)
+        now = datetime.now(UTC)
+        assert due[0] >= now + timedelta(hours=14) - timedelta(minutes=1)
+        assert due[-1] <= now + timedelta(hours=14, minutes=12)
+        generations = su.execute(
+            "SELECT DISTINCT dispatch_generation FROM public.messages WHERE id = ANY(%s)", [ids]
+        ).fetchall()
+        assert generations == [(2,)]
+
+    def test_workers_refusing_at_the_same_moment_take_different_slots(self, su, session_factory):
+        w = claimed_message(su)
+        ids = [w.message1_id, *add_claimed(su, w, 7)]
+        limiter = full_limiter(w, sent=1, oldest_minutes_ago=0)
+        # All load their message before any of them reaches the slot lock.
+        together = threading.Barrier(4)
+        locked = SendingRepository.lock_mailbox_slots
+
+        def lock_together(self, **kwargs):
+            together.wait(timeout=20)
+            return locked(self, **kwargs)
+
+        with (
+            patch.object(SendingRepository, "lock_mailbox_slots", lock_together),
+            ThreadPoolExecutor(4) as pool,
+        ):
+            outcomes = list(pool.map(lambda m: execute(session_factory, w, m, limiter), ids))
+
+        assert {o.reason for o in outcomes} == {"rate_limit_denied"}
+        due = due_times(su, ids)
+        assert len(due) == 8
+        self.assert_spaced(due)
+
+    def test_paused_and_other_tenants_plans_do_not_take_slots(self, su, session_factory):
+        w, other = claimed_message(su), claimed_message(su)
+        for world, stale in ((w, True), (other, False)):
+            [planned] = add_claimed(su, world, 1, status="SCHEDULED")
+            su.execute("SET session_replication_role = replica")
+            su.execute(
+                "UPDATE public.messages SET due_at=now() + interval '60 seconds', "
+                "schedule_generation = schedule_generation + %s WHERE id=%s",
+                [1 if stale else 0, planned],
+            )
+        su.execute("SET session_replication_role = origin")
+
+        execute(session_factory, w, w.message1_id, full_limiter(w, sent=1, oldest_minutes_ago=0))
+
+        assert 1 <= minutes_until_due(su, w) <= 1.5  # just after the last send plus the spacing
+
+    def test_a_slot_outside_the_sending_window_moves_into_it(self, su, session_factory):
+        w = claimed_message(su)
+        tomorrow = (datetime.now(UTC) + timedelta(days=1)).date()
+        su.execute("SET session_replication_role = replica")
+        su.execute(
+            "UPDATE public.campaign_settings_versions SET weekday_set=%s, window_start_local='09:00', "
+            "window_end_local='17:00' WHERE id=%s",
+            [1 << tomorrow.weekday(), w.settings_id],
+        )
+        su.execute("SET session_replication_role = origin")
+
+        execute(session_factory, w, w.message1_id, full_limiter(w, sent=1, oldest_minutes_ago=0))
+
+        due = state(su, w)[3].astimezone(UTC)
+        assert (due.date(), due.hour, due.minute) == (tomorrow, 9, 0)
+
+    def test_a_released_mailbox_resumes_without_a_burst(self, su, session_factory):
+        w = claimed_message(su)
+        ids = add_claimed(su, w, 4, status="SCHEDULED")
+        hold = uuid.uuid4()
+        su.execute(
+            """INSERT INTO public.safety_holds
+               (id, workspace_id, source_work_identity, target_kind, target_mailbox_id, status, reason)
+               VALUES (%s,%s,'auto-bounce:burst','MAILBOX',%s,'ACTIVE','Bounce rate 30%%')""",
+            [hold, w.ws, w.mailbox_id],
+        )
+
+        def claimable() -> set[uuid.UUID]:
+            with session_factory() as session:
+                found = SchedulerRepository(session).find_due_messages(limit=500)
+                return {m.id for m in found} & set(ids)
+
+        assert claimable() == set()  # held: nothing is even claimed
+        su.execute("UPDATE public.safety_holds SET status='RESOLVED', resolved_at=now() WHERE id=%s", [hold])
+        assert claimable() == set(ids)
+
+        # One email has just gone; everything else claimed with it waits its turn.
+        limiter = full_limiter(w, sent=1, oldest_minutes_ago=0)
+        su.execute("SET session_replication_role = replica")
+        su.execute(
+            "UPDATE public.messages SET status='QUEUED', dispatch_origin='SCHEDULED', "
+            "claim_expires_at=now() + interval '5 minutes' WHERE id = ANY(%s)",
+            [ids],
+        )
+        su.execute("SET session_replication_role = origin")
+        for mid in ids:
+            assert execute(session_factory, w, mid, limiter).reason == "rate_limit_denied"
+        due = due_times(su, ids)
+        assert len(due) == 4
+        self.assert_spaced(due)
 
 
 class TestAMailboxWithNoLimit:

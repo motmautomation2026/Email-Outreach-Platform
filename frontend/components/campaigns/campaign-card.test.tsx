@@ -104,12 +104,58 @@ describe("CampaignCard", () => {
     expect(getCampaignAnalytics).not.toHaveBeenCalled();
   });
 
-  it("shows bounces instead of an open rate when open tracking is unsupported", () => {
+  it("leaves the open rate out when open tracking is unsupported", () => {
     renderCard(campaign({ stats: { ...stats, open_tracking_supported: false } }));
 
     expect(screen.queryByText("Open rate")).not.toBeInTheDocument();
     expect(screen.getByText("Reply rate")).toBeInTheDocument();
-    expect(screen.getByText("Bounced")).toBeInTheDocument();
+    expect(screen.getByText("Bounce rate")).toBeInTheDocument();
+  });
+
+  it.each([
+    [5, "text-slate-900"],
+    [5.1, "text-amber-700"],
+    [15, "text-amber-700"],
+    [15.1, "text-red-700"],
+  ])("colours a bounce rate of %s%%", (rate, colour) => {
+    const bounce_stats = {
+      sent: 1000,
+      hard_bounced: rate * 10,
+      bounce_rate: rate,
+      top_reasons: [{ label: "Address or domain doesn't exist", count: 40 }],
+    };
+    renderCard(campaign({ stats, bounce_stats }));
+
+    const value = screen.getByText(`${rate.toFixed(1)}%`);
+    expect(value).toHaveClass(colour);
+    expect(value.closest("div")).toHaveAttribute(
+      "title",
+      expect.stringContaining("Address or domain doesn't exist: 40"),
+    );
+  });
+
+  it("says when a sender is on hold for bounces, and how many emails wait", () => {
+    const one = { id: "mb-1", email_address: "a@acme.test" };
+    const { unmount } = renderCard(
+      campaign({ stats, bounce_hold: { mailboxes: [one], waiting: 1240 } }),
+    );
+    expect(
+      screen.getByText(
+        "Sending paused: mailbox a@acme.test is on hold for bounces · 1,240 emails waiting",
+      ),
+    ).toBeInTheDocument();
+    unmount();
+
+    const more = ["b", "c", "d"].map((n) => ({ id: n, email_address: `${n}@acme.test` }));
+    renderCard(campaign({ stats, bounce_hold: { mailboxes: [one, ...more], waiting: 1 } }));
+    expect(
+      screen.getByText(/mailboxes a@acme.test, b@acme.test and 2 more are on hold.* 1 email waiting/),
+    ).toBeInTheDocument();
+  });
+
+  it("shows no hold notice when no sender is held", () => {
+    renderCard(campaign({ stats, bounce_hold: null }));
+    expect(screen.queryByText(/sending paused/i)).not.toBeInTheDocument();
   });
 
   it("degrades quietly when the server sends no numbers", () => {

@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator
 
 from app.modules.mailboxes.providers.ssrf import ALLOWED_PORTS, IMAP_ALLOWED_PORTS
+from app.modules.safety.holds_service import MailboxBounceHold
 
 
 class MailboxListItem(BaseModel):
@@ -25,6 +26,8 @@ class MailboxListItem(BaseModel):
     # ENABLED | RECONNECT_REQUIRED (no permission to read email) |
     # IMAP_NOT_CONFIGURED | UNSUPPORTED
     reply_sync_status: str = "UNSUPPORTED"
+    # Set while automatic protection holds the mailbox: it is not sending.
+    bounce_hold: MailboxBounceHold | None = None
 
 
 class SmtpSecurityMode(StrEnum):

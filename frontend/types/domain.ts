@@ -346,6 +346,17 @@ export type MailboxHealthState = "HEALTHY" | "DEGRADED" | "UNKNOWN";
 
 export type MailboxPolicyState = "ENABLED" | "DISABLED" | "RESTRICTED";
 
+// The hold placed on a mailbox whose emails bounced too often. The numbers are the
+// ones it was paused on; null if a hold's text does not carry them.
+export type MailboxBounceHold = {
+  held_at: string;
+  bounce_rate: number | null;
+  bounced: number | null;
+  sent: number | null;
+};
+
+export type BounceReason = { label: string; count: number };
+
 export type MailboxListItem = {
   id: string;
   provider: "GMAIL" | "MICROSOFT" | "SMTP";
@@ -361,6 +372,8 @@ export type MailboxListItem = {
   updated_at: string;
   /** RECONNECT_REQUIRED here: connected without permission to read email. */
   reply_sync_status?: ReplySyncStatus;
+  // Absent on a server that predates it (I-102); null when not held.
+  bounce_hold?: MailboxBounceHold | null;
 };
 
 export type SmtpSecurityMode = "STARTTLS" | "IMPLICIT_TLS";
@@ -404,6 +417,8 @@ export type MailboxDetail = {
   updated_at: string;
   smtp_config?: SmtpConfigView | null;
   reply_sync_status?: ReplySyncStatus;
+  // Absent on a server that predates it (I-102); null when not held.
+  bounce_hold?: MailboxBounceHold | null;
 };
 
 export type GmailConnectStartResult = {
@@ -478,6 +493,11 @@ export type SafetyHold = {
   reason: string;
   created_at: string;
   resolved_at: string | null;
+  // Bounce holds only; absent on a server that predates I-102.
+  bounce_rate?: number | null;
+  bounced?: number | null;
+  sent?: number | null;
+  top_reasons?: BounceReason[];
 };
 
 // How much one mailbox may send (backend/app/modules/rate_limit/policy_service.py).
@@ -525,6 +545,21 @@ export type CampaignStatus =
 // Chosen once when the campaign is created and never changes (ADR-0011).
 export type CampaignType = "STANDARD" | "HYPER_PERSONALIZED";
 
+// Sender mailboxes of this campaign that are on hold for bounces, and how many of
+// its emails wait behind them.
+export type CampaignBounceHold = {
+  mailboxes: { id: string; email_address: string }[];
+  waiting: number;
+};
+
+// Hard bounces as a share of sent emails, in percent.
+export type CampaignBounceStats = {
+  sent: number;
+  hard_bounced: number;
+  bounce_rate: number;
+  top_reasons: BounceReason[];
+};
+
 export type CampaignListItem = {
   id: string;
   workspace_id: string;
@@ -546,6 +581,8 @@ export type CampaignListItem = {
   creator_name?: string | null;
   // The card numbers (I-94); absent on a server that predates them.
   stats?: CampaignListStats | null;
+  bounce_stats?: CampaignBounceStats | null;
+  bounce_hold?: CampaignBounceHold | null;
   version: number;
   created_at: string;
   updated_at: string;
@@ -602,6 +639,9 @@ export type CampaignDetail = {
   // Only on the response to a pause: emails already being sent, which a pause
   // cannot recall.
   outstanding_attempts?: number | null;
+  // Only when the campaign is read, not on the response to a change.
+  bounce_stats?: CampaignBounceStats | null;
+  bounce_hold?: CampaignBounceHold | null;
   // CC/BCC on every email (ADR-0027); absent from older servers = none.
   email_cc?: string[];
   email_bcc?: string[];

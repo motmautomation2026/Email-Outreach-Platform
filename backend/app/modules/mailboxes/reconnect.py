@@ -10,14 +10,12 @@ overwritten, and only the caller that actually changed the state notifies.
 
 from __future__ import annotations
 
-import json
-from datetime import UTC, datetime
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.modules.notifications.service import NotificationService
+from app.modules.notifications.managers import notify_managers_once
 
 
 def _as(session: Session, role: str, workspace_id: UUID) -> None:
@@ -65,60 +63,21 @@ def mark_reconnect_required(
     # path failing on the same generation a no-op. app_worker_general may write
     # events and notifications; the runtime roles above may not.
     _as(session, "app_worker_general", workspace_id)
-    now = datetime.now(UTC)
-    event_id = session.execute(
-        text(
-            """
-            INSERT INTO public.domain_events (
-                id, workspace_id, event_type, aggregate_type, aggregate_id,
-                semantic_key, occurred_at, recorded_at, payload
-            ) VALUES (
-                :id, :ws, 'mailbox.reconnect_required', 'mailbox', :mbid,
-                :key, :now, :now, CAST(:payload AS jsonb)
-            )
-            ON CONFLICT (workspace_id, event_type, semantic_key) DO NOTHING
-            RETURNING id
-            """
-        ),
-        {
-            "id": str(uuid4()),
-            "ws": str(workspace_id),
-            "mbid": str(mailbox_id),
-            "key": f"{mailbox_id}:{generation}",
-            "now": now,
-            "payload": json.dumps(
-                {"provider": provider, "generation": generation, "source": source}
-            ),
-        },
-    ).scalar()
-    if event_id is None:
-        return True
-
     consequence = (
         "Replies can't be read."
         if source == "reply_sync"
         else "Sending from it is on hold."
     )
     who = f"Mailbox {mailbox_label}" if mailbox_label else "A mailbox"
-    summary = f"{who} needs reconnecting. {consequence}"
-    managers = session.execute(
-        text(
-            """
-            SELECT user_id FROM public.workspace_memberships
-            WHERE workspace_id = :ws AND status = 'ACTIVE'
-              AND role_code IN ('MANAGER', 'ADMIN', 'OWNER')
-            """
-        ),
-        {"ws": str(workspace_id)},
-    ).all()
-    notifications = NotificationService(session)
-    for (user_id,) in managers:
-        notifications.create_notification(
-            workspace_id=workspace_id,
-            recipient_user_id=UUID(str(user_id)),
-            notification_type="mailbox.reconnect_required",
-            source_event_id=UUID(str(event_id)),
-            summary=summary,
-            resource_link=f"/app/mailboxes/{mailbox_id}",
-        )
+    notify_managers_once(
+        session,
+        workspace_id=workspace_id,
+        event_type="mailbox.reconnect_required",
+        aggregate_type="mailbox",
+        aggregate_id=mailbox_id,
+        semantic_key=f"{mailbox_id}:{generation}",
+        payload={"provider": provider, "generation": generation, "source": source},
+        summary=f"{who} needs reconnecting. {consequence}",
+        resource_link=f"/app/mailboxes/{mailbox_id}",
+    )
     return True

@@ -84,6 +84,44 @@ describe("MailboxesPageClient", () => {
     );
   });
 
+  it("shows a mailbox held for bounces as paused, not connected", async () => {
+    mockWorkspace("VIEWER");
+    const held = {
+      id: "mb-1",
+      provider: "GMAIL",
+      email_address: "held@example.com",
+      sender_display_name: null,
+      connection_state: "CONNECTED",
+      health_state: "HEALTHY",
+      policy_state: "ENABLED",
+      policy_reason: null,
+      circuit_state: "CLOSED",
+      sync_state: "IDLE",
+      created_at: "2026-01-01T12:00:00Z",
+      updated_at: "2026-01-01T12:00:00Z",
+      bounce_hold: { held_at: "2026-12-22T12:00:00Z", bounce_rate: 27.27, bounced: 6, sent: 22 },
+    };
+    listMailboxes.mockResolvedValue([
+      held,
+      {
+        ...held,
+        id: "mb-2",
+        email_address: "both@example.com",
+        connection_state: "RECONNECT_REQUIRED",
+        bounce_hold: { held_at: "2026-12-22T12:00:00Z", bounce_rate: null, bounced: null, sent: null },
+      },
+    ]);
+
+    renderWithClient(<MailboxesPageClient />);
+
+    expect(await screen.findByText("Paused: 27.3% bounced (6 of 22)")).toBeInTheDocument();
+    expect(screen.getAllByText(/since .*22.*2026/)).toHaveLength(2);
+    expect(screen.queryByText("Connected")).not.toBeInTheDocument();
+    // A hold without numbers, on a mailbox that also has to be reconnected.
+    expect(screen.getByText("Paused: too many emails bounced")).toBeInTheDocument();
+    expect(screen.getByText("Needs Reconnect")).toBeInTheDocument();
+  });
+
   it("displays Needs Reconnect badge when mailbox is degraded", async () => {
     mockWorkspace("ADMIN");
     listMailboxes.mockResolvedValue([
