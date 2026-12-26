@@ -26,6 +26,7 @@ _PLANNING_ALERT_INTERVAL_SECONDS = 300.0
 # bounds how often discovery runs (and so how late a lost "sync now" publish is).
 _SHEETS_DISCOVERY_INTERVAL_SECONDS = 60.0
 _SHEETS_SYNCS_PER_RUN = 50
+_AUDIT_VOLUME_INTERVAL_SECONDS = 3600.0
 
 
 class SchedulerRuntime:
@@ -46,6 +47,7 @@ class SchedulerRuntime:
         self._planning_recovery_last_run = float("-inf")
         self._planning_alert_last_run = float("-inf")
         self._sheets_last_run = float("-inf")
+        self._audit_volume_last_run = float("-inf")
 
     def stop(self, signum: int | None = None, frame: object | None = None) -> None:
         logger.info("Scheduler shutdown requested")
@@ -183,6 +185,12 @@ class SchedulerRuntime:
                 logger.info(f"Scheduler queued {queued} sheet sync(s)")
         except Exception:
             logger.exception("Error during sheet sync dispatch")
+
+        # 7g. Alert on an audit action that is flooding the table (I-105)
+        try:
+            self._check_audit_volume()
+        except Exception:
+            logger.exception("Error during audit volume check")
 
         # 8. Discover and enqueue due mailbox reply syncs (Phase 13)
         if self.settings.reply_sync_enabled:
@@ -391,6 +399,17 @@ class SchedulerRuntime:
                 queue="campaigns",
             )
         return len(jobs)
+
+    def _check_audit_volume(self) -> None:
+        now = time.monotonic()
+        if now - self._audit_volume_last_run < _AUDIT_VOLUME_INTERVAL_SECONDS:
+            return
+        self._audit_volume_last_run = now
+
+        from app.core.audit_volume import log_noisy_audit_actions
+
+        with session_scope(self.settings) as session:
+            log_noisy_audit_actions(session)
 
     def _dispatch_sheet_syncs(self) -> int:
         """Publish a run for each due sheet sync config nobody holds a lease on.

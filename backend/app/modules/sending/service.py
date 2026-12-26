@@ -199,7 +199,7 @@ class SendingService:
             # to SCHEDULED/RETRY_SCHEDULED once claim_expires_at passes, and
             # the scheduler will reconsider it naturally. No destructive
             # state change here.
-            self._audit(ctx, action="message.send_deferred", reason=exc.terminal_reason)
+            self._audit_deferral(ctx, exc.terminal_reason)
             if isinstance(exc, gates.SafetyHoldRejected):
                 # A held mailbox stays held until a person releases it: retry
                 # in 15 minutes instead of churning through claim leases.
@@ -244,11 +244,7 @@ class SendingService:
             # Checked before any capacity is reserved: an email without a working
             # opt-out is never sent, and never costs a reservation either.
             if not unsubscribe_ready(self.settings):
-                self._audit(
-                    ctx,
-                    action="message.send_deferred",
-                    reason="unsubscribe_not_configured",
-                )
+                self._audit_deferral(ctx, "unsubscribe_not_configured")
                 self._hand_back(ctx, SAFETY_HOLD_RETRY)
                 self.session.commit()
                 logger.error(
@@ -289,9 +285,7 @@ class SendingService:
         if ctx.purpose == "CAMPAIGN" and not has_mailbox_volume_cap(policies):
             # Fail closed: a mailbox without a daily cap must never send
             # unlimited. A person has to give it one (Mailboxes > limits).
-            self._audit(
-                ctx, action="message.send_deferred", reason="mailbox_limits_missing"
-            )
+            self._audit_deferral(ctx, "mailbox_limits_missing")
             self._hand_back(ctx, SAFETY_HOLD_RETRY)
             self.session.commit()
             logger.error(
@@ -328,7 +322,12 @@ class SendingService:
             # limiter. RATE_LIMITING.md: "A missing key never means an
             # unused full budget."
             self.session.rollback()
-            self._audit(ctx, action="message.rate_limit_unavailable", reason=str(exc))
+            self._audit(
+                ctx,
+                action="message.rate_limit_unavailable",
+                reason=str(exc),
+                once_a_day=True,
+            )
             self.session.commit()
             logger.warning(
                 "Rate limiter unavailable; deferring send (fail closed)",
@@ -1329,8 +1328,26 @@ class SendingService:
         )
         record_auth_failure(ctx.mailbox_provider)
 
+    def _audit_deferral(self, ctx: LoadedSendContext, reason: str) -> None:
+        """A deferred message comes back every few minutes for as long as the cause
+        lasts (days, for a hold or a missing limit): one audit row per reason and
+        day, not one per try (I-105)."""
+        self._audit(
+            ctx,
+            action="message.send_deferred",
+            reason=reason,
+            once_a_day=True,
+            once_detail=f":{reason}",
+        )
+
     def _audit(
-        self, ctx: LoadedSendContext, *, action: str, reason: str | None
+        self,
+        ctx: LoadedSendContext,
+        *,
+        action: str,
+        reason: str | None,
+        once_a_day: bool = False,
+        once_detail: str = "",
     ) -> None:
         self.repository.record_audit_event(
             workspace_id=ctx.workspace_id,
@@ -1338,6 +1355,11 @@ class SendingService:
             target_id=ctx.message_id,
             after_state={"mailbox_id": str(ctx.mailbox_id), "purpose": ctx.purpose},
             reason=reason,
+            once_key=(
+                f"{action}{once_detail}:{datetime.now(UTC).date()}"
+                if once_a_day
+                else None
+            ),
         )
 
 

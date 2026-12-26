@@ -1078,7 +1078,11 @@ class SendingRepository:
         target_id: UUID,
         after_state: dict[str, Any],
         reason: str | None = None,
+        once_key: str | None = None,
     ) -> None:
+        """`once_key`: write at most one row with this key for the target; a repeat
+        is a no-op (audit_events_request_key, the target standing in for the
+        request). For work that is retried on a timer (I-105)."""
         from uuid import uuid4
 
         _safe_set_role(self.session, "app_worker_send")
@@ -1088,11 +1092,12 @@ class SendingRepository:
                 """
                 INSERT INTO public.audit_events (
                     id, workspace_id, actor_kind, actor_id, action, target_type,
-                    target_id, after_state, reason
+                    target_id, after_state, reason, request_id, effect_key
                 ) VALUES (
                     :id, :ws, 'SYSTEM', NULL, :action, 'message', :target_id,
-                    :after_state, :reason
+                    :after_state, :reason, :request_id, :effect_key
                 )
+                ON CONFLICT DO NOTHING
                 """
             ),
             {
@@ -1102,5 +1107,7 @@ class SendingRepository:
                 "target_id": str(target_id),
                 "after_state": json.dumps(after_state),
                 "reason": reason,
+                "request_id": str(target_id) if once_key else None,
+                "effect_key": once_key,
             },
         )

@@ -435,6 +435,13 @@ MIGRATIONS: tuple[Migration, ...] = (
         "the send gate cannot check whether a lead was erased (it still refuses "
         "erasure placeholder addresses)",
     ),
+    Migration(
+        59,
+        "audit volume check",
+        (column_privilege("app_scheduler", "audit_events", "recorded_at", "SELECT"),),
+        "WARN",
+        "the scheduler cannot alert when one audit action floods audit_events",
+    ),
 )
 
 # Functions whose owner matters (SECURITY DEFINER bodies run with their owner's rights).

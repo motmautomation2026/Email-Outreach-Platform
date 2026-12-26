@@ -966,6 +966,45 @@ Every backend and worker process keeps its own connection pool, and all of them 
 - Any process (API, workers, scheduler, rate-controller) that cannot open a database connection logs one line, `DB_CONNECT_FAILED reason=... type=... sqlstate=... detail=...`, where `reason` is `pooler_max_clients` (pooler full, `EMAXCONNSESSION`), `connect_timeout`, `connection_refused` or `connect_failed`. Find them with `docker compose logs --since 1h | grep DB_CONNECT_FAILED`. `GET /api/v1/ready` adds `database_connect_failures_15m`, the count per reason across all processes over the last 15 minutes (kept in Redis). It is informational: it does not make `/ready` fail.
 - Moving the app to the Transaction pooler (port 6543) would lift the limit, but it changes how connections behave and is an architecture decision, not a setting.
 
+### Clean up a flooded audit table
+
+Once an hour the scheduler counts the last 24 hours of `audit_events` per action and logs
+`AUDIT_VOLUME_HIGH action=... rows_24h=...` for any action above 10,000 (needs migration 0059;
+without it, it logs `AUDIT_VOLUME_CHECK_SKIPPED`). Look for it with
+`docker compose logs --since 24h scheduler | grep AUDIT_VOLUME`. It means some loop audits every
+run: fix that first.
+
+**I-105 (December 2026):** the reconciliation loop wrote 940,000 `message.reconciliation_unsupported`
+rows. In this order:
+
+1. Deploy the fixed scheduler and send worker, or the rows come back.
+2. Dry run, then apply. It keeps the first row per message, deletes nothing else, and commits in
+   small batches while the app keeps running. It uses the `postgres` login in `DATABASE_URL`.
+
+   ```bash
+   docker compose cp backend/scripts/i105_audit_cleanup.py worker-general:/tmp/
+   docker compose exec worker-general python /tmp/i105_audit_cleanup.py          # changes nothing
+   docker compose exec worker-general python /tmp/i105_audit_cleanup.py --apply
+   ```
+
+3. Make the space reusable. This runs online, without blocking the app:
+
+   ```bash
+   psql "$DB" -c "VACUUM (ANALYZE, VERBOSE) public.audit_events;"
+   ```
+
+4. Optional, to make the database itself smaller. `VACUUM FULL` rewrites the table and **locks it**
+   until it finishes; everything that audits waits meanwhile, sending included. Run it at a quiet
+   moment. `lock_timeout` makes it give up instead of queueing behind a long transaction; then
+   simply try again.
+
+   ```bash
+   psql "$DB" -c "SET lock_timeout = '5s'" -c "VACUUM FULL ANALYZE public.audit_events;"
+   ```
+
+   With no lock at all, use the [pg_repack](https://supabase.com/docs/guides/database/extensions/pg_repack)
+   extension instead.
+
 ---
 
 ## Part 11 — If something goes wrong

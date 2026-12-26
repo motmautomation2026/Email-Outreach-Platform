@@ -152,6 +152,13 @@ def test_a_late_confirmed_send_plans_no_follow_up_while_paused_and_exactly_one_a
         "UPDATE public.messages SET rfc_message_id=%s WHERE id=%s",
         ["<unknown-1@acme.test>", unknown],
     )
+    su.execute(
+        "INSERT INTO public.message_attempts (workspace_id, message_id, mailbox_id, "
+        "ordinal, invocation_owner, credential_generation, authorization_deadline, "
+        "dispatch_generation, evidence_state) VALUES "
+        "(%s,%s,%s,1,'worker-send:t',1,now()+interval '30 seconds',1,'UNKNOWN')",
+        [w.ws, unknown, w.mailbox_id],
+    )
     su.execute("SET session_replication_role = origin")
 
     pause(session_factory, su, w)
