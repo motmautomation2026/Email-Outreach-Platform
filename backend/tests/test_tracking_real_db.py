@@ -31,6 +31,7 @@ from app.core.config import Settings
 from app.db.context import set_transaction_context
 from app.main import app
 from app.modules.analytics.activity import CampaignActivityService
+from app.modules.analytics.metrics import ALL_TIME, MetricTotals
 from app.modules.analytics.repository import AnalyticsRepository
 from app.modules.leads.activity import LeadActivityService
 from app.modules.mailboxes.providers.base import (
@@ -159,6 +160,17 @@ def connect_mailbox(su, w: World, *, imap: bool = True) -> None:
         [str(w.mailbox_id), w.mailbox_id],
     )
     su.execute("SET session_replication_role = origin")
+
+
+def campaign_analytics(session_factory, w: World):
+    """The campaign's numbers for all time, as its page shows them."""
+    with session_factory() as session:
+        as_api(session, w)
+        return AnalyticsRepository(session).campaign(w.ws, w.campaign_id, lambda _tz: ALL_TIME)
+
+
+def campaign_totals(session_factory, w: World) -> MetricTotals:
+    return campaign_analytics(session_factory, w).totals
 
 
 class FakeProvider:
@@ -363,11 +375,6 @@ class TestOpenTracking:
         token = open_token(w, message_id, sent_seconds_ago=sent_seconds_ago)
         return client.get(f"/api/v1/t/o/{token}.gif", headers={"User-Agent": ua})
 
-    def opened_stats(self, session_factory, w: World):
-        with session_factory() as session:
-            as_api(session, w)
-            return AnalyticsRepository(session).get_campaign_analytics(w.ws, w.campaign_id)
-
     def test_pixel_serves_a_gif_and_counts_repeated_opens_once_per_email(self, su, tracking_client):
         w = seed_sent_world(su)
         for _ in range(5):
@@ -396,8 +403,8 @@ class TestOpenTracking:
             [w.message1_id],
         ).fetchone()
         assert row == (1, 0, 1, None, HUMAN_UA)  # evidence kept, never counted
-        stats = self.opened_stats(session_factory, w)
-        assert stats["opened"] == 0 and stats["total_opens"] == 0 and stats["open_rate"] == 0.0
+        stats = campaign_totals(session_factory, w)
+        assert stats.opens == 0 and stats.open_rate == 0.0
 
     def test_a_person_opening_after_the_scanner_makes_it_opened_once(
         self, su, tracking_client, session_factory
@@ -413,8 +420,8 @@ class TestOpenTracking:
             [w.message1_id],
         ).fetchone()
         assert row == (3, 2, 1, True)
-        stats = self.opened_stats(session_factory, w)
-        assert stats["opened"] == 1 and stats["total_opens"] == 2
+        stats = campaign_totals(session_factory, w)
+        assert stats.opens == 1
 
     def test_old_tokens_without_a_send_time_and_bot_agents_never_count(
         self, su, tracking_client, session_factory
@@ -426,7 +433,7 @@ class TestOpenTracking:
         self.pixel(tracking_client, w, ua="python-requests/2.31")
         self.pixel(tracking_client, w, ua="")
         assert scalar(su, "SELECT qualified_count FROM public.message_events WHERE message_id=%s", [w.message1_id]) == 0
-        assert self.opened_stats(session_factory, w)["opened"] == 0
+        assert campaign_totals(session_factory, w).opens == 0
 
     def test_bulk_send_scanned_at_delivery_shows_no_opens(self, su, tracking_client, session_factory):
         """Every recipient's provider scans its email seconds after a bulk send."""
@@ -436,8 +443,8 @@ class TestOpenTracking:
             self.pixel(tracking_client, w, ua=HUMAN_UA, sent_seconds_ago=1)
             self.pixel(tracking_client, w, ua=SCANNER_UA, sent_seconds_ago=1)
         assert scalar(su, "SELECT occurrence_count FROM public.message_events WHERE message_id=%s", [w.message1_id]) == 40
-        stats = self.opened_stats(session_factory, w)
-        assert stats["opened"] == 0 and stats["total_opens"] == 0 and stats["open_rate"] == 0.0
+        stats = campaign_totals(session_factory, w)
+        assert stats.opens == 0 and stats.open_rate == 0.0
 
     def test_invalid_forged_and_unknown_tokens_return_the_same_gif_and_write_nothing(self, su, tracking_client):
         w = seed_sent_world(su)
@@ -582,10 +589,8 @@ class TestReplySync:
         run_sync(session_factory, w, [page(reply_message("in-1"))])
         run_sync(session_factory, w, [page(reply_message("in-2", body="Following up on my note"))])
         assert scalar(su, "SELECT count(*) FROM public.inbound_messages WHERE mailbox_id=%s", [w.mailbox_id]) == 2
-        with session_factory() as session:
-            as_api(session, w)
-            stats = AnalyticsRepository(session).get_campaign_analytics(w.ws, w.campaign_id)
-        assert stats["replied"] == 1  # one lead replied, however many times
+        stats = campaign_totals(session_factory, w)
+        assert stats.replies == 1  # one lead replied, however many times
 
     def test_own_sent_copy_is_never_a_reply(self, session_factory, su):
         w = seed_sent_world(su)
@@ -655,10 +660,8 @@ class TestBounceTracking:
         run_sync(session_factory, w, [page(dsn_message("dsn-2"))])  # a second DSN, days later
         assert scalar(su, "SELECT count(*) FROM public.message_events WHERE message_id=%s AND kind='BOUNCED'", [w.message1_id]) == 1
         assert scalar(su, "SELECT count(*) FROM public.suppressions WHERE workspace_id=%s AND reason='HARD_BOUNCE'", [w.ws]) == 1
-        with session_factory() as session:
-            as_api(session, w)
-            stats = AnalyticsRepository(session).get_campaign_analytics(w.ws, w.campaign_id)
-        assert stats["bounced"] == 1 and stats["bounce_rate"] == 100.0
+        stats = campaign_totals(session_factory, w)
+        assert stats.bounces == 1 and stats.bounce_rate == 100.0
 
     def test_soft_bounce_is_evidence_only(self, session_factory, su):
         w = seed_sent_world(su)
@@ -714,17 +717,15 @@ class TestEndToEnd:
         result, _ = run_sync(session_factory, w, [page(reply_message())])
         assert result.status == "CURRENT", result.error
 
-        with session_factory() as session:
-            as_api(session, w)
-            stats = AnalyticsRepository(session).get_campaign_analytics(w.ws, w.campaign_id)
-            steps = AnalyticsRepository(session).get_sequence_analytics(w.ws, w.campaign_id)
-        assert stats["sent"] == 1
-        assert stats["opened"] == 1 and stats["total_opens"] == 3
-        assert stats["delivered_estimated"] == 1 and stats["open_rate"] == 100.0
-        assert stats["bounced"] == 0 and stats["bounce_rate"] == 0.0
-        assert stats["replied"] == 1
-        first_step = next(s for s in steps if s["position"] == 1)
-        assert first_step["opened"] == 1 and first_step["replied"] == 1
+        page_shown = campaign_analytics(session_factory, w)
+        stats = page_shown.totals
+        assert stats.sent == stats.contacted == 1
+        assert stats.opens == 1
+        assert stats.open_rate == 100.0
+        assert stats.bounces == 0 and stats.bounce_rate == 0.0
+        assert stats.replies == 1
+        first_step = page_shown.steps[0].totals
+        assert first_step.opens == 1 and first_step.replies == 1
 
         with session_factory() as session:
             as_api(session, w)
@@ -751,7 +752,7 @@ class TestEndToEnd:
                 LeadActivityService(session).get_activity(ctx, w.lead_ids[0])
             assert exc.value.status_code == 404
 
-    def test_bounced_email_is_excluded_from_opens_and_delivered(self, session_factory, su):
+    def test_an_open_of_a_bounced_email_cannot_push_the_rate_above_100(self, session_factory, su):
         w = seed_sent_world(su)
         connect_mailbox(su, w)
         su.execute(
@@ -761,12 +762,8 @@ class TestEndToEnd:
             [w.ws, w.message1_id],
         )
         run_sync(session_factory, w, [page(dsn_message("dsn-1"))])
-        with session_factory() as session:
-            as_api(session, w)
-            stats = AnalyticsRepository(session).get_campaign_analytics(w.ws, w.campaign_id)
-        # A scanner "opening" a bounced email must not push open rate above 100%.
-        assert stats["bounced"] == 1 and stats["delivered_estimated"] == 0
-        assert stats["opened"] == 0 and stats["open_rate"] == 0.0
+        stats = campaign_totals(session_factory, w)
+        assert (stats.bounces, stats.opens, stats.open_rate) == (1, 1, 100.0)
 
 
 class TestWebhookBounceProcessing:

@@ -4,51 +4,37 @@ import type {
   CampaignActivityStatus,
   CampaignActivityType,
   CampaignAnalytics,
-  CampaignSequenceAnalytics,
-  DeliverabilityOverview,
-  WorkspaceOverviewAnalytics,
+  Dashboard,
+  PeriodPreset,
 } from "@/types/analytics";
 
-export type WorkspaceOverviewParams = {
-  startDate?: string | null;
-  endDate?: string | null;
-  timezone?: string | null;
-  campaignId?: string | null;
-  mailboxId?: string | null;
-};
+/** `start` and `end` (first and last day) are used by "custom" only. */
+export type PeriodChoice = { preset: PeriodPreset; start?: string; end?: string };
 
-export async function getWorkspaceOverview(
-  workspaceId: string,
-  params: WorkspaceOverviewParams = {},
-): Promise<WorkspaceOverviewAnalytics> {
-  const query = new URLSearchParams();
-  if (params.startDate) query.set("start_date", params.startDate);
-  if (params.endDate) query.set("end_date", params.endDate);
-  if (params.timezone) query.set("timezone", params.timezone);
-  if (params.campaignId) query.set("campaign_id", params.campaignId);
-  if (params.mailboxId) query.set("mailbox_id", params.mailboxId);
+function periodQuery({ preset, start, end }: PeriodChoice): string {
+  const query = new URLSearchParams({ period: preset });
+  if (preset === "custom" && start && end) {
+    query.set("start_date", start);
+    query.set("end_date", end);
+  }
+  return query.toString();
+}
 
-  const qs = query.toString();
-  const endpoint = `/api/v1/workspaces/${workspaceId}/analytics/overview${qs ? `?${qs}` : ""}`;
-  const response = await apiRequest<WorkspaceOverviewAnalytics>(endpoint);
+export async function getDashboard(workspaceId: string, period: PeriodChoice): Promise<Dashboard> {
+  const response = await apiRequest<Dashboard>(
+    `/api/v1/workspaces/${workspaceId}/analytics/dashboard?${periodQuery(period)}`,
+  );
   return response.data;
 }
 
 export async function getCampaignAnalytics(
   workspaceId: string,
   campaignId: string,
+  period: PeriodChoice,
 ): Promise<CampaignAnalytics> {
-  const endpoint = `/api/v1/workspaces/${workspaceId}/analytics/campaigns/${campaignId}`;
-  const response = await apiRequest<CampaignAnalytics>(endpoint);
-  return response.data;
-}
-
-export async function getCampaignSequenceAnalytics(
-  workspaceId: string,
-  campaignId: string,
-): Promise<CampaignSequenceAnalytics> {
-  const endpoint = `/api/v1/workspaces/${workspaceId}/analytics/campaigns/${campaignId}/sequence`;
-  const response = await apiRequest<CampaignSequenceAnalytics>(endpoint);
+  const response = await apiRequest<CampaignAnalytics>(
+    `/api/v1/workspaces/${workspaceId}/analytics/campaigns/${campaignId}?${periodQuery(period)}`,
+  );
   return response.data;
 }
 
@@ -79,24 +65,5 @@ export async function getCampaignActivity(
   const qs = query.toString();
   const endpoint = `/api/v1/workspaces/${workspaceId}/analytics/campaigns/${campaignId}/activity${qs ? `?${qs}` : ""}`;
   const response = await apiRequest<CampaignActivityPage>(endpoint);
-  return response.data;
-}
-
-export type DeliverabilityOverviewParams = {
-  startDate?: string | null;
-  endDate?: string | null;
-};
-
-export async function getDeliverabilityOverview(
-  workspaceId: string,
-  params: DeliverabilityOverviewParams = {},
-): Promise<DeliverabilityOverview> {
-  const query = new URLSearchParams();
-  if (params.startDate) query.set("start_date", params.startDate);
-  if (params.endDate) query.set("end_date", params.endDate);
-
-  const qs = query.toString();
-  const endpoint = `/api/v1/workspaces/${workspaceId}/analytics/deliverability${qs ? `?${qs}` : ""}`;
-  const response = await apiRequest<DeliverabilityOverview>(endpoint);
   return response.data;
 }

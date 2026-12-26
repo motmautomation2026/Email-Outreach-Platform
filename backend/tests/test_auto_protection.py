@@ -22,10 +22,7 @@ from app.modules.safety.thresholds import (
     BOUNCE_CRITICAL_PERCENT,
     BOUNCE_MIN_SENDS,
     BOUNCE_WARNING_PERCENT,
-    COMPLAINT_CRITICAL_PERCENT,
-    COMPLAINT_MIN_SENDS,
     bounce_level,
-    complaints_critical,
     rate_percent,
 )
 
@@ -34,7 +31,6 @@ class TestThresholds:
     def test_the_numbers_are_the_documented_ones(self) -> None:
         assert (BOUNCE_WARNING_PERCENT, BOUNCE_CRITICAL_PERCENT) == (2.0, 5.0)
         assert BOUNCE_MIN_SENDS == 20
-        assert (COMPLAINT_CRITICAL_PERCENT, COMPLAINT_MIN_SENDS) == (0.1, 50)
 
     @pytest.mark.parametrize(
         ("rate", "sent", "expected"),
@@ -51,13 +47,6 @@ class TestThresholds:
     )
     def test_bounce_level(self, rate: float, sent: int, expected: str | None) -> None:
         assert bounce_level(rate, sent) == expected
-
-    @pytest.mark.parametrize(
-        ("rate", "sent", "expected"),
-        [(0.1, 1000, False), (0.11, 1000, True), (5.0, 49, False), (5.0, 50, True)],
-    )
-    def test_complaints(self, rate: float, sent: int, expected: bool) -> None:
-        assert complaints_critical(rate, sent) is expected
 
     def test_rate_percent(self) -> None:
         assert rate_percent(1, 3) == 33.33

@@ -39,7 +39,7 @@ function writeStoredWorkspaceId(workspaceId: string): void {
   }
 }
 
-async function signedInUserId(): Promise<string | null> {
+export async function signedInUserId(): Promise<string | null> {
   const { data } = await createClient().auth.getSession();
   return data.session?.user.id ?? null;
 }

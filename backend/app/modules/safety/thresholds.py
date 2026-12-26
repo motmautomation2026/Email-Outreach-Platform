@@ -1,10 +1,9 @@
 """Deliverability thresholds, in one place.
 
-The dashboard warns at these numbers. The automatic bounce hold has its own,
-configurable limit (SAFETY_AUTO_HOLD_*, core/config.py), needs a larger sample and
-leaves out some bounces (bounce_reasons.py). Mailbox providers start throttling
-or suspending a sender when bounces pass a few percent or spam complaints pass
-about one in a thousand.
+A mailbox's rolling health check warns at these numbers. The automatic bounce hold
+has its own, configurable limit (SAFETY_AUTO_HOLD_*, core/config.py), needs a larger
+sample and leaves out some bounces (bounce_reasons.py). Both are a share of emails;
+the bounce rate people see is a share of leads (docs/product/METRICS.md).
 """
 
 from __future__ import annotations
@@ -16,10 +15,6 @@ from typing import Literal
 BOUNCE_WARNING_PERCENT = 2.0
 BOUNCE_CRITICAL_PERCENT = 5.0
 BOUNCE_MIN_SENDS = 20
-
-# Spam complaints (% of emails sent).
-COMPLAINT_CRITICAL_PERCENT = 0.1
-COMPLAINT_MIN_SENDS = 50
 
 Level = Literal["CRITICAL", "WARNING"]
 
@@ -38,11 +33,3 @@ def bounce_level(bounce_rate_percent: float, sent: int) -> Level | None:
     if bounce_rate_percent > BOUNCE_WARNING_PERCENT:
         return "WARNING"
     return None
-
-
-def complaints_critical(complaint_rate_percent: float, sent: int) -> bool:
-    """Above 0.1%, once at least 50 emails were sent."""
-    return (
-        sent >= COMPLAINT_MIN_SENDS
-        and complaint_rate_percent > COMPLAINT_CRITICAL_PERCENT
-    )

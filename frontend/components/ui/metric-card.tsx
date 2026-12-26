@@ -24,7 +24,7 @@ export function MetricCard({
       )}
     >
       <div className="flex items-center justify-between gap-2">
-        <p className="text-[13px] font-semibold text-slate-500">{label}</p>
+        <div className="text-[13px] font-semibold text-slate-500">{label}</div>
         {icon ? (
           <span
             className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-50 text-brand-600 [&>svg]:h-4 [&>svg]:w-4"
@@ -34,10 +34,10 @@ export function MetricCard({
           </span>
         ) : null}
       </div>
-      <p className="mt-2 text-[26px] font-bold leading-8 tabular-nums tracking-tight text-slate-900">
+      <div className="mt-2 text-[26px] font-bold leading-8 tabular-nums tracking-tight text-slate-900">
         {value}
-      </p>
-      {hint ? <p className="mt-1 text-xs text-slate-500">{hint}</p> : null}
+      </div>
+      {hint ? <div className="mt-1 text-xs text-slate-500">{hint}</div> : null}
     </div>
   );
 }

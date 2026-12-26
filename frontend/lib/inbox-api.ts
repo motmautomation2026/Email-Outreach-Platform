@@ -4,6 +4,7 @@ import type {
   ConversationDetail,
   ConversationPage,
   InboxFilter,
+  InboxTab,
   InboxSyncStatusResponse,
 } from "@/types/domain";
 
@@ -11,6 +12,7 @@ export type ListConversationsParams = {
   limit?: number;
   cursor?: string | null;
   q?: string | null;
+  tab?: InboxTab;
   filter?: InboxFilter;
   mailboxId?: string | null;
   campaignId?: string | null;
@@ -24,6 +26,7 @@ export async function listConversations(
   if (params.limit) query.set("limit", String(params.limit));
   if (params.cursor) query.set("cursor", params.cursor);
   if (params.q) query.set("q", params.q);
+  if (params.tab) query.set("tab", params.tab);
   if (params.filter && params.filter !== "ALL") query.set("filter", params.filter);
   if (params.mailboxId) query.set("mailbox_id", params.mailboxId);
   if (params.campaignId) query.set("campaign_id", params.campaignId);

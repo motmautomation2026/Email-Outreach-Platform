@@ -552,10 +552,10 @@ export type CampaignBounceHold = {
   waiting: number;
 };
 
-// Hard bounces as a share of sent emails, in percent.
+// Leads whose email bounced for good, as a share of leads contacted, in percent.
 export type CampaignBounceStats = {
-  sent: number;
-  hard_bounced: number;
+  contacted: number;
+  bounced: number;
   bounce_rate: number;
   top_reasons: BounceReason[];
 };
@@ -1048,6 +1048,8 @@ export type GenerationProgress = {
   };
 };
 
+export type InboxTab = "REPLIES" | "AUTO" | "ALL";
+
 export type InboxFilter = "ALL" | "UNREAD" | "READ" | "REPLIED" | "UNLINKED" | "ARCHIVED";
 
 export type ConversationListItem = {
@@ -1077,7 +1079,9 @@ export type ConversationPage = {
   items: ConversationListItem[];
   next_cursor: string | null;
   has_more: boolean;
+  /** Real replies nobody has read, whatever the tab and filters. */
   unread_count: number;
+  tab_counts: Record<InboxTab, { conversations: number; leads: number }>;
 };
 
 export type MessageThreadItem = {

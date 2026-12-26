@@ -13,13 +13,16 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 import pytest
 
 pytest.importorskip("pgserver")
 pytest.importorskip("psycopg")
 
+from app.modules.analytics.metrics import ALL_TIME, DEFAULT_TIMEZONE, day_window
 from app.modules.analytics.repository import AnalyticsRepository
+from app.modules.analytics.schemas import DashboardOut
 from app.modules.inbox.repository import InboxRepository
 from app.modules.inbox.schemas import ConversationFilter
 from app.modules.replies.repository import ReplyRepository
@@ -38,6 +41,7 @@ from tests.test_tracking_real_db import (  # noqa: F401 -- fixtures
     SENT_RFC_ID,
     FakeProvider,
     as_api,
+    campaign_totals,
     engine,
     page,
     reply_message,
@@ -92,19 +96,15 @@ def follow_up(su, w) -> str:
     return scalar(su, "SELECT status FROM public.messages WHERE id=%s", [w.follow_up_id])
 
 
-def analytics(session_factory, w) -> dict:
-    with session_factory() as session:
-        as_api(session, w)
-        return AnalyticsRepository(session).get_campaign_analytics(w.ws, w.campaign_id)
-
-
-def overview(session_factory, w, start=None) -> dict:
+def overview(session_factory, w, first=None) -> DashboardOut:
     now = datetime.now(UTC)
     with session_factory() as session:
         as_api(session, w)
-        return AnalyticsRepository(session).get_workspace_overview(
-            workspace_id=w.ws, start_date=start or now - 7 * DAY, end_date=now + timedelta(minutes=1)
-        )
+        return AnalyticsRepository(session).dashboard(
+            w.ws,
+            lambda tz: day_window((first or now - 6 * DAY).date(), (now + DAY).date(), tz, now),
+            now=now, opens_tracked=False,
+        )  # fmt: skip
 
 
 def inbox(session_factory, w, **kwargs):
@@ -258,10 +258,10 @@ class TestRescan:
         [item] = inbox(session_factory, w).items
         assert item.latest_activity_at == at
         # Not a reply "of the last 7 days", although it was read just now.
-        assert overview(session_factory, w)["replies"] == 0
-        month = overview(session_factory, w, start=at - DAY)
-        assert month["replies"] == 1
-        assert [d["date"] for d in month["trend"] if d["replies"]] == [at.strftime("%Y-%m-%d")]
+        assert overview(session_factory, w).totals.replies == 0
+        month = overview(session_factory, w, first=at - DAY)
+        assert month.totals.replies == 1
+        assert [d.date for d in month.daily if d.replies] == [at.astimezone(ZoneInfo(DEFAULT_TIMEZONE)).date()]
 
     @pytest.mark.parametrize(
         ("quotes_us", "age", "state"),
@@ -316,15 +316,13 @@ class TestCounts:
             headers={"auto-submitted": "auto-replied"},
         )
         run_sync(session_factory, w, [page(reply_message("a"), reply_message("b"), reply_message("c"), auto)])
-        stats = analytics(session_factory, w)
-        assert (stats["replied"], stats["replied_with_auto"]) == (1, 2)
-        assert (stats["unique_recipients_contacted"], stats["reply_rate"]) == (2, 50.0)
+        stats = campaign_totals(session_factory, w)
+        assert (stats.replies, stats.auto_replies, stats.contacted, stats.reply_rate) == (1, 1, 2, 50.0)
 
         total = overview(session_factory, w)
-        assert (total["replies"], total["replies_with_auto"], total["reply_rate"]) == (1, 2, 50.0)
-        assert sum(d["replies"] for d in total["trend"]) == 1
-        assert [(c["replies"], c["reply_rate"]) for c in total["top_campaigns"]] == [(1, 50.0)]
-        assert [(m["replies"], m["reply_rate"]) for m in total["top_mailboxes"]] == [(1, 50.0)]
+        assert total.totals == stats
+        assert sum(d.replies for d in total.daily) == 1
+        assert [row.totals for row in (*total.campaigns, *total.mailboxes)] == [stats, stats]
         assert scalar(su, "SELECT state FROM public.campaign_enrollments WHERE id=%s", [second]) == "ACTIVE"
 
     def test_a_rate_never_exceeds_100(self, session_factory, su):
@@ -334,7 +332,7 @@ class TestCounts:
         run_sync(session_factory, w, [page(reply_message("a"), reply_message("b", in_reply_to="<second@acme.test>", sender="two@target0.test"))])
         replica(su, "UPDATE public.messages SET accepted_at = now() - interval '30 days' WHERE id=%s", [w.message1_id])
         total = overview(session_factory, w)
-        assert (total["replies"], total["reply_rate"]) == (2, 100.0)
+        assert (total.totals.replies, total.totals.reply_rate) == (2, 100.0)
 
     def test_nothing_is_counted_for_another_tenant(self, session_factory, su):
         w, other = sent_world(su), sent_world(su, rfc_id="<other@acme.test>")
@@ -342,8 +340,8 @@ class TestCounts:
         with session_factory() as session:
             as_api(session, other)
             repo = AnalyticsRepository(session)
-            assert repo.get_campaign_analytics(w.ws, w.campaign_id) is None
-        assert overview(session_factory, other)["replies"] == 0
+            assert repo.campaign(w.ws, w.campaign_id, lambda _tz: ALL_TIME, needs_timezone=False) is None
+        assert overview(session_factory, other).totals.replies == 0
 
 
 class TestUserUnknown:
@@ -354,7 +352,7 @@ class TestUserUnknown:
         assert enrollment(su, w)[0] == "STOPPED"
         assert follow_up(su, w) in ("CANCELLED", "SKIPPED")
         assert stored(su, w) == 0 and replied(session_factory, w) == 0
-        assert analytics(session_factory, w)["hard_bounced"] == 1
+        assert campaign_totals(session_factory, w).bounces == 1
 
     def test_an_address_we_never_emailed_changes_nothing(self, session_factory, su):
         w = sent_world(su)

@@ -2,17 +2,15 @@ import Link from "next/link";
 
 import { Alert } from "@/components/ui/alert";
 import { formatNumber } from "@/lib/format";
+import { bounceTone, TONE_TEXT } from "@/lib/metrics";
 import type { CampaignBounceHold, CampaignBounceStats } from "@/types/domain";
 
-/** Amber above 5%, red above 15%. */
-export function bounceRateClass(rate: number): string {
-  if (rate > 15) return "text-red-700";
-  if (rate > 5) return "text-amber-700";
-  return "text-slate-900";
+export function bounceRateClass(stats: CampaignBounceStats): string {
+  return TONE_TEXT[bounceTone(stats.bounce_rate, stats.contacted)];
 }
 
 export function bounceRateHint(stats: CampaignBounceStats): string {
-  const total = `${formatNumber(stats.hard_bounced)} of ${formatNumber(stats.sent)} sent emails bounced for good`;
+  const total = `${formatNumber(stats.bounced)} of ${formatNumber(stats.contacted)} leads emailed bounced for good`;
   if (stats.top_reasons.length === 0) return total;
   const reasons = stats.top_reasons.map((r) => `${r.label}: ${formatNumber(r.count)}`);
   return `${total}\nTop reasons:\n${reasons.join("\n")}`;

@@ -84,8 +84,8 @@ describe("Campaign shell", () => {
   it("shows the bounce rate and which sender is on hold, on every tab", async () => {
     renderLayout("STANDARD", {
       bounce_stats: {
-        sent: 40,
-        hard_bounced: 8,
+        contacted: 40,
+        bounced: 8,
         bounce_rate: 20,
         top_reasons: [{ label: "Address or domain doesn't exist", count: 8 }],
       },
@@ -96,7 +96,7 @@ describe("Campaign shell", () => {
     expect(rate).toHaveClass("text-red-700");
     expect(rate.closest("p")).toHaveAttribute(
       "title",
-      expect.stringContaining("8 of 40 sent emails"),
+      expect.stringContaining("8 of 40 leads emailed"),
     );
     expect(
       screen.getByText("Sending paused: mailbox a@acme.test is on hold for bounces."),

@@ -14,8 +14,9 @@ from app.modules.inbox.schemas import (
     ConversationFilter,
     ConversationPage,
     InboxSyncStatusResponse,
+    InboxTab,
 )
-from app.modules.leads.pagination import MAX_LIMIT, normalize_limit
+from app.modules.leads.pagination import normalize_limit
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,7 @@ class InboxService:
         self,
         context: WorkspaceContext,
         *,
+        tab: InboxTab = InboxTab.REPLIES,
         filter_mode: ConversationFilter = ConversationFilter.ALL,
         mailbox_id: UUID | None = None,
         campaign_id: UUID | None = None,
@@ -41,6 +43,7 @@ class InboxService:
         limit = normalize_limit(limit)
         return self.repository.list_conversations(
             workspace_id=context.workspace_id,
+            tab=tab,
             filter_mode=filter_mode,
             mailbox_id=mailbox_id,
             campaign_id=campaign_id,

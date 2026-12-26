@@ -2,7 +2,7 @@
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
   ArchiveRestore,
@@ -24,6 +24,7 @@ import { EmailFrame } from "@/components/campaigns/personalization/email-frame";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { ApiError } from "@/lib/api-client";
 import {
   archiveConversation,
@@ -35,19 +36,48 @@ import {
   unarchiveConversation,
 } from "@/lib/inbox-api";
 import { canManageInbox } from "@/lib/permissions";
-import { useWorkspace } from "@/lib/workspace-context";
+import { signedInUserId, useWorkspace } from "@/lib/workspace-context";
 import type {
   InboxFilter,
+  InboxTab,
   MessageThreadItem,
 } from "@/types/domain";
 
 const FILTERS: { id: InboxFilter; label: string }[] = [
-  { id: "ALL", label: "All" },
+  { id: "ALL", label: "Read and unread" },
   { id: "UNREAD", label: "Unread" },
-  { id: "REPLIED", label: "Replied" },
-  { id: "UNLINKED", label: "Not linked" },
+  { id: "UNLINKED", label: "Not linked to a lead" },
   { id: "ARCHIVED", label: "Archived" },
 ];
+
+const TABS: { value: InboxTab; label: string }[] = [
+  { value: "REPLIES", label: "Replies" },
+  { value: "AUTO", label: "Auto-replies" },
+  { value: "ALL", label: "All" },
+];
+
+function asTab(value: string | null): InboxTab | null {
+  return TABS.find((tab) => tab.value === value)?.value ?? null;
+}
+
+const tabKey = (userId: string | null) => `inbox-tab:${userId ?? ""}`;
+
+// The tab this person chose last, in this browser. Undefined until it is known.
+function useRememberedTab() {
+  const [tab, setTab] = useState<InboxTab>();
+  useEffect(() => {
+    void signedInUserId()
+      .then((userId) => setTab(asTab(window.localStorage.getItem(tabKey(userId))) ?? "REPLIES"))
+      .catch(() => setTab("REPLIES"));
+  }, []);
+  const remember = (next: InboxTab) => {
+    setTab(next);
+    void signedInUserId()
+      .then((userId) => window.localStorage.setItem(tabKey(userId), next))
+      .catch(() => undefined); // storage is blocked: the tab is just not remembered
+  };
+  return [tab, remember] as const;
+}
 
 // Replies tied to no single lead (to a Send-test email, or to several of our
 // emails at once). Shown, but they never stop a sequence.
@@ -119,6 +149,13 @@ function errorMessage(error: unknown): string {
   return "An unexpected error occurred. Please try again.";
 }
 
+function tabCaption(tab: InboxTab, leads: number): string {
+  const who = `${leads.toLocaleString()} lead${leads === 1 ? "" : "s"}`;
+  if (tab === "REPLIES") return `${who} replied`;
+  if (tab === "AUTO") return `${who} sent only automatic answers`;
+  return `${who} answered`;
+}
+
 export function InboxPageClient() {
   const router = useRouter();
   const pathname = usePathname();
@@ -129,6 +166,8 @@ export function InboxPageClient() {
   const mayManageInbox = canManageInbox(activeWorkspace?.role_code);
 
   const filter = (searchParams.get("filter") as InboxFilter | null) ?? "ALL";
+  const [rememberedTab, rememberTab] = useRememberedTab();
+  const tab = asTab(searchParams.get("tab")) ?? rememberedTab;
   const searchParam = searchParams.get("q") ?? "";
   const selectedMailboxId = searchParams.get("mailbox_id") ?? "";
   const selectedConversationId = searchParams.get("cid");
@@ -149,24 +188,28 @@ export function InboxPageClient() {
   }, [debouncedSearch, searchParams, pathname, router]);
 
   // Load conversations
-  const conversationsQuery = useQuery({
+  const conversationsQuery = useInfiniteQuery({
     queryKey: [
       "workspace",
       activeWorkspaceId,
       "inbox",
       "conversations",
-      { filter, q: searchParams.get("q"), mailbox_id: selectedMailboxId },
+      { tab, filter, q: searchParams.get("q"), mailbox_id: selectedMailboxId },
     ],
-    queryFn: () =>
+    queryFn: ({ pageParam }) =>
       activeWorkspaceId
         ? listConversations(activeWorkspaceId, {
+            tab,
             filter,
             q: searchParams.get("q"),
             mailboxId: selectedMailboxId || null,
             limit: 50,
+            cursor: pageParam,
           })
         : Promise.reject(new Error("No active workspace")),
-    enabled: Boolean(activeWorkspaceId),
+    initialPageParam: null as string | null,
+    getNextPageParam: (page) => page.next_cursor,
+    enabled: Boolean(activeWorkspaceId && tab),
     refetchInterval: 30000,
   });
 
@@ -263,6 +306,14 @@ export function InboxPageClient() {
     router.push(`${pathname}?${next.toString()}`);
   };
 
+  const handleTabChange = (newTab: InboxTab) => {
+    rememberTab(newTab);
+    const next = new URLSearchParams(searchParams.toString());
+    next.set("tab", newTab);
+    next.delete("cid");
+    router.push(`${pathname}?${next.toString()}`);
+  };
+
   const handleMailboxChange = (mbId: string) => {
     const next = new URLSearchParams(searchParams.toString());
     if (mbId) next.set("mailbox_id", mbId);
@@ -272,10 +323,12 @@ export function InboxPageClient() {
   };
 
   const conversationList = useMemo(
-    () => conversationsQuery.data?.items ?? [],
-    [conversationsQuery.data?.items]
+    () => conversationsQuery.data?.pages.flatMap((page) => page.items) ?? [],
+    [conversationsQuery.data?.pages]
   );
-  const unreadCount = conversationsQuery.data?.unread_count ?? 0;
+  const firstPage = conversationsQuery.data?.pages[0];
+  const unreadCount = firstPage?.unread_count ?? 0;
+  const tabLeads = tab ? (firstPage?.tab_counts?.[tab]?.leads ?? null) : null;
   const currentDetail = selectedDetailQuery.data;
 
   // Auto-select first conversation on wide screens if none selected and data exists
@@ -293,8 +346,8 @@ export function InboxPageClient() {
   return (
     <div className="flex h-[calc(100vh-7rem)] min-h-[34rem] flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-50 shadow-card">
       {/* Top Header / Status bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 bg-white px-6 py-3 shrink-0">
-        <div className="flex items-center gap-3">
+      <div className="flex items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 py-3 shrink-0 sm:px-6">
+        <div className="flex shrink-0 items-center gap-3">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-brand-50 text-brand-600">
             <Inbox className="h-5 w-5" />
           </div>
@@ -314,14 +367,14 @@ export function InboxPageClient() {
         </div>
 
         {/* Mailbox Sync Health Badges */}
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           {syncStatusQuery.data?.mailboxes && syncStatusQuery.data.mailboxes.length > 0 ? (
-            <div className="flex items-center gap-1.5 overflow-x-auto text-xs text-slate-600">
+            <div className="hidden min-w-0 items-center gap-1.5 overflow-x-auto text-xs text-slate-600 md:flex">
               {syncStatusQuery.data.mailboxes.map((mb) => (
                 <span
                   key={mb.mailbox_id}
                   title={`${mb.email_address} (${mb.provider}): ${syncLabel(mb)}`}
-                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1"
                 >
                   <span
                     className={`h-2 w-2 rounded-full ${
@@ -383,50 +436,63 @@ export function InboxPageClient() {
               />
             </div>
 
-            {/* Filter Tabs */}
-            <div className="flex items-center gap-1 p-0.5 rounded-lg bg-slate-100">
-              {FILTERS.map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => handleFilterChange(f.id)}
-                  className={`flex-1 py-1 text-xs font-medium rounded-md transition-colors ${
-                    filter === f.id
-                      ? "bg-white text-slate-900 shadow-xs"
-                      : "text-slate-600 hover:text-slate-900"
-                  }`}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
+            <SegmentedControl
+              label="Kind of answer"
+              className="flex w-full [&>button]:grow [&>button]:justify-center [&>button]:px-2"
+              options={TABS.map((t) => ({
+                ...t,
+                count: firstPage?.tab_counts?.[t.value]?.conversations,
+              }))}
+              value={tab ?? "REPLIES"}
+              onChange={handleTabChange}
+            />
+            {/* Counted as on the dashboard: leads, not conversations. */}
+            <p className="min-h-4 text-xs text-slate-500">
+              {tabLeads === null ? null : tabCaption(tab ?? "REPLIES", tabLeads)}
+            </p>
 
-            {/* Mailbox Filter Dropdown (if multiple mailboxes exist) */}
-            {syncStatusQuery.data?.mailboxes && syncStatusQuery.data.mailboxes.length > 1 && (
+            {/* One row, so the mailbox list arriving later moves nothing. */}
+            <div className="flex gap-2">
               <select
-                value={selectedMailboxId}
-                onChange={(e) => handleMailboxChange(e.target.value)}
-                aria-label="Filter by mailbox"
-                className="w-full text-xs h-8 rounded-md border border-slate-200 bg-slate-50 px-2 text-slate-700 focus:outline-hidden focus:ring-1 focus:ring-brand-500"
+                value={filter}
+                onChange={(e) => handleFilterChange(e.target.value as InboxFilter)}
+                aria-label="Show"
+                className="min-w-0 flex-1 text-xs h-8 rounded-md border border-slate-200 bg-slate-50 px-2 text-slate-700 focus:outline-hidden focus:ring-1 focus:ring-brand-500"
               >
-                <option value="">All Mailboxes</option>
-                {syncStatusQuery.data.mailboxes.map((mb) => (
-                  <option key={mb.mailbox_id} value={mb.mailbox_id}>
-                    {mb.email_address} ({mb.provider})
+                {FILTERS.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.label}
                   </option>
                 ))}
               </select>
-            )}
+
+              {/* Mailbox Filter Dropdown (if multiple mailboxes exist) */}
+              {syncStatusQuery.data?.mailboxes && syncStatusQuery.data.mailboxes.length > 1 && (
+                <select
+                  value={selectedMailboxId}
+                  onChange={(e) => handleMailboxChange(e.target.value)}
+                  aria-label="Filter by mailbox"
+                  className="min-w-0 flex-1 text-xs h-8 rounded-md border border-slate-200 bg-slate-50 px-2 text-slate-700 focus:outline-hidden focus:ring-1 focus:ring-brand-500"
+                >
+                  <option value="">All Mailboxes</option>
+                  {syncStatusQuery.data.mailboxes.map((mb) => (
+                    <option key={mb.mailbox_id} value={mb.mailbox_id}>
+                      {mb.email_address} ({mb.provider})
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
           </div>
 
           {/* List Scroll Area */}
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
-            {conversationsQuery.isLoading ? (
+            {conversationsQuery.isPending ? (
               <div className="p-8 text-center text-slate-500">
                 <Loader2 className="h-6 w-6 animate-spin mx-auto text-slate-400 mb-2" />
                 <p className="text-xs">Loading conversations...</p>
               </div>
-            ) : conversationsQuery.isError ? (
+            ) : conversationsQuery.isError && !firstPage ? (
               <div className="p-4">
                 <Alert variant="error">
                   <p className="text-xs font-medium">Failed to load conversations</p>
@@ -455,7 +521,11 @@ export function InboxPageClient() {
                     ? "No archived conversations."
                     : searchParam
                     ? "No conversations match your search query."
-                    : "Outreach replies and synchronized threads will appear here."}
+                    : tab === "REPLIES"
+                    ? "Real replies to your emails will appear here."
+                    : tab === "AUTO"
+                    ? "Out-of-office and other automatic answers will appear here."
+                    : "Answers to your emails will appear here."}
                 </p>
               </div>
             ) : (
@@ -545,6 +615,24 @@ export function InboxPageClient() {
                 );
               })
             )}
+            {conversationsQuery.hasNextPage ? (
+              <div className="p-3 text-center">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => conversationsQuery.fetchNextPage()}
+                  disabled={conversationsQuery.isFetchingNextPage}
+                >
+                  {conversationsQuery.isFetchingNextPage ? "Loading…" : "Load more"}
+                </Button>
+                {conversationsQuery.isFetchNextPageError ? (
+                  <p role="alert" className="mt-2 text-xs text-red-700">
+                    {errorMessage(conversationsQuery.error)}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         </div>
 

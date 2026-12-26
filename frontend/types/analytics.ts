@@ -1,180 +1,104 @@
-export type TimeSeriesBucket = {
-  date: string;
+import type { CampaignStatus } from "@/types/domain";
+
+/** Counts are leads, except `sent`; rates are percent of `contacted`. */
+export type MetricTotals = {
+  contacted: number;
   sent: number;
   replies: number;
+  auto_replies: number;
   bounces: number;
-};
-
-export type TopCampaignItem = {
-  campaign_id: string;
-  name: string;
-  status: string;
-  sent: number;
-  replies: number;
-  reply_rate: number;
-  bounces: number;
-  bounce_rate: number;
-  opens?: number;
-  open_rate?: number;
-};
-
-export type TopMailboxItem = {
-  mailbox_id: string;
-  email_address: string;
-  provider: string;
-  sent: number;
-  replies: number;
-  reply_rate: number;
-  bounces: number;
-  bounce_rate: number;
-  opens?: number;
-  open_rate?: number;
-};
-
-export type WorkspaceOverviewAnalytics = {
-  workspace_id: string;
-  start_date: string;
-  end_date: string;
-  timezone: string;
-  prospects_contacted: number;
-  emails_sent: number;
-  /** Distinct leads with a human reply, per campaign. */
-  replies: number;
-  /** The same, plus leads with only an out-of-office or automatic answer. */
-  replies_with_auto: number;
-  bounces: number;
-  /** Distinct delivered emails opened at least once. */
-  opens?: number;
-  /** emails_sent - bounces (no provider delivery receipt exists). */
-  delivered_estimated?: number;
+  opens: number;
   unsubscribes: number;
-  complaints: number;
-  failed_sends: number;
   reply_rate: number;
+  auto_reply_rate: number;
   bounce_rate: number;
-  /** opens / delivered_estimated, in percent. */
-  open_rate?: number;
-  complaint_rate: number;
+  open_rate: number;
   unsubscribe_rate: number;
+};
+
+export type PeriodPreset = "today" | "7d" | "30d" | "custom" | "all";
+
+/** Calendar days in `timezone`; both null for all time. */
+export type AnalyticsPeriod = {
+  start_date: string | null;
+  end_date: string | null;
+  timezone: string;
+};
+
+export type DailyCount = { date: string; sent: number; replies: number; bounces: number };
+
+export type AttentionKind =
+  | "WORKSPACE_ON_HOLD"
+  | "MAILBOX_ON_HOLD"
+  | "MAILBOX_RECONNECT"
+  | "MAILBOX_NOT_SYNCED"
+  | "CAMPAIGN_ERROR"
+  | "CAMPAIGN_STUCK_PREPARING"
+  | "CAMPAIGN_HIGH_BOUNCE"
+  | "UNKNOWN_OUTCOME"
+  | "UNREAD_REPLIES";
+
+export type AttentionItem = {
+  kind: AttentionKind;
+  mailbox_id: string | null;
+  campaign_id: string | null;
+  name: string | null;
+  count: number | null;
+  bounce_rate: number | null;
+  last_sync_at: string | null;
+};
+
+export type DashboardCampaign = {
+  id: string;
+  name: string;
+  status: CampaignStatus;
+  totals: MetricTotals;
+  last_activity_at: string | null;
+};
+
+export type DashboardMailbox = {
+  id: string;
+  email_address: string;
+  status: "CONNECTED" | "ON_HOLD" | "RECONNECT" | "DISCONNECTED";
+  sent_today: number;
+  daily_limit: number | null;
+  totals: MetricTotals;
+  last_sync_at: string | null;
+};
+
+export type LatestReply = {
+  conversation_id: string;
+  campaign_id: string;
+  campaign_name: string;
+  sender_name: string | null;
+  sender_email: string;
+  snippet: string;
+  received_at: string;
+};
+
+export type Dashboard = {
+  period: AnalyticsPeriod;
+  totals: MetricTotals;
+  previous: MetricTotals;
+  daily: DailyCount[];
+  attention: AttentionItem[];
+  campaigns: DashboardCampaign[];
+  mailboxes: DashboardMailbox[];
+  latest_replies: LatestReply[];
   open_tracking_supported: boolean;
-  click_tracking_supported: boolean;
-  delivery_confirmation_supported: boolean;
-  trend: TimeSeriesBucket[];
-  top_campaigns: TopCampaignItem[];
-  top_mailboxes: TopMailboxItem[];
+  /** False until the database lets the app read sync times (migration 0060). */
+  sync_times_available: boolean;
 };
 
 export type CampaignAnalytics = {
   campaign_id: string;
-  campaign_name: string;
-  campaign_status: string;
-  total_recipients: number;
-  enrolled: number;
-  scheduled: number;
-  sent: number;
-  failed: number;
-  cancelled: number;
-  skipped: number;
-  remaining: number;
-  /** Sent emails reported undeliverable (each email counted once). */
-  bounced: number;
-  hard_bounced?: number;
-  soft_bounced?: number;
-  /** sent - bounced. No provider reports delivery, so this is an estimate. */
-  delivered_estimated?: number;
-  /** Distinct delivered emails opened at least once. */
-  opened?: number;
-  /** Every open event, including repeat opens of the same email. */
-  total_opens?: number;
-  complained: number;
-  unsubscribed: number;
-  /** Distinct leads with a human reply. */
-  replied: number;
-  /** The same, plus leads with only an out-of-office or automatic answer. */
-  replied_with_auto: number;
-  unique_recipients_contacted: number;
-  unique_recipients_replied: number;
-  bounce_rate: number;
-  /** opened / delivered_estimated, in percent. */
-  open_rate?: number;
-  complaint_rate: number;
-  unsubscribe_rate: number;
-  reply_rate: number;
-  failure_rate: number;
+  period: AnalyticsPeriod;
+  totals: MetricTotals;
+  /** Null for all time. */
+  previous: MetricTotals | null;
+  steps: { step_id: string; position: number; subject: string | null; totals: MetricTotals }[];
+  mailboxes: { mailbox_id: string; email_address: string; totals: MetricTotals }[];
   open_tracking_supported: boolean;
-  click_tracking_supported: boolean;
-  delivery_confirmation_supported: boolean;
-};
-
-export type SequenceStepAnalytics = {
-  step_id: string;
-  position: number;
-  kind: string;
-  subject: string | null;
-  scheduled: number;
-  sent: number;
-  failed: number;
-  cancelled: number;
-  bounced: number;
-  opened?: number;
-  replied: number;
-  unsubscribed: number;
-  bounce_rate?: number;
-  open_rate?: number;
-  reply_rate: number;
-};
-
-export type CampaignSequenceAnalytics = {
-  campaign_id: string;
-  steps: SequenceStepAnalytics[];
-};
-
-export type DeliverabilityWarning = {
-  code: string;
-  level: "WARNING" | "CRITICAL";
-  title: string;
-  message: string;
-  metric_value?: number | null;
-  threshold?: number | null;
-  mailbox_id?: string | null;
-  campaign_id?: string | null;
-};
-
-export type MailboxDeliverabilityItem = {
-  mailbox_id: string;
-  email_address: string;
-  provider: string;
-  connection_state: string;
-  health_state: string;
-  policy_state: string;
-  health_status: "HEALTHY" | "WARNING" | "CRITICAL" | "DISCONNECTED";
-  sent_count: number;
-  bounce_count: number;
-  bounce_rate: number;
-  complaint_count: number;
-  complaint_rate: number;
-  failure_count: number;
-  active_safety_holds_count: number;
-  warnings: DeliverabilityWarning[];
-};
-
-export type SendFailureCategory = {
-  category: string;
-  count: number;
-  description: string;
-};
-
-export type DeliverabilityOverview = {
-  workspace_id: string;
-  overall_health: "HEALTHY" | "NEEDS_ATTENTION" | "ACTION_REQUIRED";
-  total_sent: number;
-  bounce_rate: number;
-  complaint_rate: number;
-  failure_rate: number;
-  active_safety_holds: number;
-  warnings: DeliverabilityWarning[];
-  mailboxes: MailboxDeliverabilityItem[];
-  failure_breakdown: SendFailureCategory[];
 };
 
 export type CampaignActivityType =

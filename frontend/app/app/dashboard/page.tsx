@@ -1,7 +1,6 @@
 import { PageHeader } from "@/components/ui/page-header";
 
 import { DashboardOverview } from "./dashboard-overview";
-import { MailboxAttention } from "./mailbox-attention";
 import { WorkspaceSettings } from "./workspace-settings";
 
 export default function DashboardPage() {
@@ -11,8 +10,6 @@ export default function DashboardPage() {
         title="Dashboard"
         description="Outreach performance and sending health for your workspace."
       />
-
-      <MailboxAttention />
 
       <DashboardOverview />
 

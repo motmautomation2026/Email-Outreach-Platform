@@ -3,7 +3,7 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time, timedelta
 from typing import Any, cast
 from uuid import UUID
 
@@ -19,7 +19,7 @@ from app.modules.analytics.schemas import (
     CampaignActivityStatus,
     CampaignActivityType,
 )
-from app.modules.analytics.service import _parse_date_bounds
+from app.modules.analytics.service import MAX_DATE_RANGE_DAYS
 
 DEFAULT_LIMIT = 25
 MAX_LIMIT = 100
@@ -222,6 +222,59 @@ def decode_activity_cursor(cursor: str | None) -> tuple[datetime, str] | None:
         raise AppError(
             "validation_error", "Cursor is invalid", status_code=422
         ) from exc
+
+
+def _parse_date_bounds(
+    start_date_str: str | None,
+    end_date_str: str | None,
+) -> tuple[datetime, datetime]:
+    """Parse YYYY-MM-DD date boundaries into UTC datetimes covering full days."""
+    now_utc = datetime.now(UTC)
+
+    if not end_date_str:
+        end_dt = datetime.combine(now_utc.date(), time.max, tzinfo=UTC)
+    else:
+        try:
+            d = datetime.strptime(end_date_str, "%Y-%m-%d").date()
+            end_dt = datetime.combine(d, time.max, tzinfo=UTC)
+        except ValueError as exc:
+            raise AppError(
+                "validation_error",
+                "Invalid end_date format. Expected YYYY-MM-DD",
+                status_code=422,
+            ) from exc
+
+    if not start_date_str:
+        # Default: 30 days prior
+        start_dt = datetime.combine(
+            (end_dt.date() - timedelta(days=29)), time.min, tzinfo=UTC
+        )
+    else:
+        try:
+            d = datetime.strptime(start_date_str, "%Y-%m-%d").date()
+            start_dt = datetime.combine(d, time.min, tzinfo=UTC)
+        except ValueError as exc:
+            raise AppError(
+                "validation_error",
+                "Invalid start_date format. Expected YYYY-MM-DD",
+                status_code=422,
+            ) from exc
+
+    if start_dt > end_dt:
+        raise AppError(
+            "validation_error",
+            "start_date cannot be later than end_date",
+            status_code=422,
+        )
+
+    if (end_dt - start_dt).days > MAX_DATE_RANGE_DAYS:
+        raise AppError(
+            "validation_error",
+            f"Date range exceeds maximum allowed limit of {MAX_DATE_RANGE_DAYS} days",
+            status_code=422,
+        )
+
+    return start_dt, end_dt
 
 
 def _date_bounds(

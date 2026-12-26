@@ -1,205 +1,92 @@
 from __future__ import annotations
 
-import logging
-from datetime import UTC, datetime, time, timedelta
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
 from app.api.deps import WorkspaceContext
+from app.core.config import Settings
 from app.core.errors import AppError
-from app.modules.analytics.repository import AnalyticsRepository
-from app.modules.analytics.schemas import (
-    CampaignAnalytics,
-    CampaignSequenceAnalytics,
-    DeliverabilityOverview,
-    DeliverabilityWarning,
-    MailboxDeliverabilityItem,
-    SendFailureCategory,
-    SequenceStepAnalytics,
-    TimeSeriesBucket,
-    TopCampaignItem,
-    TopMailboxItem,
-    WorkspaceOverviewAnalytics,
-)
-
-logger = logging.getLogger(__name__)
+from app.modules.analytics.metrics import ALL_TIME, Window, day_window
+from app.modules.analytics.repository import AnalyticsRepository, WindowFor
+from app.modules.analytics.schemas import CampaignAnalytics, DashboardOut, Period
+from app.modules.tracking.pixel import open_tracking_ready
 
 MAX_DATE_RANGE_DAYS = 365
+_DAYS = {Period.TODAY: 1, Period.LAST_7_DAYS: 7, Period.LAST_30_DAYS: 30}
 
 
-def _parse_date_bounds(
-    start_date_str: str | None,
-    end_date_str: str | None,
-) -> tuple[datetime, datetime]:
-    """Parse YYYY-MM-DD date boundaries into UTC datetimes covering full days."""
-    now_utc = datetime.now(UTC)
+def _invalid(message: str) -> AppError:
+    return AppError("validation_error", message, status_code=422)
 
-    if not end_date_str:
-        end_dt = datetime.combine(now_utc.date(), time.max, tzinfo=UTC)
-    else:
-        try:
-            d = datetime.strptime(end_date_str, "%Y-%m-%d").date()
-            end_dt = datetime.combine(d, time.max, tzinfo=UTC)
-        except ValueError as exc:
-            raise AppError(
-                "validation_error",
-                "Invalid end_date format. Expected YYYY-MM-DD",
-                status_code=422,
-            ) from exc
 
-    if not start_date_str:
-        # Default: 30 days prior
-        start_dt = datetime.combine(
-            (end_dt.date() - timedelta(days=29)), time.min, tzinfo=UTC
-        )
-    else:
-        try:
-            d = datetime.strptime(start_date_str, "%Y-%m-%d").date()
-            start_dt = datetime.combine(d, time.min, tzinfo=UTC)
-        except ValueError as exc:
-            raise AppError(
-                "validation_error",
-                "Invalid start_date format. Expected YYYY-MM-DD",
-                status_code=422,
-            ) from exc
+def period_window(
+    period: Period, start_date: date | None, end_date: date | None, now: datetime
+) -> WindowFor:
+    """The period's days, in whatever timezone the workspace turns out to have."""
+    if period is Period.CUSTOM:
+        if start_date is None or end_date is None:
+            raise _invalid("A custom period needs start_date and end_date")
+        if start_date > end_date:
+            raise _invalid("start_date cannot be later than end_date")
+        if (end_date - start_date).days >= MAX_DATE_RANGE_DAYS:
+            raise _invalid(f"A period can be at most {MAX_DATE_RANGE_DAYS} days")
+        if start_date.year < 2000 or end_date.year > 2100:
+            raise _invalid("The period is out of range")
 
-    if start_dt > end_dt:
-        raise AppError(
-            "validation_error",
-            "start_date cannot be later than end_date",
-            status_code=422,
-        )
+    def window(timezone: str) -> Window:
+        if period is Period.ALL:
+            return replace(ALL_TIME, timezone=timezone)
+        if start_date and end_date and period is Period.CUSTOM:
+            return day_window(start_date, end_date, timezone, now)
+        today = now.astimezone(ZoneInfo(timezone)).date()
+        first = today - timedelta(days=_DAYS[period] - 1)
+        return day_window(first, today, timezone, now)
 
-    if (end_dt - start_dt).days > MAX_DATE_RANGE_DAYS:
-        raise AppError(
-            "validation_error",
-            f"Date range exceeds maximum allowed limit of {MAX_DATE_RANGE_DAYS} days",
-            status_code=422,
-        )
-
-    return start_dt, end_dt
+    return window
 
 
 class AnalyticsService:
-    """Domain service managing analytics and deliverability reporting."""
-
     def __init__(self, session: Session) -> None:
-        self.session = session
         self.repository = AnalyticsRepository(session)
 
-    def get_campaign_analytics(
-        self, context: WorkspaceContext, campaign_id: UUID
-    ) -> CampaignAnalytics:
-        result = self.repository.get_campaign_analytics(
-            workspace_id=context.workspace_id,
-            campaign_id=campaign_id,
+    def dashboard(
+        self,
+        context: WorkspaceContext,
+        *,
+        period: Period = Period.LAST_7_DAYS,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> DashboardOut:
+        if period is Period.ALL:
+            raise _invalid("The dashboard needs a period to compare")
+        now = datetime.now(UTC)
+        return self.repository.dashboard(
+            context.workspace_id,
+            period_window(period, start_date, end_date, now),
+            now=now,
+            opens_tracked=open_tracking_ready(Settings.current()),
         )
-        if not result:
-            raise AppError("not_found", "Campaign not found", status_code=404)
-        return CampaignAnalytics(**result)
 
-    def get_sequence_analytics(
-        self, context: WorkspaceContext, campaign_id: UUID
-    ) -> CampaignSequenceAnalytics:
-        result = self.repository.get_sequence_analytics(
-            workspace_id=context.workspace_id,
-            campaign_id=campaign_id,
+    def campaign(
+        self,
+        context: WorkspaceContext,
+        campaign_id: UUID,
+        *,
+        period: Period = Period.ALL,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> CampaignAnalytics:
+        result = self.repository.campaign(
+            context.workspace_id,
+            campaign_id,
+            period_window(period, start_date, end_date, datetime.now(UTC)),
+            needs_timezone=period is not Period.ALL,
+            opens_tracked=open_tracking_ready(Settings.current()),
         )
         if result is None:
             raise AppError("not_found", "Campaign not found", status_code=404)
-        return CampaignSequenceAnalytics(
-            campaign_id=campaign_id,
-            steps=[SequenceStepAnalytics(**s) for s in result],
-        )
-
-    def get_workspace_overview(
-        self,
-        context: WorkspaceContext,
-        *,
-        start_date: str | None = None,
-        end_date: str | None = None,
-        timezone: str | None = "UTC",
-        campaign_id: UUID | None = None,
-        mailbox_id: UUID | None = None,
-    ) -> WorkspaceOverviewAnalytics:
-        start_dt, end_dt = _parse_date_bounds(start_date, end_date)
-        tz_name = timezone or "UTC"
-
-        raw = self.repository.get_workspace_overview(
-            workspace_id=context.workspace_id,
-            start_date=start_dt,
-            end_date=end_dt,
-            timezone_name=tz_name,
-            campaign_id=campaign_id,
-            mailbox_id=mailbox_id,
-        )
-
-        trend_items = [TimeSeriesBucket(**b) for b in raw["trend"]]
-        top_camps = [TopCampaignItem(**c) for c in raw["top_campaigns"]]
-        top_mbs = [TopMailboxItem(**m) for m in raw["top_mailboxes"]]
-
-        return WorkspaceOverviewAnalytics(
-            workspace_id=raw["workspace_id"],
-            start_date=raw["start_date"],
-            end_date=raw["end_date"],
-            timezone=raw["timezone"],
-            prospects_contacted=raw["prospects_contacted"],
-            emails_sent=raw["emails_sent"],
-            replies=raw["replies"],
-            replies_with_auto=raw["replies_with_auto"],
-            bounces=raw["bounces"],
-            opens=raw["opens"],
-            delivered_estimated=raw["delivered_estimated"],
-            open_rate=raw["open_rate"],
-            unsubscribes=raw["unsubscribes"],
-            complaints=raw["complaints"],
-            failed_sends=raw["failed_sends"],
-            reply_rate=raw["reply_rate"],
-            bounce_rate=raw["bounce_rate"],
-            complaint_rate=raw["complaint_rate"],
-            unsubscribe_rate=raw["unsubscribe_rate"],
-            open_tracking_supported=raw["open_tracking_supported"],
-            click_tracking_supported=raw["click_tracking_supported"],
-            delivery_confirmation_supported=raw["delivery_confirmation_supported"],
-            trend=trend_items,
-            top_campaigns=top_camps,
-            top_mailboxes=top_mbs,
-        )
-
-    def get_deliverability_overview(
-        self,
-        context: WorkspaceContext,
-        *,
-        start_date: str | None = None,
-        end_date: str | None = None,
-    ) -> DeliverabilityOverview:
-        start_dt, end_dt = _parse_date_bounds(start_date, end_date)
-
-        raw = self.repository.get_deliverability_overview(
-            workspace_id=context.workspace_id,
-            start_date=start_dt,
-            end_date=end_dt,
-        )
-
-        warnings = [DeliverabilityWarning(**w) for w in raw["warnings"]]
-        mailboxes = [
-            MailboxDeliverabilityItem(
-                **{**m, "warnings": [DeliverabilityWarning(**w) for w in m["warnings"]]}
-            )
-            for m in raw["mailboxes"]
-        ]
-        failure_breakdown = [SendFailureCategory(**f) for f in raw["failure_breakdown"]]
-
-        return DeliverabilityOverview(
-            workspace_id=raw["workspace_id"],
-            overall_health=raw["overall_health"],
-            total_sent=raw["total_sent"],
-            bounce_rate=raw["bounce_rate"],
-            complaint_rate=raw["complaint_rate"],
-            failure_rate=raw["failure_rate"],
-            active_safety_holds=raw["active_safety_holds"],
-            warnings=warnings,
-            mailboxes=mailboxes,
-            failure_breakdown=failure_breakdown,
-        )
+        return result

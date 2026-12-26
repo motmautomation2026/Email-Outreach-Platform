@@ -1,182 +1,76 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("next/navigation", () => ({
-  useParams: () => ({ campaign_id: "camp-999" }),
-}));
+vi.mock("next/navigation", () => ({ useParams: () => ({ campaign_id: "camp-9" }) }));
+const { getCampaignAnalytics } = vi.hoisted(() => ({ getCampaignAnalytics: vi.fn() }));
+vi.mock("@/lib/analytics-api", () => ({ getCampaignAnalytics }));
+vi.mock("@/lib/workspace-context", () => ({ useWorkspace: () => ({ activeWorkspaceId: "ws-1" }) }));
 
-const { getCampaignAnalytics, getCampaignSequenceAnalytics } = vi.hoisted(
-  () => ({
-    getCampaignAnalytics: vi.fn(),
-    getCampaignSequenceAnalytics: vi.fn(),
-  }),
-);
-
-vi.mock("@/lib/analytics-api", () => ({
-  getCampaignAnalytics,
-  getCampaignSequenceAnalytics,
-}));
-
-const { useWorkspace } = vi.hoisted(() => ({ useWorkspace: vi.fn() }));
-vi.mock("@/lib/workspace-context", () => ({ useWorkspace }));
+import type { CampaignAnalytics, MetricTotals } from "@/types/analytics";
 
 import { CampaignAnalyticsClient } from "./campaign-analytics-client";
 
-function renderWithClient(ui: React.ReactElement) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
-  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
-}
+const totals = (values: Partial<MetricTotals> = {}): MetricTotals => ({
+  contacted: 100, sent: 180, replies: 2, auto_replies: 1, bounces: 3, opens: 40, unsubscribes: 0,
+  reply_rate: 2, auto_reply_rate: 1, bounce_rate: 3, open_rate: 40, unsubscribe_rate: 0,
+  ...values,
+});
 
-function mockWorkspace() {
-  useWorkspace.mockReturnValue({
-    activeWorkspaceId: "ws-123",
-    activeWorkspace: { role_code: "MANAGER" },
-  });
+const analytics: CampaignAnalytics = {
+  campaign_id: "camp-9",
+  period: { start_date: null, end_date: null, timezone: "Asia/Kolkata" },
+  totals: totals(),
+  previous: null,
+  steps: [
+    { step_id: "s1", position: 1, subject: "Quick idea", totals: totals({ sent: 100 }) },
+    { step_id: "s2", position: 3, subject: null, totals: totals({ sent: 80, contacted: 80, replies: 0, reply_rate: 0 }) },
+  ],
+  mailboxes: [{ mailbox_id: "mb-1", email_address: "a@acme.test", totals: totals() }],
+  open_tracking_supported: true,
+};
+
+function show() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <CampaignAnalyticsClient />
+    </QueryClientProvider>,
+  );
 }
 
 describe("CampaignAnalyticsClient", () => {
-  afterEach(() => {
-    vi.clearAllMocks();
+  afterEach(() => vi.clearAllMocks());
+
+  it("shows all time first: the cards, the steps and the mailboxes, from one request", async () => {
+    getCampaignAnalytics.mockResolvedValue(analytics);
+    show();
+    const steps = within(await screen.findByRole("table", { name: "Steps" })).getAllByRole("row");
+    expect(getCampaignAnalytics.mock.calls).toEqual([["ws-1", "camp-9", { preset: "all" }]]);
+    expect(steps[1]).toHaveTextContent("Email 1Quick idea10022.0%133.0%");
+    expect(steps[2]).toHaveTextContent("Email 2800"); // the wait between them is not an email
+    expect(within(screen.getByRole("table", { name: "Mailboxes" })).getByText("a@acme.test")).toBeInTheDocument();
+    expect(screen.getAllByText("2.0%")[0]).toHaveClass("text-orange-700");
+    expect(screen.queryByText(/vs previous/)).not.toBeInTheDocument();
   });
 
-  it("renders campaign performance metrics and step-level attribution", async () => {
-    mockWorkspace();
-    getCampaignAnalytics.mockResolvedValue({
-      campaign_id: "camp-999",
-      campaign_name: "Fintech Outreach",
-      campaign_status: "RUNNING",
-      total_recipients: 50,
-      enrolled: 50,
-      scheduled: 10,
-      sent: 80,
-      failed: 2,
-      cancelled: 1,
-      skipped: 0,
-      remaining: 10,
-      bounced: 4,
-      hard_bounced: 3,
-      soft_bounced: 1,
-      delivered_estimated: 76,
-      opened: 19,
-      total_opens: 55,
-      open_rate: 25,
-      complained: 0,
-      unsubscribed: 1,
-      replied: 8,
-      replied_with_auto: 11,
-      unique_recipients_contacted: 48,
-      unique_recipients_replied: 8,
-      bounce_rate: 5,
-      complaint_rate: 0.0,
-      unsubscribe_rate: 1.25,
-      reply_rate: 10.0,
-      failure_rate: 2.44,
-      open_tracking_supported: true,
-      click_tracking_supported: false,
-      delivery_confirmation_supported: false,
-    });
-
-    getCampaignSequenceAnalytics.mockResolvedValue({
-      campaign_id: "camp-999",
-      steps: [
-        {
-          step_id: "step-1",
-          position: 1,
-          kind: "EMAIL",
-          subject: "Introduction to Antigravity",
-          scheduled: 0,
-          sent: 50,
-          failed: 1,
-          cancelled: 0,
-          bounced: 2,
-          replied: 5,
-          unsubscribed: 1,
-          reply_rate: 10.0,
-        },
-        {
-          step_id: "step-2",
-          position: 2,
-          kind: "EMAIL",
-          subject: "Quick follow-up",
-          scheduled: 10,
-          sent: 30,
-          failed: 1,
-          cancelled: 1,
-          bounced: 0,
-          replied: 3,
-          unsubscribed: 0,
-          reply_rate: 10.0,
-        },
-      ],
-    });
-
-    renderWithClient(<CampaignAnalyticsClient />);
-
-    expect(await screen.findByText("Total Recipients")).toBeInTheDocument();
-    // The six requested metrics: Sent, Bounced, Bounce Rate, Opened, Open Rate, Replies.
-    expect(await screen.findByText("80")).toBeInTheDocument(); // Sent
-    expect(await screen.findByText("48 leads contacted")).toBeInTheDocument();
-    expect(await screen.findByText("Bounced")).toBeInTheDocument();
-    expect(await screen.findByText("3 hard · 1 soft")).toBeInTheDocument();
-    expect(await screen.findByText("bounce rate")).toBeInTheDocument();
-    expect(await screen.findByText("Opened")).toBeInTheDocument();
-    expect(await screen.findByText("19")).toBeInTheDocument();
-    expect(await screen.findByText("55 total opens")).toBeInTheDocument();
-    expect(await screen.findByText("open rate")).toBeInTheDocument();
-    expect(screen.getByText("11 incl. auto-replies")).toBeInTheDocument();
-    expect(await screen.findByText("Sequence Step Performance")).toBeInTheDocument();
-    expect(
-      await screen.findByText("Introduction to Antigravity"),
-    ).toBeInTheDocument();
-    expect(await screen.findByText("Quick follow-up")).toBeInTheDocument();
-  });
-});
-
-
-describe("CampaignAnalyticsClient open tracking", () => {
-  afterEach(() => {
-    vi.clearAllMocks();
+  it("compares a chosen period with the one before", async () => {
+    const user = userEvent.setup();
+    getCampaignAnalytics.mockResolvedValue({ ...analytics, previous: totals({ contacted: 50 }) });
+    show();
+    await user.click(await screen.findByRole("button", { name: "30 days" }));
+    await vi.waitFor(() =>
+      expect(getCampaignAnalytics).toHaveBeenLastCalledWith("ws-1", "camp-9", { preset: "30d" }),
+    );
+    expect((await screen.findAllByText(/vs previous/)).length).toBe(5);
   });
 
-  it("says open tracking is off instead of showing a misleading 0% open rate", async () => {
-    mockWorkspace();
-    getCampaignAnalytics.mockResolvedValue({
-      campaign_id: "camp-999",
-      campaign_name: "No pixel",
-      campaign_status: "RUNNING",
-      total_recipients: 10,
-      enrolled: 10,
-      scheduled: 0,
-      sent: 10,
-      failed: 0,
-      cancelled: 0,
-      skipped: 0,
-      remaining: 0,
-      bounced: 0,
-      complained: 0,
-      unsubscribed: 0,
-      replied: 1,
-      replied_with_auto: 1,
-      unique_recipients_contacted: 10,
-      unique_recipients_replied: 1,
-      bounce_rate: 0,
-      complaint_rate: 0,
-      unsubscribe_rate: 0,
-      reply_rate: 10,
-      failure_rate: 0,
-      open_tracking_supported: false,
-      click_tracking_supported: false,
-      delivery_confirmation_supported: false,
-    });
-    getCampaignSequenceAnalytics.mockResolvedValue({ campaign_id: "camp-999", steps: [] });
-
-    renderWithClient(<CampaignAnalyticsClient />);
-
-    expect(await screen.findByText("Open tracking is off")).toBeInTheDocument();
-    expect(screen.queryByText("open rate")).not.toBeInTheDocument();
-    expect(await screen.findByText("Replies")).toBeInTheDocument();
+  it("offers to try again after an error", async () => {
+    const user = userEvent.setup();
+    getCampaignAnalytics.mockRejectedValueOnce(new Error("boom")).mockResolvedValue(analytics);
+    show();
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("table", { name: "Steps" })).toBeInTheDocument();
   });
 });

@@ -13,6 +13,7 @@ from app.modules.inbox.schemas import (
     ConversationFilter,
     ConversationPage,
     InboxSyncStatusResponse,
+    InboxTab,
 )
 from app.modules.inbox.service import InboxService
 from app.modules.leads.pagination import DEFAULT_LIMIT
@@ -25,6 +26,7 @@ def list_conversations(
     limit: int = Query(DEFAULT_LIMIT, ge=1),
     cursor: str | None = Query(default=None, max_length=512),
     q: str | None = Query(default=None, max_length=200),
+    tab: InboxTab = Query(default=InboxTab.REPLIES),
     filter_mode: ConversationFilter = Query(default=ConversationFilter.ALL, alias="filter"),
     mailbox_id: UUID | None = Query(default=None),
     campaign_id: UUID | None = Query(default=None),
@@ -33,6 +35,7 @@ def list_conversations(
 ) -> ConversationPage:
     return InboxService(db).list_conversations(
         context,
+        tab=tab,
         filter_mode=filter_mode,
         mailbox_id=mailbox_id,
         campaign_id=campaign_id,

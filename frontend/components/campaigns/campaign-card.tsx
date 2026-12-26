@@ -33,6 +33,7 @@ import { archiveCampaign, duplicateCampaign, unarchiveCampaign } from "@/lib/cam
 import { purgeCampaign } from "@/lib/erasure-api";
 import { errorMessage } from "@/lib/errors";
 import { formatDateTime, formatNumber, formatRelativeTime } from "@/lib/format";
+import { replyTone, TONE_TEXT } from "@/lib/metrics";
 import { cn } from "@/lib/utils";
 import type { CampaignListItem } from "@/types/domain";
 
@@ -88,18 +89,19 @@ function CampaignStats({ campaign }: { campaign: CampaignListItem }) {
         label="Reply rate"
         value={`${stats.reply_rate.toFixed(1)}%`}
         hint={`${formatNumber(stats.replied)} replied, ${ofEmailed}`}
+        valueClass={TONE_TEXT[replyTone(stats.reply_rate, stats.leads_emailed)]}
       />
       <Stat
         label="Bounce rate"
         value={bounces ? `${bounces.bounce_rate.toFixed(1)}%` : "–"}
         hint={bounces ? bounceRateHint(bounces) : "Nothing sent yet"}
-        valueClass={bounces ? bounceRateClass(bounces.bounce_rate) : undefined}
+        valueClass={bounces ? bounceRateClass(bounces) : undefined}
       />
       {stats.open_tracking_supported ? (
         <Stat
           label="Open rate"
           value={`${stats.open_rate.toFixed(1)}%`}
-          hint={`${formatNumber(stats.opened)} opened, ${ofEmailed}`}
+          hint={`${formatNumber(stats.opened)} opened, ${ofEmailed} (approximate)`}
         />
       ) : null}
     </dl>

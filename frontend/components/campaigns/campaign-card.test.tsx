@@ -98,7 +98,7 @@ describe("CampaignCard", () => {
     );
     expect(screen.getByText("18.3%").closest("div")).toHaveAttribute(
       "title",
-      "22 opened, of 120 leads emailed",
+      "22 opened, of 120 leads emailed (approximate)",
     );
     expect(screen.queryByText("Total leads")).not.toBeInTheDocument();
     expect(getCampaignAnalytics).not.toHaveBeenCalled();
@@ -113,14 +113,14 @@ describe("CampaignCard", () => {
   });
 
   it.each([
-    [5, "text-slate-900"],
-    [5.1, "text-amber-700"],
-    [15, "text-amber-700"],
-    [15.1, "text-red-700"],
+    [1.9, "text-emerald-700"],
+    [2, "text-orange-700"],
+    [5, "text-orange-700"],
+    [5.1, "text-red-700"],
   ])("colours a bounce rate of %s%%", (rate, colour) => {
     const bounce_stats = {
-      sent: 1000,
-      hard_bounced: rate * 10,
+      contacted: 1000,
+      bounced: rate * 10,
       bounce_rate: rate,
       top_reasons: [{ label: "Address or domain doesn't exist", count: 40 }],
     };

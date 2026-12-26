@@ -10,6 +10,7 @@ from uuid import UUID
 from sqlalchemy import RowMapping, text
 from sqlalchemy.orm import Session
 
+from app.modules.campaigns.planning_failures import JOB_NEEDS_ATTENTION
 from app.modules.scheduler.schemas import ClaimResult, DueMessageCandidate
 
 logger = logging.getLogger(__name__)
@@ -161,7 +162,7 @@ class SchedulerRepository:
         rows = (
             self.session.execute(
                 text(
-                    """
+                    f"""
                     SELECT j.id AS job_id, j.workspace_id, j.campaign_id, j.phase,
                            j.state, j.version, j.updated_at
                     FROM campaign_planning_jobs j
@@ -170,28 +171,7 @@ class SchedulerRepository:
                     WHERE c.status <> 'ARCHIVED'
                       AND j.updated_at > pg_catalog.transaction_timestamp()
                           - interval '24 hours'
-                      AND (
-                          (j.state = 'FAILED'
-                           AND j.error_reason IS DISTINCT FROM 'abandoned_by_user')
-                          OR (j.state IN ('PENDING', 'PROCESSING')
-                              AND j.updated_at < pg_catalog.transaction_timestamp()
-                                  - interval '15 minutes'
-                              AND (j.lease_expires_at IS NULL
-                                   OR j.lease_expires_at
-                                      < pg_catalog.transaction_timestamp()))
-                      )
-                      AND (j.phase = 'CAPTURE' OR c.activation_id = j.activation_id)
-                      AND (
-                          j.phase <> 'RENDER'
-                          OR EXISTS (
-                              SELECT 1 FROM campaign_planning_jobs e
-                              WHERE e.workspace_id = j.workspace_id
-                                AND e.campaign_id = j.campaign_id
-                                AND e.activation_id = j.activation_id
-                                AND e.audience_id IS NOT DISTINCT FROM j.audience_id
-                                AND e.phase = 'ENROLL' AND e.state = 'READY'
-                          )
-                      )
+                      AND {JOB_NEEDS_ATTENTION}
                     ORDER BY j.updated_at, j.id
                     """
                 ),

@@ -17,6 +17,23 @@ class ConversationFilter(str, Enum):
     ARCHIVED = "ARCHIVED"
 
 
+class InboxTab(str, Enum):
+    """By who answered; combines with ConversationFilter."""
+
+    REPLIES = "REPLIES"  # a person wrote at least one of the answers
+    AUTO = "AUTO"  # only out-of-office and other automatic answers
+    ALL = "ALL"
+
+
+class InboxTabCount(BaseModel):
+    """What a tab holds with the current filters, archived or not as they say."""
+
+    conversations: int = 0
+    # Counted as in analytics (docs/product/METRICS.md): AUTO excludes a lead who
+    # also replied in another conversation.
+    leads: int = 0
+
+
 class MessageDirection(str, Enum):
     INBOUND = "INBOUND"
     OUTBOUND = "OUTBOUND"
@@ -58,7 +75,9 @@ class ConversationPage(BaseModel):
     items: list[ConversationListItem]
     next_cursor: str | None = None
     has_more: bool = False
+    # Real replies nobody has read, whatever the tab and filters.
     unread_count: int = 0
+    tab_counts: dict[InboxTab, InboxTabCount] = {}
 
 
 class MessageThreadItem(BaseModel):

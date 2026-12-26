@@ -13,11 +13,21 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
 from app.db.read_together import read_together, scope_statement
+from app.modules.analytics.metrics import (
+    CONVERSATION_IS_AUTO,
+    CONVERSATION_IS_REPLY,
+    HAS_UNREAD_REPLY,
+    IS_HUMAN,
+    MATCHED_REPLIES,
+    count_unread_replies,
+)
 from app.modules.inbox.schemas import (
     ConversationDetail,
     ConversationFilter,
     ConversationListItem,
     ConversationPage,
+    InboxTab,
+    InboxTabCount,
     MailboxSyncStatusItem,
     MessageDirection,
     MessageThreadItem,
@@ -162,30 +172,62 @@ class InboxRepository:
         bind = self.session.get_bind()
         return bool(bind and getattr(bind.dialect, "name", "") == "sqlite")
 
-    def count_unread(self, workspace_id: UUID) -> int:
-        """Count unread non-archived conversations in the workspace."""
-        _safe_set_role(self.session, "app_api")
-        _safe_set_workspace(self.session, workspace_id)
-        return self._count_unread(workspace_id)
-
-    def _count_unread(self, workspace_id: UUID) -> int:
-        query = text(
-            f"""
-            SELECT COUNT(*)
-            FROM public.conversations c
-            WHERE c.workspace_id = :ws
-              AND c.archived_at IS NULL
-              AND (c.read_at IS NULL OR c.read_at < c.latest_activity_at)
-              AND {_IS_REPLY_CONVERSATION}
-            """
+    def _count_tabs(
+        self, where_sql: str, params: dict[str, Any]
+    ) -> dict[InboxTab, InboxTabCount]:
+        """Conversations and leads per tab, for the list's filters. The leads are
+        those of analytics: linked, matched answers, one lead counted once."""
+        row = (
+            self.session.execute(
+                text(
+                    f"""
+                    WITH shown AS (
+                        SELECT c.id, CASE WHEN {CONVERSATION_IS_REPLY} THEN 1 ELSE 0 END
+                                         AS is_reply,
+                               CASE WHEN {CONVERSATION_IS_AUTO} THEN 1 ELSE 0 END AS is_auto
+                        FROM public.conversations c
+                        WHERE {where_sql}
+                    ),
+                    answers AS (
+                        SELECT e.lead_id, MAX(CASE WHEN {IS_HUMAN} THEN 1 ELSE 0 END)
+                                   AS replied
+                        FROM {MATCHED_REPLIES}
+                        JOIN shown s ON s.id = im.conversation_id
+                        JOIN public.campaign_enrollments e
+                          ON e.workspace_id = l.workspace_id AND e.id = l.enrollment_id
+                        WHERE l.workspace_id = :ws
+                        GROUP BY e.lead_id
+                    )
+                    SELECT (SELECT COUNT(*) FROM shown) AS all_conversations,
+                           (SELECT COALESCE(SUM(is_reply), 0) FROM shown) AS replies,
+                           (SELECT COALESCE(SUM(is_auto), 0) FROM shown) AS auto,
+                           (SELECT COUNT(*) FROM answers) AS all_leads,
+                           (SELECT COALESCE(SUM(replied), 0) FROM answers) AS reply_leads
+                    """
+                ),
+                params,
+            )
+            .mappings()
+            .one()
         )
-        val = self.session.execute(query, {"ws": str(workspace_id)}).scalar()
-        return int(val or 0)
+        leads, reply_leads = int(row["all_leads"]), int(row["reply_leads"])
+        return {
+            InboxTab.REPLIES: InboxTabCount(
+                conversations=int(row["replies"]), leads=reply_leads
+            ),
+            InboxTab.AUTO: InboxTabCount(
+                conversations=int(row["auto"]), leads=leads - reply_leads
+            ),
+            InboxTab.ALL: InboxTabCount(
+                conversations=int(row["all_conversations"]), leads=leads
+            ),
+        }
 
     def list_conversations(
         self,
         *,
         workspace_id: UUID,
+        tab: InboxTab = InboxTab.REPLIES,
         filter_mode: ConversationFilter = ConversationFilter.ALL,
         mailbox_id: UUID | None = None,
         campaign_id: UUID | None = None,
@@ -205,10 +247,14 @@ class InboxRepository:
         else:
             where_clauses.append("c.archived_at IS NULL")
 
-        if filter_mode == ConversationFilter.UNREAD:
-            where_clauses.append("(c.read_at IS NULL OR c.read_at < c.latest_activity_at)")
-        elif filter_mode == ConversationFilter.READ:
-            where_clauses.append("(c.read_at IS NOT NULL AND c.read_at >= c.latest_activity_at)")
+        if filter_mode in (ConversationFilter.UNREAD, ConversationFilter.READ):
+            # A reply is unread as the badge counts it; an automatic answer, by date.
+            wanted = "=" if filter_mode == ConversationFilter.UNREAD else "<>"
+            where_clauses.append(
+                f"(CASE WHEN {CONVERSATION_IS_REPLY} THEN {HAS_UNREAD_REPLY} "
+                "ELSE c.read_at IS NULL OR c.read_at < c.latest_activity_at END) "
+                f"{wanted} (1 = 1)"
+            )
         elif filter_mode == ConversationFilter.UNLINKED:
             where_clauses.append(_IS_UNLINKED_CONVERSATION)
         elif filter_mode == ConversationFilter.REPLIED:
@@ -266,6 +312,13 @@ class InboxRepository:
                 """
             )
 
+        # The tabs' counts share every filter above, but not the tab or the page.
+        count_sql, count_params = " AND ".join(where_clauses), dict(params)
+        if tab == InboxTab.REPLIES:
+            where_clauses.append(CONVERSATION_IS_REPLY)
+        elif tab == InboxTab.AUTO:
+            where_clauses.append(CONVERSATION_IS_AUTO)
+
         # Cursor pagination
         if decoded_cursor is not None:
             cursor_ts, cursor_id = decoded_cursor
@@ -292,10 +345,11 @@ class InboxRepository:
             LIMIT :fetch_limit
         """
 
-        rows, unread_count = read_together(
+        rows, unread_count, tab_counts = read_together(
             self.session,
             lambda: self.session.execute(text(sql), params).mappings().all(),
-            lambda: self._count_unread(workspace_id),
+            lambda: count_unread_replies(self.session, workspace_id),
+            lambda: self._count_tabs(count_sql, count_params),
             scope=scope_statement("app_api", workspace_id),
         )
 
@@ -362,6 +416,7 @@ class InboxRepository:
             next_cursor=next_cursor,
             has_more=has_more,
             unread_count=unread_count,
+            tab_counts=tab_counts,
         )
 
     def _link_tags(

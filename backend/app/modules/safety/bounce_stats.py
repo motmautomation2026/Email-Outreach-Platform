@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
-from itertools import groupby
 from typing import Any
 from uuid import UUID
 
@@ -16,14 +15,17 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.db.read_together import read_together
+from app.modules.analytics.metrics import ALL_TIME, read_counts
 from app.modules.safety.bounce_reasons import BounceReason, tally, top_reasons
-from app.modules.safety.thresholds import rate_percent
 
 
 class CampaignBounceStats(BaseModel):
-    sent: int
-    hard_bounced: int
-    bounce_rate: float  # hard_bounced as a percentage of sent
+    """As in campaign analytics (docs/product/METRICS.md): leads, not emails."""
+
+    contacted: int
+    bounced: int
+    bounce_rate: float
     top_reasons: list[BounceReason]
 
 
@@ -62,41 +64,52 @@ def mailbox_bounce_rows(
 
 
 def campaign_bounce_stats(
-    session: Session, workspace_id: UUID, campaign_ids: Sequence[Any]
+    session: Session, workspace_id: UUID, campaign_ids: Sequence[UUID]
 ) -> dict[UUID, CampaignBounceStats]:
-    """Hard bounces over emails sent, for campaigns that sent anything."""
+    """All-time bounce rate and reasons, for campaigns that sent anything."""
     if not campaign_ids:
         return {}
-    rows = (
-        session.execute(
+
+    def reason_rows() -> list[dict[str, Any]]:
+        rows = session.execute(
             text(
                 """
                 SELECT m.campaign_id, b.bounce_type, b.bounce_code, b.detail,
                        count(*) AS n
-                FROM public.messages m
-                LEFT JOIN public.message_events b
-                  ON b.workspace_id = m.workspace_id AND b.message_id = m.id
-                 AND b.kind = 'BOUNCED' AND b.bounce_type = 'HARD'
-                WHERE m.workspace_id = :ws AND m.status = 'SENT'
+                FROM public.message_events b
+                JOIN public.messages m
+                  ON m.workspace_id = b.workspace_id AND m.id = b.message_id
+                 AND m.purpose = 'CAMPAIGN'
+                WHERE b.workspace_id = :ws AND b.kind = 'BOUNCED'
+                  AND b.bounce_type = 'HARD'
                   AND m.campaign_id = ANY(CAST(:cids AS uuid[]))
                 GROUP BY 1, 2, 3, 4
-                ORDER BY 1
                 """
             ),
             {"ws": str(workspace_id), "cids": [str(c) for c in campaign_ids]},
-        )
-        .mappings()
-        .all()
+        ).mappings()
+        return [dict(r) for r in rows]
+
+    counts, reasons = read_together(
+        session,
+        lambda: read_counts(
+            session,
+            workspace_id,
+            ALL_TIME,
+            group_by=["campaign_id"],
+            campaign_ids=campaign_ids,
+        ),
+        reason_rows,
     )
-    out: dict[UUID, CampaignBounceStats] = {}
-    for campaign_id, group in groupby(rows, key=lambda r: r["campaign_id"]):
-        mine = [dict(r) for r in group]
-        counts = tally(mine)
-        sent, hard = sum(int(r["n"]) for r in mine), counts.total()
-        out[campaign_id] = CampaignBounceStats(
-            sent=sent,
-            hard_bounced=hard,
-            bounce_rate=rate_percent(hard, sent),
-            top_reasons=top_reasons(counts),
+    return {
+        campaign_id: CampaignBounceStats(
+            contacted=n.contacted,
+            bounced=n.bounces,
+            bounce_rate=n.bounce_rate,
+            top_reasons=top_reasons(
+                tally([r for r in reasons if r["campaign_id"] == campaign_id])
+            ),
         )
-    return out
+        for campaign_id, n in counts.groups["campaign_id"].items()
+        if n.sent
+    }

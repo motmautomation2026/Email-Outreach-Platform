@@ -3,480 +3,259 @@
 import Link from "next/link";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import {
-  AlertOctagon,
-  AlertTriangle,
-  ArrowRight,
-  Ban,
-  BarChart3,
-  Calendar,
-  Eye,
-  Inbox,
-  Info,
-  Mail,
-  MessageSquare,
-  Plus,
-  RefreshCw,
-  Send,
-  UploadCloud,
-  Users,
-} from "lucide-react";
+import { AlertTriangle } from "lucide-react";
 
+import { MetricCards, MetricCardsSkeleton } from "@/components/analytics/metric-cards";
+import { metricColumns, MetricTable, type Column } from "@/components/analytics/metric-table";
+import { isComplete, PeriodPicker } from "@/components/analytics/period-picker";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader } from "@/components/ui/card";
-import { MetricCard } from "@/components/ui/metric-card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { CampaignStatusBadge } from "@/components/ui/status-badge";
-import { getDeliverabilityOverview, getWorkspaceOverview } from "@/lib/analytics-api";
+import { CampaignStatusBadge, StatusBadge, type Tone } from "@/components/ui/status-badge";
+import { getDashboard, type PeriodChoice } from "@/lib/analytics-api";
 import { errorMessage } from "@/lib/errors";
-import { formatNumber } from "@/lib/format";
-import { canDraftCampaign } from "@/lib/permissions";
+import { formatDate, formatDateTime, formatNumber, formatRelativeTime } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { useWorkspace } from "@/lib/workspace-context";
-import type { WorkspaceOverviewAnalytics } from "@/types/analytics";
-import type { CampaignStatus } from "@/types/domain";
+import type {
+  AttentionItem,
+  Dashboard,
+  DashboardCampaign,
+  DashboardMailbox,
+  LatestReply,
+} from "@/types/analytics";
 
-import { DATE_PRESETS, getDateRangeForPreset, type DatePreset } from "./date-presets";
-import { DeliverabilityDetails, DeliverabilityHealth } from "./deliverability-sections";
-import { TrendChart } from "./trend-chart";
+import { AttentionList, attentionText } from "./attention-list";
+import { DailyChart } from "./daily-chart";
 
-const QUICK_ACTIONS = [
-  { href: "/app/mailboxes/connect", label: "Connect a mailbox", hint: "Choose who your emails send from", icon: Mail },
-  { href: "/app/leads/imports/new", label: "Import leads", hint: "Upload a CSV and map columns", icon: UploadCloud },
-  { href: "/app/inbox", label: "Open inbox", hint: "Read and reply to conversations", icon: Inbox },
-];
+const MAILBOX_STATUS: Record<DashboardMailbox["status"], { label: string; tone: Tone }> = {
+  CONNECTED: { label: "Connected", tone: "success" },
+  ON_HOLD: { label: "On hold", tone: "danger" },
+  RECONNECT: { label: "Reconnect", tone: "warning" },
+  DISCONNECTED: { label: "Disconnected", tone: "muted" },
+};
 
-function OverviewSkeleton() {
-  return (
-    <div aria-busy="true" className="space-y-6">
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {[0, 1, 2, 3].map((i) => (
-          <div key={i} className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-card">
-            <Skeleton className="h-3.5 w-24" />
-            <Skeleton className="h-7 w-16" />
-            <Skeleton className="h-3 w-28" />
-          </div>
-        ))}
-      </div>
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-card">
-        <Skeleton className="mb-4 h-5 w-40" />
-        <Skeleton className="h-44 w-full" />
-      </div>
-    </div>
-  );
+function When({ at, never }: { at: string | null; never: string }) {
+  return at ? <span title={formatDateTime(at)}>{formatRelativeTime(at)}</span> : never;
 }
 
-// Native tooltip keeps the metric definitions the old Analytics page carried
-// without adding a tooltip component to MetricCard.
-function Labeled({ text, tooltip }: { text: string; tooltip: string }) {
-  return (
-    <span title={tooltip} className="cursor-help">
-      {text}
-    </span>
-  );
+const NAME_LINK =
+  "font-semibold text-slate-900 hover:text-brand-700 focus-visible:outline-none focus-visible:underline";
+
+function campaignColumns(attention: AttentionItem[], opensTracked: boolean) {
+  const m = metricColumns<DashboardCampaign>(opensTracked);
+  const columns: Column<DashboardCampaign>[] = [
+    {
+      key: "name",
+      label: "Campaign",
+      sortBy: (c) => c.name,
+      cell: (c) => {
+        const flags = attention.filter((item) => item.campaign_id === c.id).map(attentionText);
+        return (
+          <span className="flex min-w-40 max-w-64 items-center gap-1.5">
+            <Link href={`/app/campaigns/${c.id}/analytics`} title={c.name} className={cn("truncate", NAME_LINK)}>
+              {c.name}
+            </Link>
+            {flags.length > 0 ? (
+              <span title={flags.join("\n")} className="shrink-0">
+                <AlertTriangle className="h-3.5 w-3.5 text-orange-600" aria-hidden="true" />
+                <span className="sr-only">Needs attention: {flags.join(", ")}</span>
+              </span>
+            ) : null}
+          </span>
+        );
+      },
+    },
+    {
+      key: "status",
+      label: "Status",
+      sortBy: (c) => c.status,
+      cell: (c) => <CampaignStatusBadge status={c.status} />,
+    },
+    m.contacted,
+    m.sent,
+    m.replies,
+    m.replyRate,
+    m.autoReplies,
+    m.bounceRate,
+    m.openRate,
+    {
+      key: "last_activity",
+      label: "Last activity",
+      help: "The latest email sent or reply received, in any period",
+      numeric: true,
+      sortBy: (c) => (c.last_activity_at ? Date.parse(c.last_activity_at) : null),
+      cell: (c) => <When at={c.last_activity_at} never="None yet" />,
+    },
+  ];
+  return columns;
 }
 
-// Workspace numbers come from two authoritative endpoints (analytics overview
-// and deliverability) that share one date window. Nothing here is computed
-// client-side beyond formatting, and the two queries fail independently.
-export function DashboardOverview() {
-  const { activeWorkspaceId, activeWorkspace } = useWorkspace();
-  const mayDraft = canDraftCampaign(activeWorkspace?.role_code);
-  const [preset, setPreset] = useState<DatePreset>("last_30_days");
+function mailboxColumns(syncKnown: boolean, opensTracked: boolean): Column<DashboardMailbox>[] {
+  const m = metricColumns<DashboardMailbox>(opensTracked);
+  return [
+    {
+      key: "mailbox",
+      label: "Mailbox",
+      cell: (mb) => (
+        <Link href={`/app/mailboxes/${mb.id}`} className={NAME_LINK}>
+          {mb.email_address}
+        </Link>
+      ),
+    },
+    {
+      key: "status",
+      label: "Status",
+      cell: (mb) => (
+        <StatusBadge tone={MAILBOX_STATUS[mb.status].tone}>{MAILBOX_STATUS[mb.status].label}</StatusBadge>
+      ),
+    },
+    {
+      key: "sent_today",
+      label: "Sent today / limit",
+      help: "Campaign emails sent since midnight. The limit itself is counted over the last 24 hours.",
+      numeric: true,
+      cell: (mb) =>
+        `${formatNumber(mb.sent_today)} / ${mb.daily_limit === null ? "no limit" : formatNumber(mb.daily_limit)}`,
+    },
+    m.bounceRate,
+    m.replies,
+    {
+      key: "last_sync",
+      label: "Last sync",
+      help: "When the mailbox was last fully checked for replies",
+      numeric: true,
+      cell: (mb) => (syncKnown ? <When at={mb.last_sync_at} never="Never" /> : "Unknown"),
+    },
+  ];
+}
 
-  const { startDate, endDate } = getDateRangeForPreset(preset);
-
-  const overviewQuery = useQuery({
-    queryKey: ["workspace", activeWorkspaceId, "analytics", "overview", startDate, endDate],
-    queryFn: () =>
-      activeWorkspaceId
-        ? getWorkspaceOverview(activeWorkspaceId, { startDate, endDate })
-        : Promise.reject(new Error("No active workspace")),
-    enabled: Boolean(activeWorkspaceId),
-  });
-
-  const deliverabilityQuery = useQuery({
-    queryKey: ["workspace", activeWorkspaceId, "analytics", "deliverability", startDate, endDate],
-    queryFn: () =>
-      activeWorkspaceId
-        ? getDeliverabilityOverview(activeWorkspaceId, { startDate, endDate })
-        : Promise.reject(new Error("No active workspace")),
-    enabled: Boolean(activeWorkspaceId),
-  });
-
-  const refreshing = overviewQuery.isFetching || deliverabilityQuery.isFetching;
-
+function LatestReplies({ replies }: { replies: LatestReply[] }) {
   return (
-    <div className="space-y-8">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div
-          role="group"
-          aria-label="Date range"
-          className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-card"
-        >
-          {DATE_PRESETS.map(({ value, label }) => (
-            <button
-              key={value}
-              type="button"
-              aria-pressed={preset === value}
-              onClick={() => setPreset(value)}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
-                preset === value
-                  ? "bg-brand-600 text-white shadow-sm"
-                  : "text-slate-600 hover:text-slate-900"
-              }`}
-            >
-              {label}
-            </button>
+    <Card>
+      <CardHeader title="Latest real replies" />
+      {replies.length === 0 ? (
+        <p className="py-8 text-center text-sm text-slate-500">No replies yet.</p>
+      ) : (
+        <ul className="mt-2 divide-y divide-slate-100">
+          {replies.map((reply) => (
+            <li key={reply.conversation_id}>
+              <Link
+                href={`/app/inbox?tab=REPLIES&cid=${reply.conversation_id}`}
+                className="-mx-2 block rounded-lg px-2 py-2.5 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+              >
+                <span className="flex items-baseline justify-between gap-3">
+                  <span className="truncate text-sm font-semibold text-slate-900">
+                    {reply.sender_name || reply.sender_email}
+                  </span>
+                  <span className="shrink-0 text-xs text-slate-500">
+                    <When at={reply.received_at} never="" />
+                  </span>
+                </span>
+                <span className="block truncate text-[13px] text-slate-600">{reply.snippet}</span>
+                <span className="block truncate text-xs text-slate-500">{reply.campaign_name}</span>
+              </Link>
+            </li>
           ))}
-        </div>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={refreshing}
-          onClick={() => {
-            void overviewQuery.refetch();
-            void deliverabilityQuery.refetch();
-          }}
-        >
-          <RefreshCw className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-          Refresh
-        </Button>
-      </div>
+        </ul>
+      )}
+    </Card>
+  );
+}
 
-      <section aria-labelledby="performance-heading" className="space-y-6">
-        <h2 id="performance-heading" className="text-base font-semibold text-slate-900">
-          Outreach performance
-        </h2>
-
-        {overviewQuery.isLoading ? (
-          <OverviewSkeleton />
-        ) : overviewQuery.isError || !overviewQuery.data ? (
-          <div className="space-y-3">
-            <Alert variant="error">
-              {errorMessage(overviewQuery.error, "We couldn't load your workspace overview.")}
-            </Alert>
-            <Button variant="outline" size="sm" onClick={() => overviewQuery.refetch()}>
-              Try again
-            </Button>
-          </div>
-        ) : (
-          <PerformanceSections data={overviewQuery.data} mayDraft={mayDraft} />
-        )}
-      </section>
-
-      <section aria-labelledby="deliverability-heading" className="space-y-6">
-        <h2 id="deliverability-heading" className="text-base font-semibold text-slate-900">
-          Deliverability
-        </h2>
-
-        {deliverabilityQuery.isLoading ? (
-          <OverviewSkeleton />
-        ) : deliverabilityQuery.isError || !deliverabilityQuery.data ? (
-          <div className="space-y-3">
-            <Alert variant="error">
-              {errorMessage(deliverabilityQuery.error, "We couldn't load deliverability metrics.")}
-            </Alert>
-            <Button variant="outline" size="sm" onClick={() => deliverabilityQuery.refetch()}>
-              Try again
-            </Button>
-          </div>
-        ) : (
-          <>
-            <DeliverabilityHealth data={deliverabilityQuery.data} />
-            <DeliverabilityDetails data={deliverabilityQuery.data} />
-          </>
-        )}
-      </section>
+function DashboardSkeleton() {
+  return (
+    <div aria-busy="true" aria-label="Loading the dashboard" className="space-y-6">
+      <MetricCardsSkeleton />
+      <Skeleton className="h-[100px] rounded-xl" />
+      <Skeleton className="h-[400px] rounded-xl" />
+      <Skeleton className="h-[260px] rounded-xl" />
     </div>
   );
 }
 
-function PerformanceSections({
-  data,
-  mayDraft,
-}: {
-  data: WorkspaceOverviewAnalytics;
-  mayDraft: boolean;
-}) {
-  const opensTracked = data.open_tracking_supported;
-  const hasActivity = data.emails_sent > 0 || data.top_campaigns.some((c) => c.sent > 0);
+function periodText({ start_date, end_date, timezone }: Dashboard["period"]): string {
+  if (!start_date || !end_date) return "";
+  const from = formatDate(`${start_date}T00:00`);
+  const days = start_date === end_date ? from : `${from} – ${formatDate(`${end_date}T00:00`)}`;
+  return `${days} (${timezone})`;
+}
+
+export function DashboardOverview() {
+  const { activeWorkspaceId } = useWorkspace();
+  const [period, setPeriod] = useState<PeriodChoice>({ preset: "7d" });
+
+  const query = useQuery({
+    queryKey: ["workspace", activeWorkspaceId, "analytics", "dashboard", period],
+    queryFn: () => getDashboard(activeWorkspaceId as string, period),
+    enabled: Boolean(activeWorkspaceId) && isComplete(period),
+    // The numbers stay in place while another period loads, but never another workspace's.
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[1] === activeWorkspaceId ? previous : undefined,
+  });
+  const data = query.data;
 
   return (
-    <>
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <MetricCard
-          label={
-            <Labeled
-              text="Prospects contacted"
-              tooltip="Deduplicated recipients who were sent at least one email during this period"
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <PeriodPicker value={period} onChange={setPeriod} shown={data?.period} />
+        <p className="min-h-5 text-sm text-slate-500">{data ? periodText(data.period) : null}</p>
+      </div>
+
+      {query.isError ? (
+        <Alert variant="error">
+          <p className="font-medium">The dashboard could not be loaded.</p>
+          <p className="mt-1">{errorMessage(query.error)}</p>
+          <Button variant="outline" size="sm" className="mt-3" onClick={() => query.refetch()}>
+            Try again
+          </Button>
+        </Alert>
+      ) : !data ? (
+        <DashboardSkeleton />
+      ) : (
+        <div
+          aria-busy={query.isPlaceholderData}
+          className={cn("space-y-6 transition-opacity", query.isPlaceholderData && "opacity-60")}
+        >
+          <MetricCards
+            totals={data.totals}
+            previous={data.previous}
+            opensTracked={data.open_tracking_supported}
+          />
+          <AttentionList items={data.attention} />
+          <Card>
+            <CardHeader title="Day by day" />
+            <div className="mt-3">
+              <DailyChart days={data.daily} />
+            </div>
+          </Card>
+          <Card padded={false} className="overflow-hidden">
+            <CardHeader title="Campaigns" className="px-4 py-4 sm:px-5" />
+            <MetricTable
+              label="Campaigns"
+              columns={campaignColumns(data.attention, data.open_tracking_supported)}
+              rows={data.campaigns}
+              rowKey={(c) => c.id}
+              initialSort={{ key: "last_activity", direction: "desc" }}
+              empty="No campaign has been started yet."
             />
-          }
-          value={formatNumber(data.prospects_contacted)}
-          hint="Unique recipient addresses"
-          icon={<Users />}
-        />
-        <MetricCard
-          label={
-            <Labeled
-              text="Emails sent"
-              tooltip="Authoritative sends accepted by Gmail, Microsoft, or SMTP providers. Retries do not inflate this count."
-            />
-          }
-          value={formatNumber(data.emails_sent)}
-          hint="Provider accepted"
-          icon={<Send />}
-        />
-        <MetricCard
-          label={
-            <Labeled
-              text="Replies"
-              tooltip="Leads who replied in person, each counted once per campaign. Reply rate = replies / leads contacted in this period. The second number adds leads with only an out-of-office or automatic reply."
-            />
-          }
-          value={formatNumber(data.replies)}
-          hint={`${data.reply_rate.toFixed(1)}% reply rate · ${formatNumber(data.replies_with_auto)} incl. auto-replies`}
-          icon={<MessageSquare />}
-        />
-        <MetricCard
-          label={
-            <Labeled
-              text="Bounced"
-              tooltip="Emails sent in this period that were reported undeliverable, each counted once. Bounce rate = bounced / sent."
-            />
-          }
-          value={formatNumber(data.bounces)}
-          hint={`${data.bounce_rate.toFixed(1)}% bounce rate`}
-          icon={<AlertOctagon />}
-        />
-        <MetricCard
-          label={
-            <Labeled
-              text="Unsubscribes"
-              tooltip="Recipients suppressed via verified unsubscribe tokens or headers"
-            />
-          }
-          value={formatNumber(data.unsubscribes)}
-          hint={`${data.unsubscribe_rate.toFixed(1)}% unsubscribe rate`}
-          icon={<Ban />}
-        />
-        <MetricCard
-          label={
-            <Labeled
-              text="Complaints"
-              tooltip="Normalized provider spam reports (Google/Yahoo threshold: 0.1%)"
-            />
-          }
-          value={formatNumber(data.complaints)}
-          hint={`${data.complaint_rate.toFixed(1)}% complaint rate`}
-          icon={<AlertTriangle />}
-        />
-        {opensTracked ? (
-          <MetricCard
-            label={
-              <Labeled
-                text="Opened"
-                tooltip="Delivered emails opened at least once. Open rate = opened / delivered (sent minus bounced). Opens use a tiny image; privacy features can inflate or hide them."
+          </Card>
+          <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+            <Card padded={false} className="overflow-hidden">
+              <CardHeader title="Mailboxes" className="px-4 py-4 sm:px-5" />
+              <MetricTable
+                label="Mailboxes"
+                columns={mailboxColumns(data.sync_times_available, data.open_tracking_supported)}
+                rows={data.mailboxes}
+                rowKey={(mb) => mb.id}
+                empty="No mailbox is connected yet."
               />
-            }
-            value={formatNumber(data.opens ?? 0)}
-            hint={`${(data.open_rate ?? 0).toFixed(1)}% open rate (estimated)`}
-            icon={<Eye />}
-          />
-        ) : (
-          <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 shadow-sm">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-[13px] font-medium text-slate-500">Opens &amp; Clicks</p>
-              <BarChart3 className="h-4 w-4 text-slate-400" aria-hidden="true" />
-            </div>
-            <div className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600">
-              <Info className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-              Tracking Not Enabled
-            </div>
-            <p className="mt-2 text-xs leading-relaxed text-slate-500">
-              Open pixel and link click tracking are not active to maximize inbox deliverability.
-            </p>
+            </Card>
+            <LatestReplies replies={data.latest_replies} />
           </div>
-        )}
-        <MetricCard
-          label={
-            <Labeled
-              text="Send failures"
-              tooltip="Messages that exhausted retries or encountered terminal provider failures"
-            />
-          }
-          value={formatNumber(data.failed_sends)}
-          hint="Permanent sending errors"
-          icon={<AlertTriangle />}
-        />
-      </div>
-
-      <Card>
-        <CardHeader
-          title="Activity over time"
-          description={`Daily email volume from ${data.start_date} to ${data.end_date} (${data.timezone})`}
-          action={
-            <span className="flex items-center gap-1 text-xs text-slate-400">
-              <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
-              UTC calendar buckets
-            </span>
-          }
-        />
-        <div className="mt-4">
-          <TrendChart trend={data.trend} />
         </div>
-      </Card>
-
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Card>
-          <CardHeader
-            title="Top campaigns"
-            description="By emails sent in this date range"
-            action={
-              <Link
-                href="/app/campaigns"
-                className="inline-flex items-center gap-1 text-xs font-medium text-brand-700 hover:text-brand-900"
-              >
-                All campaigns
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </Link>
-            }
-          />
-          {data.top_campaigns.length === 0 ? (
-            <div className="mt-4 text-sm text-slate-500">
-              <p>No campaign sends recorded in this date range.</p>
-              {mayDraft ? (
-                <Button asChild size="sm" className="mt-3">
-                  <Link href="/app/campaigns/new">
-                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                    Create Campaign
-                  </Link>
-                </Button>
-              ) : null}
-            </div>
-          ) : (
-            <div className="mt-3 overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-100 text-slate-400">
-                    <th className="pb-2 font-medium">Campaign</th>
-                    <th className="pb-2 text-right font-medium">Sent</th>
-                    <th className="pb-2 text-right font-medium">Replies</th>
-                    <th className="pb-2 text-right font-medium">Bounces</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {data.top_campaigns.map((campaign) => (
-                    <tr key={campaign.campaign_id} className="hover:bg-slate-50/50">
-                      <td className="py-2.5">
-                        <div className="flex items-center gap-2">
-                          <Link
-                            href={`/app/campaigns/${campaign.campaign_id}/overview`}
-                            className="min-w-0 truncate text-sm font-medium text-slate-900 hover:text-brand-700"
-                          >
-                            {campaign.name}
-                          </Link>
-                          <CampaignStatusBadge status={campaign.status as CampaignStatus} />
-                        </div>
-                      </td>
-                      <td className="py-2.5 text-right text-slate-700">
-                        {formatNumber(campaign.sent)}
-                      </td>
-                      <td className="py-2.5 text-right font-medium text-emerald-600">
-                        {formatNumber(campaign.replies)} ({campaign.reply_rate.toFixed(1)}%)
-                      </td>
-                      <td className="py-2.5 text-right font-medium text-red-600">
-                        {formatNumber(campaign.bounces)} ({campaign.bounce_rate.toFixed(1)}%)
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
-
-        <Card>
-          <CardHeader
-            title="Top mailboxes"
-            description="By emails sent in this date range"
-            action={
-              <Link
-                href="/app/mailboxes"
-                className="inline-flex items-center gap-1 text-xs font-medium text-brand-700 hover:text-brand-900"
-              >
-                All mailboxes
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </Link>
-            }
-          />
-          {data.top_mailboxes.length === 0 ? (
-            <div className="mt-4 text-sm text-slate-500">
-              No mailbox activity recorded in this date range.
-            </div>
-          ) : (
-            <div className="mt-3 overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-100 text-slate-400">
-                    <th className="pb-2 font-medium">Address</th>
-                    <th className="pb-2 text-right font-medium">Sent</th>
-                    <th className="pb-2 text-right font-medium">Replies</th>
-                    <th className="pb-2 text-right font-medium">Bounces</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {data.top_mailboxes.map((mb) => (
-                    <tr key={mb.mailbox_id} className="hover:bg-slate-50/50">
-                      <td className="py-2.5 font-medium text-slate-900">
-                        <div className="flex items-center gap-1.5">
-                          <Mail className="h-3 w-3 text-slate-400" aria-hidden="true" />
-                          <span>{mb.email_address}</span>
-                        </div>
-                      </td>
-                      <td className="py-2.5 text-right text-slate-700">
-                        {formatNumber(mb.sent)}
-                      </td>
-                      <td className="py-2.5 text-right font-medium text-emerald-600">
-                        {formatNumber(mb.replies)} ({mb.reply_rate.toFixed(1)}%)
-                      </td>
-                      <td className="py-2.5 text-right font-medium text-red-600">
-                        {formatNumber(mb.bounces)} ({mb.bounce_rate.toFixed(1)}%)
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
-      </div>
-
-      {!hasActivity ? (
-        <Card className="border-dashed">
-          <CardHeader
-            title="Get set up to send"
-            description="Nothing has been sent in this window yet. These steps get a campaign ready to launch."
-          />
-          <div className="mt-4 grid gap-3 sm:grid-cols-3">
-            {QUICK_ACTIONS.map(({ href, label, hint, icon: Icon }) => (
-              <Link
-                key={href}
-                href={href}
-                className="group flex items-start gap-3 rounded-lg border border-slate-200 p-3 transition-colors hover:border-brand-300 hover:bg-brand-50/40"
-              >
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-brand-600">
-                  <Icon className="h-4 w-4" aria-hidden="true" />
-                </span>
-                <span className="min-w-0">
-                  <span className="block text-sm font-semibold text-slate-900">{label}</span>
-                  <span className="block text-xs text-slate-500">{hint}</span>
-                </span>
-              </Link>
-            ))}
-          </div>
-        </Card>
-      ) : null}
-    </>
+      )}
+    </div>
   );
 }

@@ -16,7 +16,7 @@ from app.core.audit import record_user_audit
 from app.core.errors import AppError
 from app.core.permissions import has_permission
 from app.db.read_together import read_together
-from app.modules.analytics.repository import IS_HUMAN, MATCHED_REPLIES
+from app.modules.analytics.metrics import ALL_TIME, read_counts
 from app.modules.campaigns.schemas import CampaignListStats
 from app.modules.leads.fields import PROFILE_FIELD_NAMES
 from app.modules.leads.service import LeadService
@@ -258,45 +258,10 @@ ranked AS (
 # statuses the Audience card's "will be emailed" / "already emailed" add up (I-94).
 _IN_CAMPAIGN = ("WILL_SEND", "SENT", "REPLIED", "BOUNCED")
 
-_LIST_STATS_SQL = f"""
-, live AS (
-    SELECT campaign_id, count(*) AS in_campaign
-    FROM ranked WHERE status = ANY(CAST(:in_campaign AS text[]))
-    GROUP BY campaign_id
-),
--- One row per lead emailed (erased leads' emails included: they were really sent).
-emailed AS (
-    SELECT m.campaign_id, m.enrollment_id, count(*) AS sent,
-           count(b.id) AS bounced,
-           bool_or(b.id IS NULL AND o.id IS NOT NULL) AS opened,
-           -- Same definition as the campaign's analytics (I-110).
-           EXISTS (SELECT 1 FROM {MATCHED_REPLIES}
-                   WHERE l.workspace_id = :ws AND l.enrollment_id = m.enrollment_id
-                     AND {IS_HUMAN}) AS replied
-    FROM messages m
-    LEFT JOIN message_events b
-      ON b.workspace_id = m.workspace_id AND b.message_id = m.id AND b.kind = 'BOUNCED'
-    LEFT JOIN message_events o
-      ON o.workspace_id = m.workspace_id AND o.message_id = m.id
-     AND o.kind = 'OPENED' AND o.qualified_at IS NOT NULL
-    WHERE m.workspace_id = :ws AND m.campaign_id = ANY(CAST(:cids AS uuid[]))
-      AND m.status = 'SENT'
-    GROUP BY m.campaign_id, m.enrollment_id
-),
-totals AS (
-    SELECT campaign_id, sum(sent) AS sent, sum(bounced) AS bounced,
-           count(enrollment_id) AS leads_emailed,
-           count(*) FILTER (WHERE enrollment_id IS NOT NULL AND opened) AS opened,
-           count(*) FILTER (WHERE enrollment_id IS NOT NULL AND replied) AS replied
-    FROM emailed GROUP BY campaign_id
-)
-SELECT c.id AS campaign_id, COALESCE(l.in_campaign, 0) AS in_campaign,
-       COALESCE(t.sent, 0) AS sent, COALESCE(t.bounced, 0) AS bounced,
-       COALESCE(t.leads_emailed, 0) AS leads_emailed,
-       COALESCE(t.opened, 0) AS opened, COALESCE(t.replied, 0) AS replied
-FROM c
-LEFT JOIN live l ON l.campaign_id = c.id
-LEFT JOIN totals t ON t.campaign_id = c.id
+_LIST_STATS_SQL = """
+SELECT campaign_id, count(*) AS in_campaign
+FROM ranked WHERE status = ANY(CAST(:in_campaign AS text[]))
+GROUP BY campaign_id
 """
 
 
@@ -307,36 +272,46 @@ def campaign_list_stats(
     *,
     opens_tracked: bool,
 ) -> dict[UUID, CampaignListStats]:
-    """The campaigns list card numbers for many campaigns in one query (I-94)."""
+    """The campaigns list card numbers for many campaigns, read together (I-94). The
+    rates are the ones of campaign analytics, for all time."""
     if not campaign_ids:
         return {}
     cte = _ROWS_CTE.format(
         profile_columns=", ".join(f"l.{n}" for n in PROFILE_FIELD_NAMES)
     )
-    rows = session.execute(
-        text(cte + _LIST_STATS_SQL),
-        {
-            "ws": str(workspace_id),
-            "cids": [str(i) for i in campaign_ids],
-            "in_campaign": list(_IN_CAMPAIGN),
+    in_campaign, counts = read_together(
+        session,
+        lambda: {
+            row[0]: int(row[1])
+            for row in session.execute(
+                text(cte + _LIST_STATS_SQL),
+                {
+                    "ws": str(workspace_id),
+                    "cids": [str(i) for i in campaign_ids],
+                    "in_campaign": list(_IN_CAMPAIGN),
+                },
+            )
         },
-    ).mappings()
-
-    def pct(n: int, d: int) -> float:
-        return round(n * 100 / d, 2) if d else 0.0
-
+        lambda: read_counts(
+            session,
+            workspace_id,
+            ALL_TIME,
+            group_by=["campaign_id"],
+            campaign_ids=campaign_ids,
+        ),
+    )
     out: dict[UUID, CampaignListStats] = {}
-    for r in rows:
-        emailed = int(r["leads_emailed"])
-        out[UUID(str(r["campaign_id"]))] = CampaignListStats(
-            in_campaign=int(r["in_campaign"]),
-            sent=int(r["sent"]),
-            bounced=int(r["bounced"]),
-            leads_emailed=emailed,
-            replied=int(r["replied"]),
-            opened=int(r["opened"]),
-            reply_rate=pct(int(r["replied"]), emailed),
-            open_rate=pct(int(r["opened"]), emailed),
+    for campaign_id in campaign_ids:
+        n = counts.of("campaign_id", campaign_id)
+        out[campaign_id] = CampaignListStats(
+            in_campaign=in_campaign.get(campaign_id, 0),
+            sent=n.sent,
+            bounced=n.bounces,
+            leads_emailed=n.contacted,
+            replied=n.replies,
+            opened=n.opens,
+            reply_rate=n.reply_rate,
+            open_rate=n.open_rate,
             open_tracking_supported=opens_tracked,
         )
     return out

@@ -28,7 +28,7 @@ from app.main import app
 from app.modules.notifications.service import NotificationService
 from app.modules.safety.evaluator import MailboxSafetyEvaluator
 from tests.support.real_pg import throwaway_database
-from tests.support.real_seed import World, seed_world
+from tests.support.real_seed import World, _insert, seed_world
 
 pytestmark = pytest.mark.filterwarnings("ignore")
 
@@ -67,7 +67,11 @@ def add_sent(su, w: World, *, sent: int, bounced: int, age: timedelta = timedelt
     accepted = NOW - age
     su.execute("SET session_replication_role = replica")
     for i in range(sent):
-        message = uuid.uuid4()
+        message, enrollment = uuid.uuid4(), uuid.uuid4()
+        _insert(su, "campaign_enrollments", id=enrollment, workspace_id=w.ws, campaign_id=w.campaign_id, audience_id=w.audience_id,
+                audience_member_id=uuid.uuid4(), sequence_id=w.sequence_id, lead_id=uuid.uuid4(), address_id=uuid.uuid4(),
+                frozen_destination="lead@target.test", state="ACTIVE", next_step_id=w.step2, next_sequence_position=3,
+                assigned_mailbox_id=mailbox, frozen_variables={})
         su.execute(
             """INSERT INTO public.messages
                (id, workspace_id, purpose, campaign_id, enrollment_id, sequence_id, step_id,
@@ -76,7 +80,7 @@ def add_sent(su, w: World, *, sent: int, bounced: int, age: timedelta = timedelt
                 frozen_sender_address)
                VALUES (%s,%s,'CAMPAIGN',%s,%s,%s,%s,%s,%s,'SENT',%s,%s,%s,%s,
                        'Hello','<p>Hi</p>',%s,'lead@target.test','sender@acme.test')""",
-            [message, w.ws, w.campaign_id, uuid.uuid4(), w.sequence_id, w.step1, mailbox,
+            [message, w.ws, w.campaign_id, enrollment, w.sequence_id, w.step1, mailbox,
              w.address_ids[0], accepted, accepted, accepted, accepted, "a" * 64],
         )
         if i < bounced:
@@ -527,7 +531,7 @@ class TestVisibility:
             "waiting": 3,
         }
         assert item["bounce_stats"] == {
-            "sent": 40, "hard_bounced": 8, "bounce_rate": 20.0,
+            "contacted": 40, "bounced": 8, "bounce_rate": 20.0,
             "top_reasons": [{"label": "Address or domain doesn't exist", "count": 8}],
         }
         assert (page["bounce_hold"], page["bounce_stats"]) == (item["bounce_hold"], item["bounce_stats"])
@@ -540,7 +544,7 @@ class TestVisibility:
             f"/api/v1/workspaces/{w.ws}/campaigns/{w.campaign_id}"
         ).json()
 
-        assert page["bounce_stats"] == {"sent": 10, "hard_bounced": 0, "bounce_rate": 0.0, "top_reasons": []}
+        assert page["bounce_stats"] == {"contacted": 10, "bounced": 0, "bounce_rate": 0.0, "top_reasons": []}
         assert page["bounce_hold"] is None
 
     def test_another_workspace_sees_none_of_it(self, su, session_factory, client_as):

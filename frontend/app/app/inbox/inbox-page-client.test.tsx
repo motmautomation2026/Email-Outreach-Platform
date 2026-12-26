@@ -42,7 +42,10 @@ vi.mock("@/lib/inbox-api", () => ({
 }));
 
 const { useWorkspace } = vi.hoisted(() => ({ useWorkspace: vi.fn() }));
-vi.mock("@/lib/workspace-context", () => ({ useWorkspace }));
+vi.mock("@/lib/workspace-context", () => ({
+  useWorkspace,
+  signedInUserId: () => Promise.resolve("user-1"),
+}));
 
 import { InboxPageClient } from "./inbox-page-client";
 
@@ -63,6 +66,7 @@ function mockWorkspace(roleCode: string) {
 describe("InboxPageClient", () => {
   afterEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
     searchParamsMock = new URLSearchParams();
   });
 
@@ -340,7 +344,7 @@ describe("InboxPageClient", () => {
     renderWithClient(<InboxPageClient />);
 
     expect(await screen.findByText("bob@acme.com")).toBeInTheDocument();
-    expect(screen.getAllByText("Not linked to a lead")).toHaveLength(2);
+    expect(screen.getAllByText("Not linked to a lead", { selector: "span" })).toHaveLength(2);
     expect(screen.getAllByText("Test")).toHaveLength(1);
   });
 
@@ -351,7 +355,7 @@ describe("InboxPageClient", () => {
     getInboxSyncStatus.mockResolvedValue({ mailboxes: [] });
 
     const view = renderWithClient(<InboxPageClient />);
-    await user.click(await screen.findByRole("button", { name: "Not linked" }));
+    await user.selectOptions(await screen.findByRole("combobox", { name: "Show" }), "Not linked to a lead");
     expect(push).toHaveBeenCalledWith("/app/inbox?filter=UNLINKED");
     view.unmount();
 
@@ -360,5 +364,66 @@ describe("InboxPageClient", () => {
     await vi.waitFor(() =>
       expect(listConversations).toHaveBeenLastCalledWith("ws-1", expect.objectContaining({ filter: "UNLINKED" })),
     );
+  });
+
+  describe("tabs", () => {
+    const empty = (leads: number[]) => ({
+      items: [],
+      next_cursor: null,
+      has_more: false,
+      unread_count: 0,
+      tab_counts: {
+        REPLIES: { conversations: 5, leads: leads[0] },
+        AUTO: { conversations: 3, leads: leads[1] },
+        ALL: { conversations: 8, leads: leads[2] },
+      },
+    });
+
+    it("opens on real replies, with every tab's count and the number of leads", async () => {
+      mockWorkspace("MEMBER");
+      listConversations.mockResolvedValue(empty([4, 1, 5]));
+      getInboxSyncStatus.mockResolvedValue({ mailboxes: [] });
+      renderWithClient(<InboxPageClient />);
+
+      expect(await screen.findByText("4 leads replied")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Replies 5" })).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByRole("button", { name: "Auto-replies 3" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "All 8" })).toBeInTheDocument();
+      // The server filters; the first request already names the tab.
+      expect(listConversations.mock.calls[0]).toEqual(["ws-1", expect.objectContaining({ tab: "REPLIES" })]);
+    });
+
+    it("remembers the chosen tab for the signed-in person", async () => {
+      const user = userEvent.setup();
+      mockWorkspace("MEMBER");
+      listConversations.mockResolvedValue(empty([4, 1, 5]));
+      getInboxSyncStatus.mockResolvedValue({ mailboxes: [] });
+      const view = renderWithClient(<InboxPageClient />);
+      await user.click(await screen.findByRole("button", { name: "Auto-replies 3" }));
+      expect(push).toHaveBeenCalledWith("/app/inbox?tab=AUTO");
+      view.unmount();
+      listConversations.mockClear();
+
+      renderWithClient(<InboxPageClient />);
+      expect(await screen.findByText("1 lead sent only automatic answers")).toBeInTheDocument();
+      expect(listConversations.mock.calls.map(([, params]) => params.tab)).toEqual(["AUTO"]);
+      expect(window.localStorage.getItem("inbox-tab:user-1")).toBe("AUTO");
+    });
+
+    it("loads further pages of the same tab", async () => {
+      const user = userEvent.setup();
+      mockWorkspace("MEMBER");
+      searchParamsMock = new URLSearchParams("tab=ALL");
+      listConversations.mockResolvedValue({ ...empty([4, 1, 5]), next_cursor: "next" });
+      getInboxSyncStatus.mockResolvedValue({ mailboxes: [] });
+      renderWithClient(<InboxPageClient />);
+      await user.click(await screen.findByRole("button", { name: "Load more" }));
+      await vi.waitFor(() =>
+        expect(listConversations).toHaveBeenLastCalledWith(
+          "ws-1",
+          expect.objectContaining({ tab: "ALL", cursor: "next" }),
+        ),
+      );
+    });
   });
 });

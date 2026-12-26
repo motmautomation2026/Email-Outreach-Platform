@@ -34,6 +34,10 @@ def _safe_set_workspace(session: Session, workspace_id: UUID | None) -> None:
             session.execute(text("SELECT set_config('app.workspace_id', '', true)"))
 
 
+# A connected mailbox with no complete sync for this long needs attention.
+SYNC_STALE_AFTER = timedelta(minutes=30)
+
+
 class ReplyRepository:
     """Database repository for reply sync, message correlation, and campaign safety.
     Operates under the app_worker_sync database role.

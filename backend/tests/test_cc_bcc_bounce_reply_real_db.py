@@ -14,9 +14,9 @@ import pytest
 pytest.importorskip("pgserver")
 pytest.importorskip("psycopg")
 
-from app.modules.analytics.repository import AnalyticsRepository
 from tests.test_tracking_real_db import (  # noqa: F401 -- fixtures
     as_api,
+    campaign_totals,
     connect_mailbox,
     dsn_message,
     engine,
@@ -181,14 +181,7 @@ class TestParticipantBounces:
             )
             == 0
         )
-        with session_factory() as session:
-            as_api(session, w)
-            assert (
-                AnalyticsRepository(session).get_campaign_analytics(
-                    w.ws, w.campaign_id
-                )["bounced"]
-                == 0
-            )
+        assert campaign_totals(session_factory, w).bounces == 0
         # The leads sheet flags it for review; the lead is not counted as bounced.
         from app.modules.campaigns.leads_sheet import CampaignLeadsSheetService
         from tests.support.pause_support import api

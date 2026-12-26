@@ -141,7 +141,7 @@ export default function CampaignLayout({ children }: { children: React.ReactNode
                       <span
                         className={cn(
                           "font-bold tabular-nums",
-                          bounceRateClass(campaign.bounce_stats.bounce_rate),
+                          bounceRateClass(campaign.bounce_stats),
                         )}
                       >
                         {campaign.bounce_stats.bounce_rate.toFixed(1)}%

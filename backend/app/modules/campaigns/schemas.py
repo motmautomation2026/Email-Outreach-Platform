@@ -66,9 +66,9 @@ class CampaignListStats(BaseModel):
     # Leads still in the campaign (waiting or already emailed), as the Audience
     # card counts them: removed, deleted, unsubscribed and excluded leads are not.
     in_campaign: int
-    sent: int  # emails really sent, erased leads' included
-    bounced: int  # sent emails that bounced
-    # Both rates are a share of leads_emailed (leads sent at least one email).
+    # The rest as in campaign analytics (docs/product/METRICS.md), for all time.
+    sent: int
+    bounced: int
     leads_emailed: int
     replied: int
     opened: int

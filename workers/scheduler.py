@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import signal
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from threading import Event
 from uuid import UUID
 
@@ -29,7 +29,6 @@ _SHEETS_DISCOVERY_INTERVAL_SECONDS = 60.0
 _SHEETS_SYNCS_PER_RUN = 50
 _AUDIT_VOLUME_INTERVAL_SECONDS = 3600.0
 _SYNC_STALE_INTERVAL_SECONDS = 300.0
-_SYNC_STALE_AFTER = timedelta(minutes=30)
 
 
 class SchedulerRuntime:
@@ -416,11 +415,11 @@ class SchedulerRuntime:
             return 0
         self._sync_stale_last_run = now
 
-        from app.modules.replies.repository import ReplyRepository
+        from app.modules.replies.repository import SYNC_STALE_AFTER, ReplyRepository
 
         with session_scope(self.settings) as session:
             stale = ReplyRepository(session).find_stale_syncs(
-                cutoff=datetime.now(UTC) - _SYNC_STALE_AFTER
+                cutoff=datetime.now(UTC) - SYNC_STALE_AFTER
             )
         for row in stale:
             last = row["last_complete_at"]

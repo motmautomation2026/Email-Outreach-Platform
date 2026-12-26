@@ -17,11 +17,11 @@ import pytest
 pytest.importorskip("pgserver")
 pytest.importorskip("psycopg")
 
-from app.modules.analytics.repository import AnalyticsRepository
 from app.modules.inbox.repository import InboxRepository
 from tests.test_tracking_real_db import (  # noqa: F401 -- fixtures
     SENT_RFC_ID,
     as_api,
+    campaign_totals,
     connect_mailbox,
     engine,
     page,
@@ -84,9 +84,7 @@ def links(su, w):
 
 
 def replied(session_factory, w) -> int:
-    with session_factory() as session:
-        as_api(session, w)
-        return AnalyticsRepository(session).get_campaign_analytics(w.ws, w.campaign_id)["replied"]
+    return campaign_totals(session_factory, w).replies
 
 
 def store_unresolved(

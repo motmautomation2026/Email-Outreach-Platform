@@ -132,7 +132,13 @@ def seed_pages(conn: Any) -> World:
                 accepted_at=sent_at, due_at=sent_at, anchor_at=sent_at, rendered_at=sent_at, content_subject="Quick idea", content_body_html="<p>Hi</p>",
                 content_digest="a" * 64, frozen_destination=f"lead{i}@target{i}.test", frozen_sender_address="sender@acme.test",
                 rfc_message_id=f"<out-{i}@acme.test>")
+        if i % 2:
+            _insert(conn, "message_events", workspace_id=w.ws, message_id=message, kind="OPENED", source="PIXEL",
+                    first_occurred_at=sent_at, last_occurred_at=sent_at, qualified_at=sent_at, qualified_count=1)
         if i > 30:
+            if i % 2:
+                _insert(conn, "message_events", workspace_id=w.ws, message_id=message, kind="BOUNCED", bounce_type="HARD",
+                        source="DSN", first_occurred_at=sent_at, last_occurred_at=sent_at)
             continue
         # Thirty conversations: the inbox shows a full first page.
         inbound = uuid.uuid4()
@@ -140,10 +146,13 @@ def seed_pages(conn: Any) -> World:
         _insert(conn, "inbound_messages", id=inbound, workspace_id=w.ws, mailbox_id=mailbox, conversation_id=conversation,
                 connection_generation=1, provider_message_id=f"in-{i}", subject="Re: Quick idea", content_text="Sounds good",
                 participants={"from": {"address": f"lead{i}@target{i}.test", "name": f"Lead{i}"}}, received_at=sent_at,
-                association_status="MATCHED", in_reply_to=f"<out-{i}@acme.test>")
+                association_status="MATCHED", classification="OUT_OF_OFFICE" if i % 4 == 0 else "HUMAN_REPLY",
+                in_reply_to=f"<out-{i}@acme.test>")
         _insert(conn, "inbound_outreach_links", workspace_id=w.ws, mailbox_id=mailbox, inbound_message_id=inbound, outbound_message_id=message,
                 campaign_id=w.campaign_id, enrollment_id=enrollment, evidence_type="IN_REPLY_TO", confidence="HIGH", status="CONFIRMED", matched_at=sent_at)
         _insert(conn, "recipient_outcomes", workspace_id=w.ws, enrollment_id=enrollment, kind="REPLIED", source_key=f"k{i}", occurred_at=sent_at)
+    _insert(conn, "safety_holds", workspace_id=w.ws, source_work_identity="seed", target_kind="MAILBOX",
+            target_mailbox_id=mailboxes[1], status="ACTIVE", reason="Bounce rate")
     for i in range(12):
         _insert(conn, "campaigns", id=uuid.uuid4(), workspace_id=w.ws, name=f"Draft {i}", creator_id=w.owner)
     conn.execute("SET session_replication_role = origin")

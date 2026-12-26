@@ -442,6 +442,18 @@ MIGRATIONS: tuple[Migration, ...] = (
         "WARN",
         "the scheduler cannot alert when one audit action floods audit_events",
     ),
+    Migration(
+        60,
+        "mailbox sync times readable by the app",
+        (
+            column_privilege(
+                "app_api", "mailbox_sync_states", "last_complete_at", "SELECT"
+            ),
+        ),
+        "WARN",
+        "the dashboard cannot show or warn about last sync times, and the inbox "
+        "cannot show its sync status",
+    ),
 )
 
 # Functions whose owner matters (SECURITY DEFINER bodies run with their owner's rights).

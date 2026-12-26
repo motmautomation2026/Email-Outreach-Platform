@@ -532,74 +532,19 @@ The dashboard should answer:
 - What requires attention?
 - What should I do next?
 
-## Recommended Sections
+## Sections (I-112)
 
-### Campaign Overview
+Top to bottom, all from one request (`GET .../analytics/dashboard`). The numbers are defined in [METRICS](METRICS.md).
 
-Examples:
+1. Period: today, 7 days (default), 30 days or custom; every card shows the change since the previous period.
+2. Cards: contacted, real replies (auto-replies apart), bounce rate, open rate (approximate), emails sent.
+3. Needs attention, each item linking to where it is handled: mailboxes on hold, to reconnect or not synced for 30 minutes; campaigns with an error, stuck preparing or bouncing above 5%; emails with an unknown outcome; unread real replies.
+4. Day by day: sent, real replies, bounces.
+5. Campaigns, sortable, flagged when they need attention.
+6. Mailboxes: status, sent today and daily limit, bounce rate, replies, last sync.
+7. The latest five real replies, linking to the conversation.
 
-- active campaigns
-- paused campaigns
-- campaigns requiring attention
-- recent completions
-
-### Sending Overview
-
-Examples:
-
-- recent sent activity
-- failures
-- replies
-- bounces
-- unsubscribes
-
-### Mailbox Health
-
-Examples:
-
-- connected mailbox count
-- unhealthy/disconnected mailboxes
-- important provider issues
-
-### Analytics and Deliverability
-
-Workspace-level analytics and sending-health signals are sections of the dashboard, not separate pages.
-
-Analytics section:
-
-- date range presets (today, yesterday, 7 days, 30 days)
-- outreach KPIs (sent, replies, bounces, unsubscribes, complaints, send failures, opens when tracked)
-- activity trend
-- top campaigns and top mailboxes
-
-Deliverability section:
-
-- overall health status and active safety holds
-- active deliverability warnings
-- per-mailbox health
-- send-failure breakdown
-
-The selected date range applies to both sections.
-
-### Recent Activity
-
-Examples:
-
-- campaign started
-- import completed
-- reply received
-- mailbox disconnected
-
-### Quick Actions
-
-Potential actions:
-
-```text
-Create Campaign
-Import Leads
-Connect Mailbox
-Create Template
-```
+Workspace settings follow below.
 
 ## Empty State
 
@@ -1189,22 +1134,7 @@ Not included:
 
 ## Purpose
 
-Provide campaign-specific performance information.
-
-## MVP Focus
-
-Prioritize reliable signals:
-
-- recipients
-- attempted
-- sent
-- failures
-- bounces
-- replies
-- unsubscribes
-- complaints where available
-
-If opens/clicks exist in the approved product scope, they should be presented with appropriate measurement caveats.
+The campaign's own numbers: the dashboard's cards and colours ([METRICS](METRICS.md)), for all time (default) or a period, then one table per email step and one per mailbox. One request (`GET .../analytics/campaigns/{campaign_id}`).
 
 ---
 
@@ -1567,19 +1497,9 @@ Conversation list with useful context such as:
 - timestamp
 - unread/read state if supported
 
-## Filters
+## Tabs and filters
 
-Potential:
-
-```text
-All
-Unread
-Replied
-Campaign
-Mailbox
-```
-
-Only filters backed by the product model should be implemented.
+Tabs Replies (default), Auto-replies and All, each with its count ([METRICS](METRICS.md)); the chosen one is remembered per user in the browser. Filters: unread, not linked to a lead, archived, mailbox, search. All filtering is done by the API.
 
 ## Empty State
 
@@ -1884,27 +1804,7 @@ Potential future expansion may introduce mailbox-specific or campaign-specific s
 
 # 66. Deliverability section of `/app/dashboard`
 
-## Purpose
-
-Present actionable sending-health information without pretending to be a complete deliverability laboratory.
-
-## MVP Content
-
-Potential signals:
-
-- mailbox health
-- send failures
-- bounce trends
-- complaint indicators
-- unsubscribe indicators
-- reply outcomes
-- relevant warnings
-
-## Important Principle
-
-Only platform-known, supportable signals should be presented.
-
-Avoid inventing opaque reputation scores without a defined model.
+Sending health is part of the dashboard's cards, "Needs attention" and mailbox table (section 21). Only signals the platform knows are shown; no reputation scores are invented.
 
 ---
 
@@ -1924,26 +1824,7 @@ Campaign-specific analytics remain under:
 
 # 68. Workspace analytics section of `/app/dashboard`
 
-## Purpose
-
-Provide workspace-level outreach analytics.
-
-## Potential Sections
-
-```text
-Overall performance
-Campaign comparison
-Sending outcomes
-Replies
-Bounces
-Unsubscribes
-Complaints
-Mailbox-level performance where useful
-```
-
-The MVP should prioritize reliable operational and response signals.
-
-Advanced attribution can come later.
+See section 21.
 
 ---
 
