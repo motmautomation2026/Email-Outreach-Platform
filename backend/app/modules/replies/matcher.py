@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, replace
 from uuid import UUID
 
@@ -12,8 +11,7 @@ from app.modules.replies.schemas import (
     ReplyMatchCandidate,
     ReplyMatchResult,
 )
-
-logger = logging.getLogger(__name__)
+from app.modules.sending.gates import ERASED_DOMAIN
 
 
 @dataclass(frozen=True)
@@ -37,13 +35,21 @@ class OutboundMessageCandidate:
         sent = (self.frozen_destination, *self.participants)
         return sender in {a.strip().lower() for a in sent if a}
 
+    @property
+    def is_erased(self) -> bool:
+        """The lead was erased (ADR-0015): a new reply must not be tied to them."""
+        return self.frozen_destination.endswith(ERASED_DOMAIN)
+
 
 class ReplyMatcher:
     """Conservative reply matching engine.
 
     Enforces:
     1. RFC Headers First: In-Reply-To or References matching outbound rfc_message_id,
-       corroborated by recipient destination matching inbound sender.
+       corroborated by recipient destination matching inbound sender. A Message-ID
+       quoted by any other sender (alias, colleague) is matched next, with medium
+       confidence: only someone who received the email can quote it (I-109).
+       The enrollment's state plays no part.
     2. Provider Thread Fallback: thread ID match corroborated by recipient destination.
     3. Multi-campaign Isolation:
        - Match attaches strictly to the corroborated outbound campaign/enrollment.
@@ -60,14 +66,30 @@ class ReplyMatcher:
         inbound: NormalizedInboundMessage,
         candidates: list[OutboundMessageCandidate],
     ) -> ReplyMatchResult:
-        result = cls._match(inbound, candidates)
+        sender = (inbound.from_address or "").strip().lower()
+        if not sender:
+            return cls._match(inbound, [])
+        result = cls._match(inbound, [c for c in candidates if c.sent_to(sender)])
         matched = result.matched_candidate
+        if matched is None and not result.candidates:
+            # Message-ID evidence only: a shared provider thread is not enough
+            # from a sender we never emailed.
+            result = cls._match(
+                replace(inbound, provider_thread_id=None),
+                [c for c in candidates if not c.sent_to(sender) and not c.is_erased],
+            )
+            if result.matched_candidate is not None:
+                matched = replace(
+                    result.matched_candidate,
+                    evidence_type=ReplyEvidenceType.RFC_HEADER_OTHER_SENDER.value,
+                    confidence=ReplyConfidence.MEDIUM.value,
+                )
+                result = replace(result, matched_candidate=matched, candidates=[matched])
         if matched is None:
             return result
         sent = next(
             c for c in candidates if c.message_id == matched.outbound_message_id
         )
-        sender = (inbound.from_address or "").strip().lower()
         from_lead = (sent.frozen_destination or "").strip().lower() == sender
         if from_lead or sent.stop_on_participant_reply:
             return result
@@ -89,39 +111,11 @@ class ReplyMatcher:
                 classification=inbound.classification,
             )
 
-        clean_sender = (inbound.from_address or "").strip().lower()
-        if not clean_sender:
-            return ReplyMatchResult(
-                is_matched=False,
-                association_status="UNRESOLVED",
-                matched_candidate=None,
-                candidates=[],
-                classification=inbound.classification,
-            )
-
-        # Filter candidates strictly by corroborated participant: the inbound
-        # sender must be someone the email went to (the lead, or a CC/BCC).
-        corroborated_candidates = [c for c in candidates if c.sent_to(clean_sender)]
-
-        if not corroborated_candidates:
-            # Sender cannot be corroborated with candidate recipient
-            logger.debug(
-                "Reply matching skipped: sender %s does not match any candidate destination",
-                clean_sender,
-            )
-            return ReplyMatchResult(
-                is_matched=False,
-                association_status="UNRESOLVED",
-                matched_candidate=None,
-                candidates=[],
-                classification=inbound.classification,
-            )
-
         # 1. Check exact In-Reply-To
         target_in_reply_to = normalize_message_id(inbound.in_reply_to)
         if target_in_reply_to:
             in_reply_matches = [
-                c for c in corroborated_candidates
+                c for c in candidates
                 if normalize_message_id(c.rfc_message_id) == target_in_reply_to
             ]
             if len(in_reply_matches) == 1:
@@ -170,7 +164,7 @@ class ReplyMatcher:
                 normalize_message_id(ref) for ref in inbound.references
             } - {None}
             ref_matches = [
-                c for c in corroborated_candidates
+                c for c in candidates
                 if normalize_message_id(c.rfc_message_id) in cleaned_refs
             ]
             if ref_matches:
@@ -200,7 +194,7 @@ class ReplyMatcher:
         if inbound.provider_thread_id:
             target_thread = inbound.provider_thread_id.strip()
             thread_matches = [
-                c for c in corroborated_candidates
+                c for c in candidates
                 if c.provider_thread_id and c.provider_thread_id.strip() == target_thread
             ]
             if len(thread_matches) == 1:

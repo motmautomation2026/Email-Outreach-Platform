@@ -6,7 +6,7 @@ from email.utils import parseaddr
 from html.parser import HTMLParser
 
 from app.modules.mailboxes.providers.base import ProviderInboundMessage
-from app.modules.replies.dsn import parse_delivery_report
+from app.modules.replies.dsn import is_delivery_notice, parse_delivery_report
 from app.modules.replies.schemas import InboundClassification, NormalizedInboundMessage
 from app.modules.templates.sanitizer import sanitize_html_preview
 
@@ -108,6 +108,8 @@ def classify_inbound_message(
     headers: dict[str, str],
     content_text: str | None = None,
     is_automated_hint: bool = False,
+    from_address: str = "",
+    in_reply_to: str | None = None,
 ) -> str:
     """Classify inbound email into HUMAN_REPLY, OUT_OF_OFFICE, or AUTOMATED."""
     sub_lower = subject.lower()
@@ -147,6 +149,11 @@ def classify_inbound_message(
             ):
                 return InboundClassification.OUT_OF_OFFICE.value
             return InboundClassification.AUTOMATED.value
+        return InboundClassification.AUTOMATED.value
+
+    if is_delivery_notice(
+        from_address=from_address, subject=subject, in_reply_to=in_reply_to
+    ):
         return InboundClassification.AUTOMATED.value
 
     return InboundClassification.HUMAN_REPLY.value
@@ -240,6 +247,8 @@ def normalize_inbound_message(
             headers=provider_msg.headers,
             content_text=content_text,
             is_automated_hint=provider_msg.is_automated,
+            from_address=from_email,
+            in_reply_to=in_reply_to,
         )
 
     received_at = provider_msg.received_at or datetime.now(UTC)

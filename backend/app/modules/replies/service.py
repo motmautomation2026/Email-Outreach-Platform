@@ -37,6 +37,7 @@ from app.modules.mailboxes.reply_capability import (
     ReplySyncStatus,
     reply_sync_status,
 )
+from app.modules.replies.dsn import is_delivery_notice
 from app.modules.replies.matcher import ReplyMatcher
 from app.modules.replies.normalizer import normalize_inbound_message
 from app.modules.replies.repository import ReplyRepository
@@ -44,6 +45,7 @@ from app.modules.replies.schemas import (
     InboundClassification,
     MailboxSyncResult,
     NormalizedInboundMessage,
+    ReplyMatchCandidate,
     SyncCheckpoint,
 )
 from app.modules.safety.evaluator import MailboxSafetyEvaluator
@@ -890,6 +892,7 @@ class ReplySyncService:
     ) -> int:
         """Periodic sweep to correlate previously UNRESOLVED inbound messages
         whose corresponding outbound messages arrived or completed after the reply.
+        The caller commits.
         """
         unresolved_rows = self.repository.find_unresolved_inbound_messages(
             workspace_id=workspace_id,
@@ -899,91 +902,14 @@ class ReplySyncService:
         if not unresolved_rows:
             return 0
 
-        now = datetime.now(UTC)
-        newly_matched_count = 0
-
-        for row in unresolved_rows:
-            inbound_id = row["id"]
-            participants = row.get("participants") or {}
-            from_part = participants.get("from") or {}
-            sender_addr = from_part.get("address", "")
-            in_reply_to = row.get("in_reply_to")
-            refs_str = row.get("references_header") or ""
-            references = refs_str.split() if refs_str else []
-
-            rfc_ids = list(references)
-            if in_reply_to:
-                rfc_ids.insert(0, in_reply_to)
-
-            thread_id = row.get("provider_thread_id")
-            candidates = self.repository.load_outbound_candidates(
-                workspace_id=workspace_id,
-                mailbox_id=mailbox_id,
-                rfc_message_ids=rfc_ids,
-                sender_address=sender_addr,
-                provider_thread_id=thread_id,
+        newly_matched_count = sum(
+            self.reconcile_inbound_message(
+                workspace_id=workspace_id, mailbox_id=mailbox_id, row=row
             )
-
-            # Re-construct minimal normalized representation for matcher
-            dummy_normalized = NormalizedInboundMessage(
-                provider="UNKNOWN",
-                provider_message_id=row["provider_message_id"],
-                provider_thread_id=thread_id,
-                rfc_message_id=row["rfc_message_id"],
-                in_reply_to=in_reply_to,
-                references=references,
-                from_address=sender_addr,
-                from_name=from_part.get("name"),
-                to_addresses=[],
-                cc_addresses=[],
-                bcc_addresses=[],
-                subject=row.get("subject") or "",
-                content_text=row.get("content_text"),
-                content_html=None,
-                received_at=row["received_at"],
-                classification=row.get("classification") or InboundClassification.HUMAN_REPLY.value,
-            )
-
-            match_result = ReplyMatcher.match(dummy_normalized, candidates)
-            if match_result.is_matched and match_result.matched_candidate:
-                matched_cand = match_result.matched_candidate
-                self.repository.mark_inbound_message_matched(
-                    workspace_id=workspace_id,
-                    inbound_message_id=inbound_id,
-                )
-                self.repository.insert_outreach_link(
-                    workspace_id=workspace_id,
-                    mailbox_id=mailbox_id,
-                    inbound_message_id=inbound_id,
-                    outbound_message_id=matched_cand.outbound_message_id,
-                    campaign_id=matched_cand.campaign_id,
-                    enrollment_id=matched_cand.enrollment_id,
-                    evidence_type=matched_cand.evidence_type,
-                    confidence=matched_cand.confidence,
-                    status="CONFIRMED",
-                    matched_at=now,
-                )
-
-                is_qualifying = matched_cand.stops_sequence and (
-                    dummy_normalized.classification
-                    not in (
-                        InboundClassification.OUT_OF_OFFICE.value,
-                        InboundClassification.AUTOMATED.value,
-                    )
-                )
-                if is_qualifying:
-                    self.repository.record_reply_outcome_and_stop_campaign(
-                        workspace_id=workspace_id,
-                        enrollment_id=matched_cand.enrollment_id,
-                        campaign_id=matched_cand.campaign_id,
-                        inbound_message_id=inbound_id,
-                        provider_message_id=dummy_normalized.provider_message_id,
-                        occurred_at=dummy_normalized.received_at,
-                    )
-                newly_matched_count += 1
-
+            is not None
+            for row in unresolved_rows
+        )
         if newly_matched_count > 0:
-            self.session.commit()
             logger.info(
                 "Reconciled %d previously unresolved messages for mailbox %s",
                 newly_matched_count,
@@ -991,6 +917,105 @@ class ReplySyncService:
             )
 
         return newly_matched_count
+
+    def reconcile_inbound_message(
+        self, *, workspace_id: UUID, mailbox_id: UUID, row: dict[str, Any]
+    ) -> tuple[ReplyMatchCandidate, int, int] | None:
+        """Match one stored UNRESOLVED message (a find_unresolved_inbound_messages
+        row). Returns (match, enrollments stopped, messages cancelled), or None
+        when it still matches nothing. The caller commits."""
+        inbound_id = row["id"]
+        participants = row.get("participants") or {}
+        from_part = participants.get("from") or {}
+        sender_addr = from_part.get("address", "")
+        in_reply_to = row.get("in_reply_to")
+        refs_str = row.get("references_header") or ""
+        references = refs_str.split() if refs_str else []
+
+        rfc_ids = list(references)
+        if in_reply_to:
+            rfc_ids.insert(0, in_reply_to)
+
+        thread_id = row.get("provider_thread_id")
+        candidates = self.repository.load_outbound_candidates(
+            workspace_id=workspace_id,
+            mailbox_id=mailbox_id,
+            rfc_message_ids=rfc_ids,
+            sender_address=sender_addr,
+            provider_thread_id=thread_id,
+        )
+
+        classification = row.get("classification") or InboundClassification.HUMAN_REPLY.value
+        if classification == InboundClassification.HUMAN_REPLY.value and is_delivery_notice(
+            from_address=sender_addr,
+            subject=row.get("subject") or "",
+            in_reply_to=in_reply_to,
+        ):
+            # Stored before such notices were recognized (I-109).
+            classification = InboundClassification.AUTOMATED.value
+            self.repository.mark_inbound_message_automated(
+                workspace_id=workspace_id, inbound_message_id=inbound_id
+            )
+
+        # Re-construct minimal normalized representation for matcher
+        dummy_normalized = NormalizedInboundMessage(
+            provider="UNKNOWN",
+            provider_message_id=row["provider_message_id"],
+            provider_thread_id=thread_id,
+            rfc_message_id=row["rfc_message_id"],
+            in_reply_to=in_reply_to,
+            references=references,
+            from_address=sender_addr,
+            from_name=from_part.get("name"),
+            to_addresses=[],
+            cc_addresses=[],
+            bcc_addresses=[],
+            subject=row.get("subject") or "",
+            content_text=row.get("content_text"),
+            content_html=None,
+            received_at=row["received_at"],
+            classification=classification,
+        )
+
+        match_result = ReplyMatcher.match(dummy_normalized, candidates)
+        matched_cand = match_result.matched_candidate
+        if matched_cand is None:
+            return None
+        self.repository.mark_inbound_message_matched(
+            workspace_id=workspace_id,
+            inbound_message_id=inbound_id,
+        )
+        self.repository.insert_outreach_link(
+            workspace_id=workspace_id,
+            mailbox_id=mailbox_id,
+            inbound_message_id=inbound_id,
+            outbound_message_id=matched_cand.outbound_message_id,
+            campaign_id=matched_cand.campaign_id,
+            enrollment_id=matched_cand.enrollment_id,
+            evidence_type=matched_cand.evidence_type,
+            confidence=matched_cand.confidence,
+            status="CONFIRMED",
+            matched_at=datetime.now(UTC),
+        )
+
+        is_qualifying = matched_cand.stops_sequence and (
+            dummy_normalized.classification
+            not in (
+                InboundClassification.OUT_OF_OFFICE.value,
+                InboundClassification.AUTOMATED.value,
+            )
+        )
+        stopped = cancelled = 0
+        if is_qualifying:
+            stopped, cancelled = self.repository.record_reply_outcome_and_stop_campaign(
+                workspace_id=workspace_id,
+                enrollment_id=matched_cand.enrollment_id,
+                campaign_id=matched_cand.campaign_id,
+                inbound_message_id=inbound_id,
+                provider_message_id=dummy_normalized.provider_message_id,
+                occurred_at=dummy_normalized.received_at,
+            )
+        return matched_cand, stopped, cancelled
 
     def recover_stale_leases(self, *, batch_size: int = 50) -> int:
         """Sweep and recover expired worker leases on mailbox_sync_states."""

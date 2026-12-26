@@ -13,6 +13,8 @@ from app.modules.replies.dsn import DeliveryReport
 
 class ReplyEvidenceType(StrEnum):
     RFC_HEADER_MATCH = "RFC_HEADER_MATCH"
+    # Our Message-ID quoted by an address the email was not sent to (I-109).
+    RFC_HEADER_OTHER_SENDER = "RFC_HEADER_OTHER_SENDER"
     PROVIDER_THREAD_CORROBORATED = "PROVIDER_THREAD_CORROBORATED"
     AMBIGUOUS_CANDIDATE = "AMBIGUOUS_CANDIDATE"
 

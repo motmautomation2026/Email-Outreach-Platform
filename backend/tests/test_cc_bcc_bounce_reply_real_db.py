@@ -275,12 +275,15 @@ class TestParticipantReplies:
         run_sync(session_factory, w, [page(reply_message("in-lead"))])
         assert lead_state(su, w) == ("STOPPED", "REPLIED")
 
-    def test_someone_who_was_not_copied_is_still_not_matched(self, session_factory, su):
-        w = cc_world(su)
+    def test_someone_who_was_not_copied_follows_the_participant_setting(
+        self, session_factory, su
+    ):
+        """I-109: they quote our Message-ID, so the reply is linked."""
+        w = cc_world(su, stop_on_participant_reply=False)
         result, _ = run_sync(
             session_factory,
             w,
             [page(reply_message("in-x", sender="other@client.test"))],
         )
-        assert result.replies_matched == 0
+        assert result.replies_matched == 1
         assert lead_state(su, w) == ("ACTIVE", None)

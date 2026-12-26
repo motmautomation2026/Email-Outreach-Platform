@@ -32,6 +32,12 @@ _DSN_SUBJECT_MARKERS = (
     "delivery has failed",
 )
 
+# Notices with no parseable report. A person answering one starts with "Re:".
+_NOTICE_SENDER_RE = re.compile(
+    r"^(?:mailer[-_.]?daemon|mail[-_.]?daemon|mdaemon|postmaster)(?![a-z0-9])", re.I
+)
+_NOTICE_SUBJECT_RE = re.compile(r"^\s*(?:warning:.*\buser unknown\b|expired:\s*\S)", re.I)
+
 _FINAL_RECIPIENT_RE = re.compile(
     r"(?im)^\s*(?:Final|Original)-Recipient:\s*(?:rfc822\s*;)?\s*<?([^\s<>;,]+@[^\s<>;,]+)>?"
 )
@@ -78,6 +84,18 @@ def looks_like_delivery_report(
         headers.get("auto-submitted", "").lower() not in ("", "no")
         or sender.startswith(("microsoftexchange", "no-reply@", "noreply@"))
     )
+
+
+def is_delivery_notice(
+    *, from_address: str, subject: str, in_reply_to: str | None
+) -> bool:
+    """A mail system's notice rather than a person's reply (I-109): sent by a
+    mailer-daemon style address, or "Warning: x@y - User unknown!" / "Expired:
+    <our subject>" that answers no email. It names no failed recipient reliably,
+    so it is only kept from counting as a reply, never used as a bounce."""
+    if _NOTICE_SENDER_RE.match((from_address or "").strip()):
+        return True
+    return not in_reply_to and bool(_NOTICE_SUBJECT_RE.match(subject or ""))
 
 
 def _classify(status_class: str | None, subcode: str | None, action: str | None) -> str:

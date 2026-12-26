@@ -229,3 +229,43 @@ class TestMessageIdNormalization:
     def test_sql_expression_per_dialect(self) -> None:
         assert sql_normalized_message_id("m.x", sqlite=True) == "LOWER(TRIM(m.x, '<> '))"
         assert sql_normalized_message_id("m.x", sqlite=False) == "LOWER(BTRIM(m.x, '<> '))"
+
+
+class TestDeliveryNotices:
+    """I-109: production samples that were stored as human replies."""
+
+    @pytest.mark.parametrize(
+        ("subject", "sender", "in_reply_to", "expected"),
+        [
+            ("Warning: x@y - User unknown!", "support@y.test", None, "AUTOMATED"),
+            ("Expired: An Additional Source for Industrial Ball Valves", "info@y.test", None, "AUTOMATED"),
+            ("Warning: x@y - User unknown!", "MAILER-DAEMON-01@y.test", "<sent-1@acme.test>", "AUTOMATED"),
+            ("Message status", "mail-daemon@y.test", None, "AUTOMATED"),
+            # People.
+            ("Re: An Additional Source for Industrial Ball Valves", "buyer@y.test", None, "HUMAN_REPLY"),
+            ("Re: Warning: x@y - User unknown!", "buyer@y.test", None, "HUMAN_REPLY"),
+            ("Expired: your offer?", "buyer@y.test", "<sent-1@acme.test>", "HUMAN_REPLY"),
+            ("Warning: we are closed on Friday", "buyer@y.test", None, "HUMAN_REPLY"),
+            ("Hello", "postmasterson@y.test", None, "HUMAN_REPLY"),
+        ],
+    )
+    def test_classification(self, subject, sender, in_reply_to, expected) -> None:
+        message = ProviderInboundMessage(
+            provider_message_id="n-1",
+            from_address=sender,
+            subject=subject,
+            in_reply_to=in_reply_to,
+            body_text="Details below.",
+            received_at=datetime.now(UTC),
+        )
+        assert normalize_inbound_message(message, provider="GMAIL").classification == expected
+
+    def test_a_postmaster_receipt_that_is_no_bounce_is_automated(self) -> None:
+        message = ProviderInboundMessage(
+            provider_message_id="n-2",
+            from_address="postmaster@y.test",
+            subject="Delivered",
+            body_text="Status 2.0.0",
+            received_at=datetime.now(UTC),
+        )
+        assert normalize_inbound_message(message, provider="GMAIL").classification == "AUTOMATED"

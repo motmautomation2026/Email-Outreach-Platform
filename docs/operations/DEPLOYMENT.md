@@ -994,6 +994,24 @@ pages against it and prints requests, round trips and times. Independent reads o
 through `read_together` (`backend/app/db/read_together.py`), which sends them in one round trip;
 `backend/tests/test_page_round_trips_real_db.py` caps the round trips of the main endpoints.
 
+### Backfill reply matching (I-109, December 2026)
+
+Links stored replies that quote our emails but were left UNRESOLVED, and stops counting delivery
+notices as replies. The new worker-sync applies the same matching to recent rows by itself, which
+can stop active sequences, so build it, review the dry run, apply, and only then start it. It uses
+the `postgres` login in `DATABASE_URL`. The output contains senders and subjects.
+
+```bash
+docker compose build worker-sync
+run() { docker compose run --rm --no-deps -v "$PWD/backend/scripts/i109_reply_backfill.py:/tmp/i109.py:ro" worker-sync python /tmp/i109.py "$@"; }
+run            # dry run, changes nothing
+run --apply
+docker compose up -d worker-sync
+```
+
+`stops_active=1` marks a sequence that will stop. `sequence_stopped_by_it=True` marks a lead whose
+sequence a notice had wrongly stopped; the script does not restart it.
+
 ### Clean up a flooded audit table
 
 Once an hour the scheduler counts the last 24 hours of `audit_events` per action and logs

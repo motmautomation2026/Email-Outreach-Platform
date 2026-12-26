@@ -1214,7 +1214,10 @@ class ReplyRepository:
         mailbox_id: UUID,
         limit: int = 50,
     ) -> list[dict[str, Any]]:
-        """Find UNRESOLVED inbound messages for the periodic reconciliation sweep."""
+        """Find UNRESOLVED inbound messages for the periodic reconciliation sweep.
+
+        Newest first: mail that never matches stays UNRESOLVED, and oldest first
+        would give every run the same rows once there are `limit` of them."""
         _safe_set_role(self.session, "app_worker_sync")
         _safe_set_workspace(self.session, workspace_id)
 
@@ -1231,7 +1234,7 @@ class ReplyRepository:
             WHERE im.workspace_id = :ws AND im.mailbox_id = :mbid
               AND im.association_status = 'UNRESOLVED'
               AND im.classification <> 'BOUNCE'
-            ORDER BY im.observed_at ASC
+            ORDER BY im.observed_at DESC
             LIMIT :limit
             """
         )
@@ -1240,6 +1243,20 @@ class ReplyRepository:
             {"ws": str(workspace_id), "mbid": str(mailbox_id), "limit": limit},
         ).mappings().all()
         return [dict(r) for r in rows]
+
+    def mark_inbound_message_automated(
+        self, *, workspace_id: UUID, inbound_message_id: UUID
+    ) -> None:
+        """Runs as app_worker_general: the sync role may not change classification."""
+        _safe_set_role(self.session, "app_worker_general")
+        _safe_set_workspace(self.session, workspace_id)
+        self.session.execute(
+            text(
+                "UPDATE public.inbound_messages SET classification = 'AUTOMATED' "
+                "WHERE workspace_id = :ws AND id = :id"
+            ),
+            {"ws": str(workspace_id), "id": str(inbound_message_id)},
+        )
 
     def mark_inbound_message_matched(
         self,

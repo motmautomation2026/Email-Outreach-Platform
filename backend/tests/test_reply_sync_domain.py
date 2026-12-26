@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
@@ -238,10 +239,10 @@ class TestReplyMatcher:
         )
         assert result.matched_candidate.confidence == ReplyConfidence.MEDIUM.value
 
-    def test_sender_mismatch_prevents_match(
+    def test_another_sender_matches_only_by_message_id(
         self, outbound_candidate: OutboundMessageCandidate
     ) -> None:
-        # Inbound references the outbound message RFC ID, but comes from an unrelated sender
+        # Only someone who received the email can quote its Message-ID (I-109).
         inbound = NormalizedInboundMessage(
             provider="GMAIL",
             provider_message_id="in_4",
@@ -249,7 +250,7 @@ class TestReplyMatcher:
             rfc_message_id="<inbound4@random.com>",
             in_reply_to="<outbound-step1@platform.com>",
             references=["<outbound-step1@platform.com>"],
-            from_address="unrelated_attacker@random.com",
+            from_address="colleague@random.com",
             from_name="Random",
             to_addresses=["rep@outreach.com"],
             cc_addresses=[],
@@ -259,6 +260,12 @@ class TestReplyMatcher:
             content_html=None,
             received_at=datetime.now(UTC),
         )
+        quoted = ReplyMatcher.match(inbound, [outbound_candidate]).matched_candidate
+        assert quoted is not None
+        assert (quoted.evidence_type, quoted.confidence) == ("RFC_HEADER_OTHER_SENDER", "MEDIUM")
+
+        # The same provider thread without the Message-ID proves nothing.
+        inbound = replace(inbound, in_reply_to=None, references=[])
         result = ReplyMatcher.match(inbound, [outbound_candidate])
         assert result.is_matched is False
         assert result.association_status == "UNRESOLVED"
