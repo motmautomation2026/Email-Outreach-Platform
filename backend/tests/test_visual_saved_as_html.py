@@ -45,3 +45,14 @@ def test_the_saved_body_passes_the_sanitizer_unchanged() -> None:
 def test_saving_again_changes_nothing() -> None:
     # An HTML step is sent as written, and the saved form is already final.
     assert _render(SAVED, "VISUAL") == _render(SAVED, "HTML")
+
+
+def test_a_resized_image_is_sent_at_its_new_width() -> None:
+    # I-107: under 200 px too, where the block-image step takes it for an icon.
+    body = (
+        '<p><img src="cid:logo-1" alt="dirak logo.png" width="150" '
+        'style="display:block;max-width:100%;height:auto;border:0"></p>'
+    )
+    assert sanitize_email_html(body) == body
+    for mode in ("HTML", "VISUAL"):
+        assert body in _render(body, mode)[0]

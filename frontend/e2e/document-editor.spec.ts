@@ -308,3 +308,69 @@ test("nothing in an email runs in the editor, and edits are still seen", async (
   expect(saved).toContain("<p>Safe text edited</p>");
   expect(saved).toContain("<head><script>"); // kept as written; the server sanitizer is the cleaner
 });
+
+// I-107. A 300x100 picture; the block style is the one inserted images get.
+const LOGO =
+  `<p>Above</p><p><img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='100'%3E%3Crect width='300' height='100' fill='red'/%3E%3C/svg%3E" ` +
+  `alt="dirak logo.png" width="600" style="display:block;max-width:100%;height:auto;border:0"></p><p>Below</p>`;
+
+async function openLogo(page: Page) {
+  const dialog = await openStep2(page);
+  await dialog.getByRole("button", { name: "Code view" }).click();
+  await dialog.getByLabel("HTML source").fill(LOGO);
+  await dialog.getByRole("button", { name: "Back to the editor" }).click();
+  const img = dialog.frameLocator('iframe[title="Email body"]').locator("img");
+  await img.click();
+  return { dialog, img };
+}
+
+const savedWidth = async () => Number(/<img[^>]* width="(\d+)"/.exec((await lastSavedBody()).email_body_html)?.[1]);
+
+test("an image resized with the handle keeps its size: save, reopen, preview (I-107)", async ({ page }) => {
+  const { dialog, img } = await openLogo(page);
+  const start = (await img.boundingBox())!.width;
+  const grip = (await dialog.getByTitle("Drag to resize").boundingBox())!;
+  const x = grip.x + grip.width / 2;
+  const y = grip.y + grip.height / 2;
+  // Real mouse events over CDP: page.mouse hangs when it drags over a frame
+  // that runs no scripts.
+  const cdp = await page.context().newCDPSession(page);
+  const mouse = (type: "mousePressed" | "mouseMoved" | "mouseReleased", dx: number, dy: number) =>
+    cdp.send("Input.dispatchMouseEvent", {
+      type, x: x + dx, y: y + dy, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount: 1,
+    });
+  await mouse("mousePressed", 0, 0);
+  // Fast, like a hand: the pointer leaves the handle and is over the email.
+  await mouse("mouseMoved", -5, 0);
+  await mouse("mouseMoved", -150, -40);
+  await mouse("mouseMoved", -300, -80);
+  await mouse("mouseReleased", -300, -80);
+  const width = Math.round(start - 300);
+  expect(Math.abs((await img.boundingBox())!.width - width)).toBeLessThanOrEqual(1);
+  await save(dialog); // the pointer crosses the page on its way to Save
+  expect(Math.abs((await savedWidth()) - width)).toBeLessThanOrEqual(1);
+  const saved = (await lastSavedBody()).email_body_html;
+  expect(saved).toBe(LOGO.replace('width="600"', `width="${await savedWidth()}"`));
+
+  await page.getByRole("article", { name: "Step 2: Email" }).getByRole("button", { name: /edit/i }).click();
+  const again = page.getByRole("dialog");
+  await again.getByRole("button", { name: "Preview", exact: true }).click();
+  for (const title of ["Email body", "Email preview"]) {
+    const box = async () => (await again.frameLocator(`iframe[title="${title}"]`).locator("img").boundingBox())?.width;
+    await expect.poll(box).toBe(await savedWidth());
+  }
+});
+
+test("image size presets and a typed width are saved, in proportion (I-107)", async ({ page }) => {
+  const { dialog, img } = await openLogo(page);
+  const sizes = dialog.getByRole("group", { name: "Image size" });
+  for (const [name, width] of [["Small", 150], ["Original", 300], ["Medium", 300], ["Small", 150]] as const) {
+    await sizes.getByRole("button", { name }).click();
+    const box = (await img.boundingBox())!;
+    expect([Math.round(box.width), Math.round(box.height)]).toEqual([width, width / 3]);
+  }
+  // Typed, then straight to Save without Enter.
+  await sizes.getByLabel("Width in pixels").fill("210");
+  await save(dialog);
+  expect((await lastSavedBody()).email_body_html).toBe(LOGO.replace('width="600"', 'width="210"'));
+});

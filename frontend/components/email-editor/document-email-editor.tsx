@@ -43,10 +43,11 @@ import {
   normalizeLinkUrl,
 } from "@/components/email-editor/email-html";
 import {
+  clampWidth,
   EMAIL_ICON_MAX_WIDTH,
-  EMAIL_IMAGE_DEFAULT_WIDTH,
   EMAIL_IMAGE_MAX_WIDTH,
   EMAIL_IMAGE_MIN_WIDTH,
+  setImageWidth,
 } from "@/components/email-editor/email-image";
 import { EmojiPicker } from "@/components/email-editor/emoji-picker";
 import { HtmlCodeEditor } from "@/components/email-editor/html-code-editor";
@@ -54,6 +55,7 @@ import {
   emailBaseCss,
   encodeText,
   loadEmail,
+  SELECTED_ATTR,
   serializeEmail,
   showImages,
   type EmailSession,
@@ -67,6 +69,12 @@ export const UNSUBSCRIBE_LINK_HTML = '<a href="{{unsubscribe_link}}">Unsubscribe
 // Inserted images are blocks, styled when inserted (I-99), so nothing depends
 // on a send-time transform.
 const BLOCK_IMAGE_STYLE = "display:block;max-width:100%;height:auto;border:0";
+const LOGO_MAX_WIDTH = 200;
+const IMAGE_PRESETS = [
+  ["Small", 150],
+  ["Medium", 300],
+  ["Large", 600],
+] as const;
 // Typing never waits for a save: the body is serialized once typing pauses
 // and when the editor loses focus (before a click on Save lands).
 const COMMIT_DELAY_MS = 250;
@@ -98,7 +106,7 @@ const EDITOR_CSS = `
 body{min-height:calc(100vh - 32px)}
 body:focus{outline:none}
 p:not(:has(*)){min-height:1lh}
-img[data-outly-selected]{outline:2px solid #4f46e5;outline-offset:1px}
+img[${SELECTED_ATTR}]{outline:2px solid #4f46e5;outline-offset:1px}
 `;
 
 type Props = {
@@ -193,6 +201,62 @@ function PopoverTool({
     >
       {children}
     </Popover>
+  );
+}
+
+const shownImageWidth = (img: HTMLImageElement) =>
+  Number(img.getAttribute("width")) || Math.round(img.getBoundingClientRect().width);
+
+function ImageSizeBar({ image, onResize }: { image: HTMLImageElement; onResize: (width: number) => void }) {
+  const width = shownImageWidth(image);
+  const [text, setText] = React.useState(String(width));
+  React.useEffect(() => setText(String(width)), [image, width]);
+  const apply = () => {
+    if (text === String(width)) return;
+    const typed = Number.parseInt(text, 10);
+    const next = typed > 0 ? clampWidth(typed) : width;
+    setText(String(next));
+    if (next !== width) onResize(next);
+  };
+  // 1 is the placeholder of an upload whose display URL has not arrived.
+  const presets = [...IMAGE_PRESETS, ["Original", image.naturalWidth] as const];
+  return (
+    <div
+      role="group"
+      aria-label="Image size"
+      className="flex flex-wrap items-center gap-1 border-t border-slate-200 px-3 py-1.5 text-xs text-slate-600"
+    >
+      <span className="mr-1">Image size</span>
+      {presets.map(([label, size]) => (
+        <button
+          key={label}
+          type="button"
+          disabled={size <= 1}
+          aria-pressed={clampWidth(size) === width}
+          title={size > 1 ? `${clampWidth(size)} px wide` : undefined}
+          onClick={() => onResize(size)}
+          className="h-7 rounded-md px-2 font-medium hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-600 disabled:opacity-40 aria-pressed:bg-brand-50 aria-pressed:text-brand-700"
+        >
+          {label}
+        </button>
+      ))}
+      <input
+        type="number"
+        aria-label="Width in pixels"
+        min={EMAIL_IMAGE_MIN_WIDTH}
+        max={EMAIL_IMAGE_MAX_WIDTH}
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        onBlur={apply}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter") return;
+          event.preventDefault();
+          apply();
+        }}
+        className="h-7 w-16 rounded-md border border-slate-200 px-1.5"
+      />
+      px
+    </div>
   );
 }
 
@@ -539,10 +603,10 @@ export const DocumentEmailEditor = React.forwardRef<EmailBodyEditorHandle, Props
 
     function selectImage(img: HTMLImageElement) {
       const d = img.ownerDocument;
-      for (const other of Array.from(d.querySelectorAll("img[data-outly-selected]"))) {
-        other.removeAttribute("data-outly-selected");
+      for (const other of Array.from(d.querySelectorAll(`img[${SELECTED_ATTR}]`))) {
+        other.removeAttribute(SELECTED_ATTR);
       }
-      img.setAttribute("data-outly-selected", "");
+      img.setAttribute(SELECTED_ATTR, "");
       const range = d.createRange();
       range.selectNode(img); // Delete / Backspace removes it
       const sel = d.getSelection();
@@ -553,35 +617,41 @@ export const DocumentEmailEditor = React.forwardRef<EmailBodyEditorHandle, Props
 
     React.useEffect(() => {
       if (image) return;
-      for (const img of Array.from(doc()?.querySelectorAll("img[data-outly-selected]") ?? [])) {
-        img.removeAttribute("data-outly-selected");
+      for (const img of Array.from(doc()?.querySelectorAll(`img[${SELECTED_ATTR}]`) ?? [])) {
+        img.removeAttribute(SELECTED_ATTR);
       }
     }, [image]);
+
+    function resizeImage(next: number) {
+      if (!image) return;
+      setImageWidth(image, next);
+      setLayoutTick((n) => n + 1);
+      commit();
+    }
 
     function startResize(event: React.PointerEvent) {
       if (!image) return;
       event.preventDefault();
+      const grip = event.currentTarget;
       const startX = event.clientX;
       const startWidth = image.getBoundingClientRect().width || Number(image.getAttribute("width")) || 240;
-      const ratio =
-        image.hasAttribute("height") && Number(image.getAttribute("width")) > 0
-          ? Number(image.getAttribute("height")) / Number(image.getAttribute("width"))
-          : null;
-      const move = (e: PointerEvent) => {
-        const next = Math.round(
-          Math.min(EMAIL_IMAGE_MAX_WIDTH, Math.max(EMAIL_IMAGE_MIN_WIDTH, startWidth + e.clientX - startX)),
-        );
-        image.setAttribute("width", String(next));
-        if (ratio !== null) image.setAttribute("height", String(Math.round(next * ratio)));
+      const move = (e: Event) => {
+        setImageWidth(image, startWidth + (e as PointerEvent).clientX - startX);
         setLayoutTick((n) => n + 1);
       };
-      const up = () => {
-        window.removeEventListener("pointermove", move);
-        window.removeEventListener("pointerup", up);
-        commit();
-      };
-      window.addEventListener("pointermove", move);
-      window.addEventListener("pointerup", up);
+      // Captured (I-107): over the iframe this page gets no pointer events, so
+      // the release was missed and the drag went on, up to 600 px, on the way
+      // to Save. Losing the capture is the one end of every drag.
+      grip.setPointerCapture(event.pointerId);
+      grip.addEventListener("pointermove", move);
+      grip.addEventListener(
+        "lostpointercapture",
+        () => {
+          grip.removeEventListener("pointermove", move);
+          commit();
+        },
+        { once: true },
+      );
     }
 
     React.useImperativeHandle(
@@ -590,7 +660,9 @@ export const DocumentEmailEditor = React.forwardRef<EmailBodyEditorHandle, Props
         insertImage(contentId, alt, displayUrl, naturalWidth) {
           if (readOnlyRef.current) return;
           const icon = naturalWidth !== undefined && naturalWidth < EMAIL_ICON_MAX_WIDTH;
-          const w = String(icon ? naturalWidth : EMAIL_IMAGE_DEFAULT_WIDTH);
+          // Its own size, up to 600 px, or 200 px for a logo (I-107).
+          const max = /logo/i.test(alt) ? LOGO_MAX_WIDTH : EMAIL_IMAGE_MAX_WIDTH;
+          const w = String(Math.min(naturalWidth ?? max, max));
           const attrs = `alt="${escapeAttr(alt)}" width="${w}"${icon ? "" : ` style="${BLOCK_IMAGE_STYLE}"`}`;
           if (codeView) {
             const tag = `<img src="cid:${contentId}" ${attrs}>`;
@@ -670,7 +742,7 @@ export const DocumentEmailEditor = React.forwardRef<EmailBodyEditorHandle, Props
               <span
                 title="Drag to resize"
                 onPointerDown={startResize}
-                className="pointer-events-auto absolute -bottom-1.5 -right-1.5 h-3 w-3 cursor-nwse-resize rounded-sm border border-white bg-brand-600"
+                className="pointer-events-auto absolute -bottom-1.5 -right-1.5 h-3 w-3 touch-none cursor-nwse-resize rounded-sm border border-white bg-brand-600"
               />
             </div>
           ) : null}
@@ -696,6 +768,7 @@ export const DocumentEmailEditor = React.forwardRef<EmailBodyEditorHandle, Props
             />
           ) : null}
         </div>
+        {image && !disabled ? <ImageSizeBar image={image} onResize={resizeImage} /> : null}
         {undoClean !== null ? (
           <p className="flex items-center gap-2 border-t border-slate-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-800">
             HTML cleaned.

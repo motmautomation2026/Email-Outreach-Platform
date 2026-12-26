@@ -52,8 +52,27 @@ function parseWidth(value: unknown): number | null {
   return Number.isFinite(parsed) && parsed > 0 && !String(value).includes("%") ? parsed : null;
 }
 
-function clampWidth(width: number): number {
+export function clampWidth(width: number): number {
   return Math.min(EMAIL_IMAGE_MAX_WIDTH, Math.max(EMAIL_IMAGE_MIN_WIDTH, Math.round(width)));
+}
+
+// The width attribute is the one source of an image's size (I-107): a height
+// attribute or CSS sizes (which would win over it) go, and it still shrinks on
+// a phone. The style is edited as text: the CSSOM rewrites colours and drops
+// mso-* declarations.
+export function setImageWidth(img: HTMLImageElement, width: number) {
+  const kept = (img.getAttribute("style") ?? "").split(";").filter((part) => {
+    const [name, value = ""] = part.split(":").map((text) => text.trim().toLowerCase());
+    if (name === "max-width") return value === "100%";
+    if (name === "height") return value === "auto";
+    return name && !/^(?:width|min-width|min-height|max-height)$/.test(name);
+  });
+  for (const rule of ["max-width:100%", "height:auto"]) {
+    if (!kept.some((part) => part.replace(/\s/g, "").toLowerCase() === rule)) kept.push(rule);
+  }
+  img.setAttribute("style", kept.join(";"));
+  img.removeAttribute("height");
+  img.setAttribute("width", String(clampWidth(width)));
 }
 
 export const EmailImage = Node.create({

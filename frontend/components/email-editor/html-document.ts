@@ -31,6 +31,8 @@ const BODY_CLOSE = /<\/body\s*>/gi;
 const IMAGE_PLACEHOLDER =
   "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 const CID_ATTR = "data-outly-cid";
+// Marks the image selected in the editor; never part of the saved HTML.
+export const SELECTED_ATTR = "data-outly-selected";
 
 export type SplitDocument = { prefix: string; inner: string; suffix: string };
 
@@ -115,6 +117,7 @@ export function structureKey(root: Node): string {
         const cid = el.hasAttribute(CID_ATTR);
         parts.push(`<${el.tagName}`);
         for (const attr of Array.from(el.attributes)) {
+          if (attr.name === SELECTED_ATTR) continue;
           if (cid && (attr.name === "src" || attr.name === CID_ATTR)) continue;
           parts.push(` ${attr.name}="${attr.value}"`);
         }
@@ -194,6 +197,7 @@ export function serializeBody(body: HTMLElement): string {
     img.setAttribute("src", `cid:${img.getAttribute(CID_ATTR)}`);
     img.removeAttribute(CID_ATTR);
   }
+  for (const el of Array.from(copy.querySelectorAll(`[${SELECTED_ATTR}]`))) el.removeAttribute(SELECTED_ATTR);
   return copy.innerHTML.replace(DOWNLEVEL_COMMENT, "<![$1]>");
 }
 

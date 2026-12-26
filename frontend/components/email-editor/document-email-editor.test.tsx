@@ -283,10 +283,74 @@ describe("DocumentEmailEditor", () => {
     caretAfter(doc, "Before");
     act(() => ref.current!.insertImage("img-1@outly", "photo.jpg", "https://signed.example/a?t=1", 1600));
     expect(last()).toBe(
-      '<p>Before</p><p><img src="cid:img-1@outly" alt="photo.jpg" width="240" style="display:block;max-width:100%;height:auto;border:0"></p>',
+      '<p>Before</p><p><img src="cid:img-1@outly" alt="photo.jpg" width="600" style="display:block;max-width:100%;height:auto;border:0"></p>',
     );
     // The editor shows the display URL.
     expect(doc.body.querySelector("img")!.getAttribute("src")).toBe("https://signed.example/a?t=1");
+  });
+
+  it.each([
+    ["dirak logo.png", 1200, 200], // a logo: at most 200
+    ["Logo.png", 150, 150],
+    ["Logo.png", undefined, 200],
+    ["badge.png", 180, 180], // small: its own size
+    ["photo.jpg", undefined, 600],
+  ])("inserts %s (%s px wide) at %i px (I-107)", (name, natural, width) => {
+    const { ref, last } = setup("<p>Hi</p>");
+    act(() => ref.current!.insertImage("img-1@outly", name, undefined, natural));
+    expect(last()).toContain(`width="${width}" style="display:block;max-width:100%;height:auto;border:0"`);
+  });
+
+  const BLOCK = "display:block;max-width:100%;height:auto;border:0";
+  const picture = (attrs: string) => `<p>Hi</p><p><img src="https://e.com/a.png" alt="a" ${attrs}></p>`;
+
+  it("saves a handle drag as the width (I-107)", () => {
+    const { doc, last, onChange } = setup(picture(`width="600" style="${BLOCK}"`));
+    fireEvent.click(doc.querySelector("img")!);
+    const grip = screen.getByTitle("Drag to resize");
+    grip.setPointerCapture = vi.fn(); // not in jsdom
+    fireEvent(grip, new MouseEvent("pointerdown", { clientX: 600, bubbles: true }));
+    expect(grip.setPointerCapture).toHaveBeenCalled();
+    fireEvent(grip, new MouseEvent("pointermove", { clientX: 250, bubbles: true }));
+    fireEvent(grip, new Event("lostpointercapture"));
+    expect(last()).toBe(picture(`width="250" style="${BLOCK}"`));
+    // Released: moving on (to Save) changes nothing.
+    fireEvent(grip, new MouseEvent("pointermove", { clientX: 900, bubbles: true }));
+    fireEvent.blur(doc.defaultView!);
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves size presets and a typed width, limited to 24-600 px (I-107)", () => {
+    const { doc, last, onChange } = setup(picture(`width="600" style="${BLOCK}"`));
+    expect(screen.queryByRole("group", { name: "Image size" })).toBeNull();
+    fireEvent.click(doc.querySelector("img")!);
+    const field = screen.getByLabelText("Width in pixels") as HTMLInputElement;
+    fireEvent.blur(field);
+    fireEvent.blur(doc.defaultView!); // selecting is not an edit
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Original" })).toBeDisabled(); // not loaded
+    fireEvent.click(screen.getByRole("button", { name: "Small" }));
+    expect(last()).toBe(picture(`width="150" style="${BLOCK}"`));
+    expect(field.value).toBe("150");
+    fireEvent.change(field, { target: { value: "210" } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(last()).toBe(picture(`width="210" style="${BLOCK}"`));
+    fireEvent.change(field, { target: { value: "5000" } });
+    fireEvent.blur(field);
+    expect(last()).toBe(picture(`width="600" style="${BLOCK}"`));
+    Object.defineProperty(doc.querySelector("img")!, "naturalWidth", { value: 320 });
+    fireEvent.click(screen.getByRole("button", { name: "Medium" }));
+    fireEvent.click(screen.getByRole("button", { name: "Original" }));
+    expect(last()).toBe(picture(`width="320" style="${BLOCK}"`));
+  });
+
+  it("a new width replaces sizes in the style and the height attribute (I-107)", () => {
+    const { doc, last } = setup(
+      picture('width="600" height="200" style="width: 600px; Height:200px; max-width:500px; mso-x:1; color:#ff0000"'),
+    );
+    fireEvent.click(doc.querySelector("img")!);
+    fireEvent.click(screen.getByRole("button", { name: "Medium" }));
+    expect(last()).toBe(picture('width="300" style=" mso-x:1; color:#ff0000;max-width:100%;height:auto"'));
   });
 
   it("inserts an icon in line at its own width", () => {
