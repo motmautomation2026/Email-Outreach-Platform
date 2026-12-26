@@ -109,6 +109,8 @@ Implementation notes: neither a participant bounce nor an unattributed one write
 
 `ReplyMatcher` corroborates a sender that equals the destination **or** is in the matched attempt's CC/BCC lists, so a participant's reply threads into the lead's conversation. New campaign setting `campaigns.stop_on_participant_reply` (boolean, default **true**): a qualifying participant reply stops the lead's sequence like the lead's own reply; when false it is linked and shown but does not stop (the same mechanism that keeps auto-replies from stopping). Existing campaigns are unaffected: they have no participants.
 
+Extended 2026-12-26 (I-109, approved by the owner): the setting also governs a reply from an address that was not copied but quotes our Message-ID (alias, colleague, forward). See [REPLY_SYNC](../architecture/REPLY_SYNC.md).
+
 ### D11 Paused edits and the frozen sequence
 
 CC/BCC is content. Step columns follow the existing guard (content columns may change on a PAUSED campaign's frozen steps; `email_cc_mode` is content, not structure). Campaign-level columns are editable in DRAFT and PAUSED only — enforced in the service and in `app_guard_campaign_snapshot`. Not-yet-sent messages are re-rendered by the existing post-resume reconcile, which also refreshes their CC/BCC. `compute_sequence_content_digest` and `compute_approval_digest` include CC/BCC only when set.
