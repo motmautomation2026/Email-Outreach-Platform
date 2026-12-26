@@ -959,12 +959,36 @@ starts.
 
 Every backend and worker process keeps its own connection pool, and all of them connect through the Supabase **Session pooler** (port 5432), which only allows as many simultaneous clients as its **Pool size** (Supabase dashboard -> Database -> Connection pooling; often 15). Anything beyond that is refused (`MaxClientsInSessionMode: max clients reached`) and the request fails. **A local dev stack that uses the same Supabase project counts against the same limit.**
 
-- The API pool is `DB_POOL_SIZE` + `DB_MAX_OVERFLOW` from `.env` (default 3 + 3). Up to `DB_POOL_SIZE` connections stay open (and hold pooler slots) when idle; the overflow is closed again after a burst. A connection older than 5 minutes is replaced at its next checkout (`pool_recycle`), so a stale one does not live on, but this does not free idle slots.
+- The API pool is `DB_POOL_SIZE` + `DB_MAX_OVERFLOW` from `.env` (default 3 + 3). Up to `DB_POOL_SIZE` connections stay open (and hold pooler slots) when idle; the overflow is closed again after a burst. The backend opens its `DB_POOL_SIZE` connections at startup. A connection older than 30 minutes is replaced at its next checkout (`pool_recycle`), which does not free idle slots. There is no ping before use (it cost a round trip on every request): a connection the pooler closed is noticed locally at checkout and replaced, and one that dies unnoticed is retried once when the request starts.
 - There are ten worker processes: worker-general 2, worker-send 2, worker-personalization 2 (its own `--concurrency=2`), worker-events 1, worker-sync 1, rate-controller 1, scheduler 1. Each Celery `--concurrency` slot is its own process with its own pool. By default `docker-compose.yml` sets them to `WORKER_DB_POOL_SIZE=0`: no idle connection, one is opened per use and closed on release, so a worker holds a pooler slot only while working. Before this, one idle connection each took 9 of 15 slots and the API could not open its own (`EMAXCONNSESSION`, confirmed in the production log on 2026-10-01).
 - Keep (API `DB_POOL_SIZE` + `DB_MAX_OVERFLOW` + connections active in workers + local dev) at or below the pooler Pool size. Raising the Pool size in Supabase is the simplest fix; otherwise lower the API's `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` further (requests hold a connection for milliseconds).
 - When the database is unreachable, the API answers `503 service_unavailable` (with `Retry-After`) instead of a generic 500, and the web app retries reads automatically. The backend log line `Database temporarily unavailable: type=... sqlstate=... detail=... pool=...` names the cause: `QueuePool limit` (not enough connections in this process), `MaxClients` (pooler limit reached), `SSL connection`/`server closed` (connection dropped).
 - Any process (API, workers, scheduler, rate-controller) that cannot open a database connection logs one line, `DB_CONNECT_FAILED reason=... type=... sqlstate=... detail=...`, where `reason` is `pooler_max_clients` (pooler full, `EMAXCONNSESSION`), `connect_timeout`, `connection_refused` or `connect_failed`. Find them with `docker compose logs --since 1h | grep DB_CONNECT_FAILED`. `GET /api/v1/ready` adds `database_connect_failures_15m`, the count per reason across all processes over the last 15 minutes (kept in Redis). It is informational: it does not make `/ready` fail.
 - Moving the app to the Transaction pooler (port 6543) would lift the limit, but it changes how connections behave and is an architecture decision, not a setting.
+
+### Slow pages: measure the database round trips
+
+The server is in Paris and the database in Mumbai, so every round trip between them costs about
+130 ms, whatever the query. The backend logs one line per request, without ids or query strings:
+
+```text
+REQUEST_TIMING method=GET route=/api/v1/workspaces/{workspace_id}/campaigns status=200 total_ms=283 db_ms=268 queries=11 round_trips=2 connects=0
+```
+
+`round_trips` is what to keep low (the COMMIT comes after the response and is not counted).
+`connects` is the number of new database connections the request had to wait for. The same numbers
+are in the `Server-Timing` response header (browser developer tools, Network, Timing). The slowest requests of the last hour:
+
+```bash
+docker compose logs --since 1h --no-log-prefix backend | grep -o 'REQUEST_TIMING.*connects=[0-9]*' \
+  | awk '{for (i=1;i<=NF;i++) if ($i ~ /^total_ms=/) print substr($i,10), $0}' | sort -rn | head -20
+```
+
+To reproduce the distance on a developer machine, `backend/tests/support/latency.py` runs the API
+against a throwaway Postgres 130 ms away, and `frontend/e2e/latency/measure.mjs` opens the main
+pages against it and prints requests, round trips and times. Independent reads of an endpoint go
+through `read_together` (`backend/app/db/read_together.py`), which sends them in one round trip;
+`backend/tests/test_page_round_trips_real_db.py` caps the round trips of the main endpoints.
 
 ### Clean up a flooded audit table
 

@@ -18,6 +18,12 @@ function whole(value: string): number | null {
 
 /** How many emails this mailbox may send, and how far apart. The send path refuses
  * to send from a mailbox with no limit, so an unset limit is called out. */
+/** Also used by the mailbox page, to fetch the limits together with the mailbox. */
+export const mailboxLimitsQuery = (workspaceId: string, mailboxId: string) => ({
+  queryKey: ["workspace", workspaceId, "mailbox", mailboxId, "limits"],
+  queryFn: () => getMailboxLimits(workspaceId, mailboxId),
+});
+
 export function SendingLimitsCard({
   workspaceId,
   mailboxId,
@@ -28,15 +34,13 @@ export function SendingLimitsCard({
   canManage: boolean;
 }) {
   const queryClient = useQueryClient();
-  const queryKey = ["workspace", workspaceId, "mailbox", mailboxId, "limits"];
+  const limitsQuery = mailboxLimitsQuery(workspaceId, mailboxId);
+  const { queryKey } = limitsQuery;
   const [dailyCap, setDailyCap] = useState("");
   const [spacing, setSpacing] = useState("");
   const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
 
-  const query = useQuery({
-    queryKey,
-    queryFn: () => getMailboxLimits(workspaceId, mailboxId),
-  });
+  const query = useQuery(limitsQuery);
   const limits = query.data;
 
   // Fill the form from the server, and again after a save or a refetch.

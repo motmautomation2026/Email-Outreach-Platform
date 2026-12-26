@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -39,11 +39,14 @@ vi.mock("@/lib/mailboxes-api", () => ({
 }));
 
 // The limits card has its own tests (components/mailboxes/sending-limits-card.test.tsx).
+const cards = vi.hoisted(() => ({ limits: vi.fn(async () => null), holds: vi.fn(async () => null) }));
 vi.mock("@/components/mailboxes/sending-limits-card", () => ({
   SendingLimitsCard: () => null,
+  mailboxLimitsQuery: () => ({ queryKey: ["limits"], queryFn: cards.limits }),
 }));
 vi.mock("@/components/mailboxes/safety-holds-card", () => ({
   SafetyHoldsCard: () => null,
+  safetyHoldsQuery: () => ({ queryKey: ["holds"], queryFn: cards.holds }),
 }));
 
 const { useWorkspace } = vi.hoisted(() => ({ useWorkspace: vi.fn() }));
@@ -103,6 +106,17 @@ describe("MailboxDetailClient", () => {
     expect(
       screen.queryByRole("button", { name: /reconnect microsoft/i }),
     ).not.toBeInTheDocument();
+  });
+
+  it("fetches the holds and limits together with the mailbox, not after it", async () => {
+    useWorkspace.mockReturnValue({
+      activeWorkspaceId: "ws-1",
+      activeWorkspace: { role_code: "MEMBER" },
+    });
+    getMailbox.mockReturnValue(new Promise(() => {}));
+    renderWithClient(<MailboxDetailClient mailboxId="mb-1" />);
+    await waitFor(() => expect(cards.holds).toHaveBeenCalledOnce());
+    expect(cards.limits).toHaveBeenCalledOnce();
   });
 
   it("says a mailbox held for bounces is paused, not healthy", async () => {

@@ -12,6 +12,11 @@ from sqlalchemy.orm import Session
 from app.core.auth import AuthenticatedPrincipal, verify_access_token
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.db.api_transaction import (
+    expect_api_transaction,
+    pending_api_transaction,
+    start_api_transaction,
+)
 from app.db.context import set_transaction_context
 from app.db.session import session_scope
 
@@ -25,11 +30,13 @@ def get_db() -> Iterator[Session]:
     (transaction-local user/workspace context) -> COMMIT/ROLLBACK, per the
     contract documented in supabase/migrations/0001_initial.sql. SET LOCAL is
     transaction-scoped, so returning this connection to the pool afterwards
-    cannot leak role or GUC context into the next request.
+    cannot leak role or GUC context into the next request. BEGIN, role and context
+    are sent as one message when the session takes its connection, before any other
+    statement can run (app/db/api_transaction.py).
     """
     settings = Settings.current()
     with session_scope(settings) as session:
-        session.execute(text("SET LOCAL ROLE app_api"))
+        expect_api_transaction(session)
         yield session
 
 
@@ -61,6 +68,9 @@ def get_current_user(
     exists for this identity (self-only INSERT, permitted by the existing
     profiles_api_insert RLS policy) so downstream endpoints can rely on it.
     """
+    if (pending := pending_api_transaction(db)) is not None:
+        pending.user_id = principal.user_id  # sent when the transaction starts
+        return principal
     set_transaction_context(db, user_id=principal.user_id)
     db.execute(
         text("INSERT INTO profiles (id) VALUES (:id) ON CONFLICT (id) DO NOTHING"),
@@ -96,10 +106,15 @@ def get_workspace_context(
     404 (not 403) for both a nonexistent workspace and one the caller is not a
     member of, to avoid disclosing cross-tenant existence.
     """
-    set_transaction_context(db, workspace_id=workspace_id)
-    role_code = db.execute(
-        text("SELECT public.app_current_workspace_role()")
-    ).scalar()
+    if (pending := pending_api_transaction(db)) is not None:
+        pending.workspace_id = workspace_id
+        start_api_transaction(db)
+        role_code = pending.role_code
+    else:
+        set_transaction_context(db, workspace_id=workspace_id)
+        role_code = db.execute(
+            text("SELECT public.app_current_workspace_role()")
+        ).scalar()
     if role_code is None:
         raise AppError("not_found", "Workspace not found", status_code=404)
     return WorkspaceContext(

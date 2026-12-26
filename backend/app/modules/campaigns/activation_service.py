@@ -5,7 +5,6 @@ import json
 import logging
 import uuid
 from datetime import UTC, datetime
-from typing import Any
 from uuid import UUID
 
 from sqlalchemy import RowMapping
@@ -17,6 +16,7 @@ from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.metrics import MetricsRegistry
 from app.core.permissions import has_permission
+from app.db.read_together import read_together
 from app.modules.campaigns.message_rendering import compute_sequence_content_digest
 from app.modules.campaigns.preflight import PreflightService
 from app.modules.campaigns.repository import CampaignRepository
@@ -403,23 +403,34 @@ class CampaignActivationService:
                 enroll=None,
                 render=None,
             )
-        jobs = self.repo.get_planning_jobs(
-            workspace_id=context.workspace_id,
-            campaign_id=campaign_id,
-            activation_id=UUID(str(campaign["activation_id"])),
+        activation_id = UUID(str(campaign["activation_id"]))
+        audience_id = campaign["activated_audience_id"]
+        jobs, failed, enrolled = read_together(
+            self.session,
+            lambda: self.repo.get_planning_jobs(
+                workspace_id=context.workspace_id,
+                campaign_id=campaign_id,
+                activation_id=activation_id,
+            ),
+            lambda: self.repo.list_failed_planning_jobs(
+                workspace_id=context.workspace_id,
+                campaign_id=campaign_id,
+                activation_id=activation_id,
+            ),
+            lambda: (
+                self.repo.count_audience_enrollments(
+                    workspace_id=context.workspace_id,
+                    audience_id=UUID(str(audience_id)),
+                )
+                if audience_id is not None
+                else None
+            ),
         )
         by_phase = {row["phase"]: row for row in jobs}
-        failed = self.repo.list_failed_planning_jobs(
-            workspace_id=context.workspace_id,
-            campaign_id=campaign_id,
-            activation_id=UUID(str(campaign["activation_id"])),
-        )
         return CampaignPlanningOut(
             campaign_id=campaign_id,
             planning_status=campaign["planning_status"],
-            enroll=self._enroll_out(
-                context, by_phase.get("ENROLL"), campaign["activated_audience_id"]
-            ),
+            enroll=self._enroll_out(by_phase.get("ENROLL"), enrolled),
             render=self._job_out(by_phase.get("RENDER")),
             failed_jobs=len(failed),
             failure_reason=failed[0]["error_reason"] if failed else None,
@@ -623,14 +634,11 @@ class CampaignActivationService:
             MetricsRegistry.get().increment("campaign_reconcile_dispatch_failed_total")
 
     def _enroll_out(
-        self, context: WorkspaceContext, row: RowMapping | None, audience_id: Any
+        self, row: RowMapping | None, enrolled: int | None
     ) -> PlanningJobStatusOut | None:
         out = self._job_out(row)
-        if out is None or audience_id is None:
+        if out is None or enrolled is None:
             return out
-        enrolled = self.repo.count_audience_enrollments(
-            workspace_id=context.workspace_id, audience_id=UUID(str(audience_id))
-        )
         return out.model_copy(
             update={"skipped_count": max(out.processed_count - enrolled, 0)}
         )

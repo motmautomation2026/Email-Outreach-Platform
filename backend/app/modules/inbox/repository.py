@@ -3,14 +3,16 @@ from __future__ import annotations
 import base64
 import json
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import RowMapping, text
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
+from app.db.read_together import read_together, scope_statement
 from app.modules.inbox.schemas import (
     ConversationDetail,
     ConversationFilter,
@@ -105,6 +107,14 @@ _CONVERSATION_CAMPAIGN = (
 )
 
 
+def _in_list(
+    workspace_id: UUID, conversation_ids: Sequence[UUID]
+) -> tuple[str, dict[str, str]]:
+    """Placeholders for an IN list, and the parameters with the workspace's."""
+    ids = {f"c{i}": str(cid) for i, cid in enumerate(conversation_ids)}
+    return ", ".join(f":{name}" for name in ids), {"ws": str(workspace_id), **ids}
+
+
 def _quotes_our_message(inbound: str, *, sqlite: bool, purpose: str | None = None) -> str:
     """SQL: the inbound row `inbound` names, in In-Reply-To or References, an
     email this mailbox sent (optionally only of one purpose). The same
@@ -162,7 +172,9 @@ class InboxRepository:
         """Count unread non-archived conversations in the workspace."""
         _safe_set_role(self.session, "app_api")
         _safe_set_workspace(self.session, workspace_id)
+        return self._count_unread(workspace_id)
 
+    def _count_unread(self, workspace_id: UUID) -> int:
         query = text(
             f"""
             SELECT COUNT(*)
@@ -188,9 +200,6 @@ class InboxRepository:
         limit: int = 25,
     ) -> ConversationPage:
         """Retrieve paginated conversations with server-side filters and search."""
-        _safe_set_role(self.session, "app_api")
-        _safe_set_workspace(self.session, workspace_id)
-
         decoded_cursor = decode_inbox_cursor(cursor)
 
         where_clauses = ["c.workspace_id = :ws", _is_reply_conversation(sqlite=self._is_sqlite())]
@@ -287,14 +296,21 @@ class InboxRepository:
             LIMIT :fetch_limit
         """
 
-        rows = self.session.execute(text(sql), params).mappings().all()
+        rows, unread_count = read_together(
+            self.session,
+            lambda: self.session.execute(text(sql), params).mappings().all(),
+            lambda: self._count_unread(workspace_id),
+            scope=scope_statement("app_api", workspace_id),
+        )
 
         has_more = len(rows) > limit
         page_rows = rows[:limit]
+        previews = self._previews(workspace_id, [UUID(str(r["id"])) for r in page_rows])
 
         conv_items: list[ConversationListItem] = []
         for r in page_rows:
             cid = UUID(str(r["id"]))
+            preview = previews[str(cid)]
             latest_act = r["latest_activity_at"]
             if isinstance(latest_act, str):
                 latest_act = datetime.fromisoformat(latest_act)
@@ -317,9 +333,6 @@ class InboxRepository:
 
             is_read = bool(read_at is not None and read_at >= latest_act)
 
-            # Retrieve conversation snippet, participant, and reply status
-            snippet_info = self._get_conversation_preview(workspace_id, cid)
-
             conv_items.append(
                 ConversationListItem(
                     id=cid,
@@ -328,17 +341,18 @@ class InboxRepository:
                     mailbox_provider=str(r["mailbox_provider"] or ""),
                     campaign_id=UUID(str(r["campaign_summary_id"])) if r["campaign_summary_id"] else None,
                     campaign_name=str(r["campaign_name"]) if r["campaign_name"] else None,
-                    subject=snippet_info["subject"],
-                    snippet=snippet_info["snippet"],
+                    subject=preview["subject"],
+                    snippet=preview["snippet"],
                     latest_activity_at=latest_act,
                     is_read=is_read,
                     read_at=read_at,
                     archived_at=archived_at,
-                    participant_email=snippet_info["participant_email"],
-                    participant_name=snippet_info["participant_name"],
-                    reply_status=snippet_info["reply_status"],
-                    message_count=snippet_info["message_count"],
-                    **self._link_tags(workspace_id, cid),
+                    participant_email=preview["participant_email"],
+                    participant_name=preview["participant_name"],
+                    reply_status=preview["reply_status"],
+                    message_count=preview["message_count"],
+                    is_linked=preview["is_linked"],
+                    is_test_reply=preview["is_test_reply"],
                 )
             )
 
@@ -347,8 +361,6 @@ class InboxRepository:
             last_item = conv_items[-1]
             next_cursor = encode_inbox_cursor(last_item.latest_activity_at, last_item.id)
 
-        unread_count = self.count_unread(workspace_id)
-
         return ConversationPage(
             items=conv_items,
             next_cursor=next_cursor,
@@ -356,102 +368,112 @@ class InboxRepository:
             unread_count=unread_count,
         )
 
-    def _link_tags(self, workspace_id: UUID, conversation_id: UUID) -> dict[str, bool]:
-        """is_linked: some reply was matched to a lead's enrollment.
-        is_test_reply: a reply quotes (or is linked to) a Send-test email."""
+    def _link_tags(
+        self, workspace_id: UUID, conversation_ids: Sequence[UUID]
+    ) -> dict[str, dict[str, bool]]:
+        """By conversation id. is_linked: some reply was matched to a lead's
+        enrollment. is_test_reply: a reply quotes (or is linked to) a Send-test email."""
+        placeholders, params = _in_list(workspace_id, conversation_ids)
         sqlite = self._is_sqlite()
-        row = self.session.execute(
+        rows = self.session.execute(
             text(
                 f"""
-                SELECT
-                  EXISTS (SELECT 1 FROM public.inbound_messages lm
-                          WHERE lm.workspace_id = :ws AND lm.conversation_id = :cid
-                            AND lm.association_status = 'MATCHED') AS is_linked,
-                  EXISTS (SELECT 1 FROM public.inbound_messages tim
-                          WHERE tim.workspace_id = :ws AND tim.conversation_id = :cid
-                            AND ({_quotes_our_message("tim", sqlite=sqlite, purpose="CONTROLLED_TEST")}
-                                 OR EXISTS (SELECT 1 FROM public.inbound_outreach_links tl
-                                            JOIN public.messages tm
-                                              ON tm.workspace_id = tl.workspace_id
-                                             AND tm.id = tl.outbound_message_id
-                                            WHERE tl.workspace_id = tim.workspace_id
-                                              AND tl.inbound_message_id = tim.id
-                                              AND tm.purpose = 'CONTROLLED_TEST'))) AS is_test_reply
+                SELECT tim.conversation_id,
+                  MAX(CASE WHEN tim.association_status = 'MATCHED' THEN 1 ELSE 0 END)
+                    AS is_linked,
+                  MAX(CASE WHEN {_quotes_our_message("tim", sqlite=sqlite, purpose="CONTROLLED_TEST")}
+                        OR EXISTS (SELECT 1 FROM public.inbound_outreach_links tl
+                                   JOIN public.messages tm
+                                     ON tm.workspace_id = tl.workspace_id
+                                    AND tm.id = tl.outbound_message_id
+                                   WHERE tl.workspace_id = tim.workspace_id
+                                     AND tl.inbound_message_id = tim.id
+                                     AND tm.purpose = 'CONTROLLED_TEST')
+                      THEN 1 ELSE 0 END) AS is_test_reply
+                FROM public.inbound_messages tim
+                WHERE tim.workspace_id = :ws AND tim.conversation_id IN ({placeholders})
+                GROUP BY tim.conversation_id
                 """
             ),
-            {"ws": str(workspace_id), "cid": str(conversation_id)},
-        ).mappings().one()
-        return {"is_linked": bool(row["is_linked"]), "is_test_reply": bool(row["is_test_reply"])}
+            params,
+        ).mappings()
+        found = {
+            str(row["conversation_id"]): {
+                "is_linked": bool(row["is_linked"]),
+                "is_test_reply": bool(row["is_test_reply"]),
+            }
+            for row in rows
+        }
+        none = {"is_linked": False, "is_test_reply": False}
+        return {str(cid): found.get(str(cid), none) for cid in conversation_ids}
 
-    def _get_conversation_preview(self, workspace_id: UUID, conversation_id: UUID) -> dict[str, Any]:
-        """Fetch latest message snippet, participant, and reply state for list item."""
-        # 1. Latest inbound message
+    def _previews(
+        self, workspace_id: UUID, conversation_ids: Sequence[UUID]
+    ) -> dict[str, dict[str, Any]]:
+        """By conversation id: latest message snippet, participant, and reply state
+        for the list, plus its link tags. One query per kind of row, however many
+        conversations are listed (I-108)."""
+        if not conversation_ids:
+            return {}
+        placeholders, params = _in_list(workspace_id, conversation_ids)
+        # The latest inbound message of each conversation, and how many it has
         inbound_sql = text(
-            """
-            SELECT id, subject, content_text, participants, association_status, received_at
-            FROM public.inbound_messages
-            WHERE workspace_id = :ws AND conversation_id = :cid
-            ORDER BY received_at DESC, id DESC
-            LIMIT 1
-            """
-        )
-        inbound_row = self.session.execute(
-            inbound_sql, {"ws": str(workspace_id), "cid": str(conversation_id)}
-        ).mappings().first()
-
-        # 2. Count messages
-        inbound_count_sql = text(
-            "SELECT COUNT(*) FROM public.inbound_messages WHERE workspace_id = :ws AND conversation_id = :cid"
-        )
-        inbound_count = int(self.session.execute(
-            inbound_count_sql, {"ws": str(workspace_id), "cid": str(conversation_id)}
-        ).scalar() or 0)
-
-        outbound_count_sql = text(
-            """
-            SELECT COUNT(*) FROM public.messages
-            WHERE workspace_id = :ws
-              AND (
-                  conversation_id = :cid
-                  OR id IN (
-                      SELECT outbound_message_id FROM public.inbound_outreach_links
-                      WHERE workspace_id = :ws AND inbound_message_id IN (
-                          SELECT id FROM public.inbound_messages
-                          WHERE workspace_id = :ws AND conversation_id = :cid
-                      )
-                  )
-              )
+            f"""
+            SELECT * FROM (
+              SELECT conversation_id, subject, content_text, participants, association_status,
+                     COUNT(*) OVER (PARTITION BY conversation_id) AS total,
+                     ROW_NUMBER() OVER (PARTITION BY conversation_id
+                                        ORDER BY received_at DESC, id DESC) AS newest
+              FROM public.inbound_messages
+              WHERE workspace_id = :ws AND conversation_id IN ({placeholders})
+            ) latest WHERE newest = 1
             """
         )
-        outbound_count = int(self.session.execute(
-            outbound_count_sql, {"ws": str(workspace_id), "cid": str(conversation_id)}
-        ).scalar() or 0)
-
-        total_count = max(1, inbound_count + outbound_count)
-
-        # 3. Latest outbound message
+        # The same of the emails we sent: in the conversation, or answered by one of its replies
         outbound_sql = text(
-            """
-            SELECT id, content_subject, frozen_destination, frozen_sender_name, created_at
-            FROM public.messages
-            WHERE workspace_id = :ws
-              AND (
-                  conversation_id = :cid
-                  OR id IN (
-                      SELECT outbound_message_id FROM public.inbound_outreach_links
-                      WHERE workspace_id = :ws AND inbound_message_id IN (
-                          SELECT id FROM public.inbound_messages
-                          WHERE workspace_id = :ws AND conversation_id = :cid
-                      )
-                  )
-              )
-            ORDER BY created_at DESC, id DESC
-            LIMIT 1
+            f"""
+            WITH ours AS (
+              SELECT conversation_id, id FROM public.messages
+              WHERE workspace_id = :ws AND conversation_id IN ({placeholders})
+              UNION
+              SELECT im.conversation_id, l.outbound_message_id
+              FROM public.inbound_messages im
+              JOIN public.inbound_outreach_links l
+                ON l.workspace_id = im.workspace_id AND l.inbound_message_id = im.id
+              WHERE im.workspace_id = :ws AND im.conversation_id IN ({placeholders})
+            )
+            SELECT * FROM (
+              SELECT ours.conversation_id, m.content_subject, m.frozen_destination,
+                     m.frozen_sender_name,
+                     COUNT(*) OVER (PARTITION BY ours.conversation_id) AS total,
+                     ROW_NUMBER() OVER (PARTITION BY ours.conversation_id
+                                        ORDER BY m.created_at DESC, m.id DESC) AS newest
+              FROM ours
+              JOIN public.messages m ON m.workspace_id = :ws AND m.id = ours.id
+            ) latest WHERE newest = 1
             """
         )
-        outbound_row = self.session.execute(
-            outbound_sql, {"ws": str(workspace_id), "cid": str(conversation_id)}
-        ).mappings().first()
+        inbound_rows, outbound_rows, tags = read_together(
+            self.session,
+            lambda: self.session.execute(inbound_sql, params).mappings().all(),
+            lambda: self.session.execute(outbound_sql, params).mappings().all(),
+            lambda: self._link_tags(workspace_id, conversation_ids),
+        )
+        inbound = {str(row["conversation_id"]): row for row in inbound_rows}
+        outbound = {str(row["conversation_id"]): row for row in outbound_rows}
+        return {
+            str(cid): {
+                **self._preview(inbound.get(str(cid)), outbound.get(str(cid))),
+                **tags[str(cid)],
+            }
+            for cid in conversation_ids
+        }
+
+    @staticmethod
+    def _preview(
+        inbound_row: RowMapping | None, outbound_row: RowMapping | None
+    ) -> dict[str, Any]:
+        total_count = max(1, sum(int(r["total"]) for r in (inbound_row, outbound_row) if r))
 
         subject = "No Subject"
         snippet = ""
@@ -487,8 +509,7 @@ class InboxRepository:
 
     def get_conversation(self, workspace_id: UUID, conversation_id: UUID) -> ConversationDetail | None:
         """Fetch single conversation with full message thread and metadata."""
-        _safe_set_role(self.session, "app_api")
-        _safe_set_workspace(self.session, workspace_id)
+        ids = {"ws": str(workspace_id), "cid": str(conversation_id)}
 
         conv_sql = text(
             f"""
@@ -503,10 +524,75 @@ class InboxRepository:
             WHERE c.workspace_id = :ws AND c.id = :cid
             """
         )
-        row = self.session.execute(
-            conv_sql, {"ws": str(workspace_id), "cid": str(conversation_id)}
-        ).mappings().first()
+        # Inbound messages
+        inbound_sql = text(
+            """
+            SELECT im.id, im.mailbox_id, im.conversation_id, im.rfc_message_id,
+                   im.participants, im.subject, im.content_text, im.received_at,
+                   im.direction, im.association_status, im.classification,
+                   (SELECT st.position
+                      FROM public.inbound_outreach_links l
+                      JOIN public.messages om
+                        ON om.workspace_id = l.workspace_id AND om.id = l.outbound_message_id
+                      JOIN public.sequence_steps st
+                        ON st.workspace_id = om.workspace_id AND st.id = om.step_id
+                     WHERE l.workspace_id = im.workspace_id AND l.inbound_message_id = im.id
+                       AND l.status = 'CONFIRMED'
+                     LIMIT 1) AS step_position
+            FROM public.inbound_messages im
+            WHERE im.workspace_id = :ws AND im.conversation_id = :cid
+            ORDER BY im.received_at ASC, im.id ASC
+            """
+        )
+        # Outbound messages
+        outbound_sql = text(
+            """
+            SELECT id, mailbox_id, campaign_id, enrollment_id, sequence_id, step_id,
+                   rfc_message_id, content_subject, content_body_html, frozen_destination,
+                   frozen_sender_address, frozen_sender_name, status, accepted_at, created_at,
+                   cc_addresses,
+                   (SELECT st.position FROM public.sequence_steps st
+                     WHERE st.workspace_id = messages.workspace_id
+                       AND st.id = messages.step_id) AS step_position
+            FROM public.messages
+            WHERE workspace_id = :ws
+              AND (
+                  conversation_id = :cid
+                  OR id IN (
+                      SELECT outbound_message_id FROM public.inbound_outreach_links
+                      WHERE workspace_id = :ws AND inbound_message_id IN (
+                          SELECT id FROM public.inbound_messages
+                          WHERE workspace_id = :ws AND conversation_id = :cid
+                      )
+                  )
+              )
+            ORDER BY created_at ASC, id ASC
+            """
+        )
+        lead_sql = text(
+            """
+            SELECT e.lead_id
+            FROM public.inbound_outreach_links l
+            JOIN public.inbound_messages lim
+              ON lim.workspace_id = l.workspace_id AND lim.id = l.inbound_message_id
+            JOIN public.campaign_enrollments e
+              ON e.workspace_id = l.workspace_id AND e.id = l.enrollment_id
+            WHERE l.workspace_id = :ws AND lim.conversation_id = :cid
+              AND l.status = 'CONFIRMED' AND e.lead_id IS NOT NULL
+            ORDER BY l.matched_at DESC
+            LIMIT 1
+            """
+        )
 
+        row, inbound_rows, outbound_rows, lead_row, link_tags = read_together(
+            self.session,
+            lambda: self.session.execute(conv_sql, ids).mappings().first(),
+            lambda: self.session.execute(inbound_sql, ids).mappings().all(),
+            lambda: self.session.execute(outbound_sql, ids).mappings().all(),
+            lambda: self.session.execute(lead_sql, ids).first(),
+            lambda: self._link_tags(workspace_id, [conversation_id]),
+            scope=scope_statement("app_api", workspace_id),
+        )
         if not row:
             return None
 
@@ -540,59 +626,6 @@ class InboxRepository:
                 archived_at = archived_at.replace(tzinfo=UTC)
 
         is_read = bool(read_at is not None and read_at >= latest_act)
-
-        # Inbound messages
-        inbound_sql = text(
-            """
-            SELECT im.id, im.mailbox_id, im.conversation_id, im.rfc_message_id,
-                   im.participants, im.subject, im.content_text, im.received_at,
-                   im.direction, im.association_status, im.classification,
-                   (SELECT st.position
-                      FROM public.inbound_outreach_links l
-                      JOIN public.messages om
-                        ON om.workspace_id = l.workspace_id AND om.id = l.outbound_message_id
-                      JOIN public.sequence_steps st
-                        ON st.workspace_id = om.workspace_id AND st.id = om.step_id
-                     WHERE l.workspace_id = im.workspace_id AND l.inbound_message_id = im.id
-                       AND l.status = 'CONFIRMED'
-                     LIMIT 1) AS step_position
-            FROM public.inbound_messages im
-            WHERE im.workspace_id = :ws AND im.conversation_id = :cid
-            ORDER BY im.received_at ASC, im.id ASC
-            """
-        )
-        inbound_rows = self.session.execute(
-            inbound_sql, {"ws": str(workspace_id), "cid": str(conversation_id)}
-        ).mappings().all()
-
-        # Outbound messages
-        outbound_sql = text(
-            """
-            SELECT id, mailbox_id, campaign_id, enrollment_id, sequence_id, step_id,
-                   rfc_message_id, content_subject, content_body_html, frozen_destination,
-                   frozen_sender_address, frozen_sender_name, status, accepted_at, created_at,
-                   cc_addresses,
-                   (SELECT st.position FROM public.sequence_steps st
-                     WHERE st.workspace_id = messages.workspace_id
-                       AND st.id = messages.step_id) AS step_position
-            FROM public.messages
-            WHERE workspace_id = :ws
-              AND (
-                  conversation_id = :cid
-                  OR id IN (
-                      SELECT outbound_message_id FROM public.inbound_outreach_links
-                      WHERE workspace_id = :ws AND inbound_message_id IN (
-                          SELECT id FROM public.inbound_messages
-                          WHERE workspace_id = :ws AND conversation_id = :cid
-                      )
-                  )
-              )
-            ORDER BY created_at ASC, id ASC
-            """
-        )
-        outbound_rows = self.session.execute(
-            outbound_sql, {"ws": str(workspace_id), "cid": str(conversation_id)}
-        ).mappings().all()
 
         messages: list[MessageThreadItem] = []
         participant_email = ""
@@ -692,24 +725,6 @@ class InboxRepository:
         if messages:
             subject = messages[-1].subject or "No Subject"
 
-        lead_row = self.session.execute(
-            text(
-                """
-                SELECT e.lead_id
-                FROM public.inbound_outreach_links l
-                JOIN public.inbound_messages lim
-                  ON lim.workspace_id = l.workspace_id AND lim.id = l.inbound_message_id
-                JOIN public.campaign_enrollments e
-                  ON e.workspace_id = l.workspace_id AND e.id = l.enrollment_id
-                WHERE l.workspace_id = :ws AND lim.conversation_id = :cid
-                  AND l.status = 'CONFIRMED' AND e.lead_id IS NOT NULL
-                ORDER BY l.matched_at DESC
-                LIMIT 1
-                """
-            ),
-            {"ws": str(workspace_id), "cid": str(conversation_id)},
-        ).first()
-
         return ConversationDetail(
             id=UUID(str(row["id"])),
             workspace_id=UUID(str(row["workspace_id"])),
@@ -729,7 +744,7 @@ class InboxRepository:
             participant_name=participant_name,
             lead_id=UUID(str(lead_row[0])) if lead_row and lead_row[0] else None,
             messages=messages,
-            **self._link_tags(workspace_id, UUID(str(row["id"]))),
+            **link_tags[str(conversation_id)],
         )
 
     # conversations.updated_at/version are maintained by the

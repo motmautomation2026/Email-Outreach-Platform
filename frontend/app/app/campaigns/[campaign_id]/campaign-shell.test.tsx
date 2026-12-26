@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({
@@ -106,6 +106,23 @@ describe("Campaign shell", () => {
       "href",
       "/app/mailboxes/mb-1",
     );
+  });
+
+  it("mounts the tab while the campaign still loads, so its requests start at once", async () => {
+    renderLayout("STANDARD");
+    expect(screen.getByText("page body")).toBeInTheDocument();
+    expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
+    expect(await tabLabels()).toContain("Overview");
+    expect(screen.getByText("page body")).toBeInTheDocument();
+  });
+
+  it("asks for the preflight of a draft only", async () => {
+    renderLayout("STANDARD", { status: "RUNNING" });
+    await tabLabels();
+    expect(api.getPreflight).not.toHaveBeenCalled();
+    cleanup();
+    renderLayout("STANDARD");
+    await waitFor(() => expect(api.getPreflight).toHaveBeenCalledOnce());
   });
 
   it("treats an older server response without a type as standard", async () => {

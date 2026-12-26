@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -12,7 +13,8 @@ from app.core.config import Settings
 from app.core.errors import install_error_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import request_id_middleware, unhandled_exception_middleware
-from app.db.session import dispose_engine
+from app.core.timing import request_timing_middleware
+from app.db.session import dispose_engine, warm_pool
 from app.modules.notifications.transports import transactional_email_config_warning
 
 logger = logging.getLogger(__name__)
@@ -41,6 +43,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         email_warning = transactional_email_config_warning(settings)
         if email_warning:
             logger.warning(email_warning)
+        # In the background: startup and the health check never wait for the database.
+        threading.Thread(target=warm_pool, args=(settings,), daemon=True).start()
         try:
             yield
         finally:
@@ -75,6 +79,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "Idempotency-Key",
         ],
     )
+    # Inside request_id_middleware, so its log line carries the request id.
+    app.middleware("http")(request_timing_middleware)
     app.middleware("http")(request_id_middleware)
     install_error_handlers(app)
     app.include_router(api_router)

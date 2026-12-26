@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
-from typing import Any
+from functools import partial
+from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import text
+from sqlalchemy import RowMapping, TextClause, text
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
+from app.db.read_together import read_together, scope_statement
 from app.modules.safety.thresholds import (
     BOUNCE_CRITICAL_PERCENT,
     BOUNCE_WARNING_PERCENT,
@@ -21,24 +24,6 @@ from app.modules.safety.thresholds import (
 from app.modules.tracking.pixel import open_tracking_ready
 
 logger = logging.getLogger(__name__)
-
-
-def _safe_set_role(session: Session, role_name: str) -> None:
-    bind = session.get_bind()
-    if bind and getattr(bind.dialect, "name", "") != "sqlite":
-        session.execute(text(f"RESET ROLE; SET LOCAL ROLE {role_name}"))
-
-
-def _safe_set_workspace(session: Session, workspace_id: UUID | None) -> None:
-    bind = session.get_bind()
-    if bind and getattr(bind.dialect, "name", "") != "sqlite":
-        if workspace_id is not None:
-            session.execute(
-                text("SELECT set_config('app.workspace_id', :ws, true)"),
-                {"ws": str(workspace_id)},
-            )
-        else:
-            session.execute(text("SELECT set_config('app.workspace_id', '', true)"))
 
 
 def _pct(numerator: int, denominator: int) -> float:
@@ -65,6 +50,17 @@ class AnalyticsRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
+    def _all(
+        self, sql: str, params: dict[str, Any]
+    ) -> Callable[[], Sequence[RowMapping]]:
+        """A read of every row, for read_together."""
+        return lambda: self.session.execute(text(sql), params).mappings().all()
+
+    def _first(
+        self, sql: str, params: dict[str, Any]
+    ) -> Callable[[], RowMapping | None]:
+        return lambda: self.session.execute(text(sql), params).mappings().first()
+
     def _message_event_counts(
         self,
         *,
@@ -73,9 +69,9 @@ class AnalyticsRepository:
         mailbox_id: UUID | None = None,
         start: datetime | None = None,
         end: datetime | None = None,
-        by_step: bool = False,
+        group_by: Literal["step_id", "mailbox_id"] | None = None,
     ) -> list[dict[str, Any]]:
-        """Bounce/open counts over SENT messages (one row, or one per step)."""
+        """Bounce/open counts over SENT messages (one row, or one per step or mailbox)."""
         filters = ["m.workspace_id = :ws", "m.status = 'SENT'"]
         params: dict[str, Any] = {"ws": str(workspace_id)}
         if campaign_id:
@@ -88,8 +84,7 @@ class AnalyticsRepository:
             filters.append("m.accepted_at >= :start AND m.accepted_at <= :end")
             params["start"] = start
             params["end"] = end
-        group_col = "m.step_id AS step_id," if by_step else ""
-        group_by = "GROUP BY m.step_id" if by_step else ""
+        group_col = f"m.{group_by}," if group_by else ""
         rows = (
             self.session.execute(
                 text(
@@ -109,7 +104,7 @@ class AnalyticsRepository:
                       ON o.workspace_id = m.workspace_id AND o.message_id = m.id
                      AND o.kind = 'OPENED' AND o.qualified_at IS NOT NULL
                     WHERE {" AND ".join(filters)}
-                    {group_by}
+                    {f"GROUP BY m.{group_by}" if group_by else ""}
                     """
                 ),
                 params,
@@ -119,6 +114,28 @@ class AnalyticsRepository:
         )
         return [dict(r) for r in rows]
 
+    def _replies_and_events(
+        self,
+        replies_sql: str,
+        params: dict[str, Any],
+        *,
+        campaign_id: UUID | None = None,
+        mailbox_id: UUID | None = None,
+    ) -> tuple[RowMapping | None, dict[str, Any]]:
+        """For one campaign or mailbox in the window `params` names."""
+        replies, [events] = read_together(
+            self.session,
+            self._first(replies_sql, params),
+            lambda: self._message_event_counts(
+                workspace_id=UUID(params["ws"]),
+                campaign_id=campaign_id,
+                mailbox_id=mailbox_id,
+                start=params["start"],
+                end=params["end"],
+            ),
+        )
+        return replies, events
+
     @staticmethod
     def _tracking_supported() -> bool:
         return open_tracking_ready(Settings.current())
@@ -127,54 +144,20 @@ class AnalyticsRepository:
         self, workspace_id: UUID, campaign_id: UUID
     ) -> dict[str, Any] | None:
         """Fetch authoritative campaign performance metrics."""
-        _safe_set_role(self.session, "app_api")
-        _safe_set_workspace(self.session, workspace_id)
-
-        # 1. Verify campaign exists in this workspace
-        camp_row = (
-            self.session.execute(
-                text(
-                    """
+        ids = {"ws": str(workspace_id), "cid": str(campaign_id)}
+        camp_row_sql = """
                 SELECT id, name, status
                 FROM public.campaigns
                 WHERE workspace_id = :ws AND id = :cid
                 """
-                ),
-                {"ws": str(workspace_id), "cid": str(campaign_id)},
-            )
-            .mappings()
-            .first()
-        )
-
-        if not camp_row:
-            return None
-
-        # 2. Recipient enrollment counts
-        enr_row = (
-            self.session.execute(
-                text(
-                    """
+        enr_row_sql = """
                 SELECT
                     COUNT(DISTINCT address_id) AS total_recipients,
                     COUNT(id) AS enrolled
                 FROM public.campaign_enrollments
                 WHERE workspace_id = :ws AND campaign_id = :cid
                 """
-                ),
-                {"ws": str(workspace_id), "cid": str(campaign_id)},
-            )
-            .mappings()
-            .first()
-        )
-
-        total_recipients = enr_row["total_recipients"] if enr_row else 0
-        enrolled = enr_row["enrolled"] if enr_row else 0
-
-        # 3. Outbound message counts & unique recipients contacted
-        msg_row = (
-            self.session.execute(
-                text(
-                    """
+        msg_row_sql = """
                 SELECT
                     COUNT(CASE WHEN status = 'SENT' THEN 1 END) AS sent,
                     COUNT(CASE WHEN status IN ('SCHEDULED', 'RETRY_SCHEDULED', 'QUEUED') THEN 1 END) AS scheduled,
@@ -186,12 +169,33 @@ class AnalyticsRepository:
                 FROM public.messages
                 WHERE workspace_id = :ws AND campaign_id = :cid
                 """
-                ),
-                {"ws": str(workspace_id), "cid": str(campaign_id)},
-            )
-            .mappings()
-            .first()
+        outcomes_row_sql = """
+                SELECT
+                    COUNT(DISTINCT CASE WHEN ro.kind = 'COMPLAINT' THEN ro.enrollment_id END) AS complained,
+                    COUNT(DISTINCT CASE WHEN ro.kind = 'UNSUBSCRIBED' THEN ro.enrollment_id END) AS unsubscribed,
+                    COUNT(DISTINCT CASE WHEN ro.kind = 'REPLIED' THEN ro.enrollment_id END) AS replied,
+                    COUNT(DISTINCT CASE WHEN ro.kind = 'REPLIED' THEN e.address_id END) AS unique_recipients_replied
+                FROM public.recipient_outcomes ro
+                JOIN public.campaign_enrollments e
+                  ON e.workspace_id = ro.workspace_id AND e.id = ro.enrollment_id
+                WHERE ro.workspace_id = :ws AND e.campaign_id = :cid
+                """
+        camp_row, enr_row, msg_row, outcomes_row, [events] = read_together(
+            self.session,
+            self._first(camp_row_sql, ids),
+            self._first(enr_row_sql, ids),
+            self._first(msg_row_sql, ids),
+            self._first(outcomes_row_sql, ids),
+            lambda: self._message_event_counts(
+                workspace_id=workspace_id, campaign_id=campaign_id
+            ),
+            scope=scope_statement("app_api", workspace_id),
         )
+        if not camp_row:
+            return None
+
+        total_recipients = enr_row["total_recipients"] if enr_row else 0
+        enrolled = enr_row["enrolled"] if enr_row else 0
 
         sent = msg_row["sent"] if msg_row else 0
         scheduled = msg_row["scheduled"] if msg_row else 0
@@ -203,31 +207,6 @@ class AnalyticsRepository:
             msg_row["unique_recipients_contacted"] if msg_row else 0
         )
 
-        # 4. Deduplicated outcomes for this campaign
-        outcomes_row = (
-            self.session.execute(
-                text(
-                    """
-                SELECT
-                    COUNT(DISTINCT CASE WHEN ro.kind = 'COMPLAINT' THEN ro.enrollment_id END) AS complained,
-                    COUNT(DISTINCT CASE WHEN ro.kind = 'UNSUBSCRIBED' THEN ro.enrollment_id END) AS unsubscribed,
-                    COUNT(DISTINCT CASE WHEN ro.kind = 'REPLIED' THEN ro.enrollment_id END) AS replied,
-                    COUNT(DISTINCT CASE WHEN ro.kind = 'REPLIED' THEN e.address_id END) AS unique_recipients_replied
-                FROM public.recipient_outcomes ro
-                JOIN public.campaign_enrollments e
-                  ON e.workspace_id = ro.workspace_id AND e.id = ro.enrollment_id
-                WHERE ro.workspace_id = :ws AND e.campaign_id = :cid
-                """
-                ),
-                {"ws": str(workspace_id), "cid": str(campaign_id)},
-            )
-            .mappings()
-            .first()
-        )
-
-        events = self._message_event_counts(
-            workspace_id=workspace_id, campaign_id=campaign_id
-        )[0]
         bounced = events["bounced"]
         delivered_estimated = max(sent - bounced, 0)
         opened = events["opened"]
@@ -286,24 +265,11 @@ class AnalyticsRepository:
         self, workspace_id: UUID, campaign_id: UUID
     ) -> list[dict[str, Any]] | None:
         """Fetch step-level performance with authoritative reply attribution."""
-        _safe_set_role(self.session, "app_api")
-        _safe_set_workspace(self.session, workspace_id)
-
-        # Check campaign exists
-        camp = self.session.execute(
-            text(
-                "SELECT id FROM public.campaigns WHERE workspace_id = :ws AND id = :cid"
-            ),
-            {"ws": str(workspace_id), "cid": str(campaign_id)},
-        ).first()
-        if not camp:
-            return None
-
-        # Fetch sequence steps
-        step_rows = (
-            self.session.execute(
-                text(
-                    """
+        ids = {"ws": str(workspace_id), "cid": str(campaign_id)}
+        camp_sql = (
+            "SELECT id FROM public.campaigns WHERE workspace_id = :ws AND id = :cid"
+        )
+        step_rows_sql = """
                 SELECT s.id, s.position, s.kind, s.email_subject
                 FROM public.sequence_steps s
                 JOIN public.campaign_sequences seq
@@ -311,21 +277,7 @@ class AnalyticsRepository:
                 WHERE seq.workspace_id = :ws AND seq.campaign_id = :cid
                 ORDER BY s.position ASC
                 """
-                ),
-                {"ws": str(workspace_id), "cid": str(campaign_id)},
-            )
-            .mappings()
-            .all()
-        )
-
-        if not step_rows:
-            return []
-
-        # Message counts by step
-        msg_counts = (
-            self.session.execute(
-                text(
-                    """
+        msg_counts_sql = """
                 SELECT
                     step_id,
                     COUNT(CASE WHEN status IN ('SCHEDULED', 'RETRY_SCHEDULED', 'QUEUED') THEN 1 END) AS scheduled,
@@ -336,19 +288,7 @@ class AnalyticsRepository:
                 WHERE workspace_id = :ws AND campaign_id = :cid AND step_id IS NOT NULL
                 GROUP BY step_id
                 """
-                ),
-                {"ws": str(workspace_id), "cid": str(campaign_id)},
-            )
-            .mappings()
-            .all()
-        )
-        msg_by_step = {str(r["step_id"]): r for r in msg_counts}
-
-        # Reply attribution per step (via inbound_outreach_links outbound_message_id)
-        reply_counts = (
-            self.session.execute(
-                text(
-                    """
+        reply_counts_sql = """
                 SELECT
                     m.step_id,
                     COUNT(DISTINCT l.enrollment_id) AS replied
@@ -363,19 +303,7 @@ class AnalyticsRepository:
                   AND m.step_id IS NOT NULL
                 GROUP BY m.step_id
                 """
-                ),
-                {"ws": str(workspace_id), "cid": str(campaign_id)},
-            )
-            .mappings()
-            .all()
-        )
-        reply_by_step = {str(r["step_id"]): r["replied"] for r in reply_counts}
-
-        # Outcomes (bounces / unsubscribes) per step
-        outcomes_counts = (
-            self.session.execute(
-                text(
-                    """
+        outcomes_counts_sql = """
                 SELECT
                     m.step_id,
                     COUNT(DISTINCT CASE WHEN ro.kind = 'UNSUBSCRIBED' THEN ro.enrollment_id END) AS unsubscribed
@@ -386,19 +314,35 @@ class AnalyticsRepository:
                   AND m.step_id IS NOT NULL
                 GROUP BY m.step_id
                 """
+        camp, step_rows, msg_counts, reply_counts, outcomes_counts, events = (
+            read_together(
+                self.session,
+                self._first(camp_sql, ids),
+                self._all(step_rows_sql, ids),
+                self._all(msg_counts_sql, ids),
+                self._all(reply_counts_sql, ids),
+                self._all(outcomes_counts_sql, ids),
+                lambda: self._message_event_counts(
+                    workspace_id=workspace_id,
+                    campaign_id=campaign_id,
+                    group_by="step_id",
                 ),
-                {"ws": str(workspace_id), "cid": str(campaign_id)},
+                scope=scope_statement("app_api", workspace_id),
             )
-            .mappings()
-            .all()
         )
+        if not camp:
+            return None
+
+        if not step_rows:
+            return []
+
+        msg_by_step = {str(r["step_id"]): r for r in msg_counts}
+
+        reply_by_step = {str(r["step_id"]): r["replied"] for r in reply_counts}
+
         outcomes_by_step = {str(r["step_id"]): r for r in outcomes_counts}
         events_by_step = {
-            str(r["step_id"]): r
-            for r in self._message_event_counts(
-                workspace_id=workspace_id, campaign_id=campaign_id, by_step=True
-            )
-            if r["step_id"] is not None
+            str(r["step_id"]): r for r in events if r["step_id"] is not None
         }
 
         results: list[dict[str, Any]] = []
@@ -451,9 +395,6 @@ class AnalyticsRepository:
         mailbox_id: UUID | None = None,
     ) -> dict[str, Any]:
         """Aggregate workspace performance over date window with zero-filled trend."""
-        _safe_set_role(self.session, "app_api")
-        _safe_set_workspace(self.session, workspace_id)
-
         # Build dynamic query filters
         filters = ["workspace_id = :ws"]
         params: dict[str, Any] = {
@@ -482,9 +423,6 @@ class AnalyticsRepository:
               AND accepted_at >= :start AND accepted_at <= :end
             """
         )
-        sent_row = self.session.execute(sent_query, params).mappings().first()
-        emails_sent = sent_row["emails_sent"] if sent_row else 0
-        prospects_contacted = sent_row["prospects_contacted"] if sent_row else 0
 
         # 2. Failed sends
         failed_query = text(
@@ -496,8 +434,6 @@ class AnalyticsRepository:
               AND updated_at >= :start AND updated_at <= :end
             """
         )
-        failed_row = self.session.execute(failed_query, params).mappings().first()
-        failed_sends = failed_row["failed_sends"] if failed_row else 0
 
         # 3. Outcomes (replies, bounces, unsubscribes, complaints) in window
         # To respect campaign_id / mailbox_id filters if supplied:
@@ -534,32 +470,6 @@ class AnalyticsRepository:
             WHERE {outcome_where}
             """
         )
-        outcome_row = self.session.execute(outcome_query, params).mappings().first()
-        replies = outcome_row["replies"] if outcome_row else 0
-        window_events = self._message_event_counts(
-            workspace_id=workspace_id,
-            campaign_id=campaign_id,
-            mailbox_id=mailbox_id,
-            start=start_date,
-            end=end_date,
-        )[0]
-        bounces = window_events["bounced"]
-        opens = window_events["opened"]
-        delivered_estimated = max(emails_sent - bounces, 0)
-        unsubscribes = outcome_row["unsubscribes"] if outcome_row else 0
-        complaints = outcome_row["complaints"] if outcome_row else 0
-
-        # Rates
-        reply_rate = round((replies / emails_sent) * 100, 2) if emails_sent > 0 else 0.0
-        bounce_rate = _pct(bounces, emails_sent)
-        open_rate = _pct(opens, delivered_estimated)
-        complaint_rate = (
-            round((complaints / emails_sent) * 100, 2) if emails_sent > 0 else 0.0
-        )
-        unsubscribe_rate = (
-            round((unsubscribes / emails_sent) * 100, 2) if emails_sent > 0 else 0.0
-        )
-
         # 4. Daily Trend Buckets (zero-filled across entire calendar span)
         # Fetch raw daily points for sent
         sent_daily_query = text(
@@ -571,7 +481,6 @@ class AnalyticsRepository:
               AND accepted_at >= :start AND accepted_at <= :end
             """
         )
-        sent_dates = self.session.execute(sent_daily_query, params).scalars().all()
 
         reply_daily_query = text(
             f"""
@@ -581,7 +490,6 @@ class AnalyticsRepository:
             WHERE {outcome_where} AND ro.kind = 'REPLIED'
             """
         )
-        reply_dates = self.session.execute(reply_daily_query, params).scalars().all()
 
         bounce_filters = [
             "me.workspace_id = :ws",
@@ -602,7 +510,100 @@ class AnalyticsRepository:
             WHERE {" AND ".join(bounce_filters)}
             """
         )
-        bounce_dates = self.session.execute(bounce_daily_query, params).scalars().all()
+        # 5. Top Campaigns (up to 5 by sent count)
+        top_campaigns_query = text(
+            """
+            SELECT
+                c.id AS campaign_id,
+                c.name,
+                c.status,
+                COUNT(m.id) AS sent
+            FROM public.campaigns c
+            LEFT JOIN public.messages m
+              ON m.workspace_id = c.workspace_id AND m.campaign_id = c.id
+              AND m.status = 'SENT' AND m.accepted_at >= :start AND m.accepted_at <= :end
+            WHERE c.workspace_id = :ws
+            GROUP BY c.id, c.name, c.status
+            ORDER BY sent DESC
+            LIMIT 5
+            """
+        )
+        # 6. Top Mailboxes (up to 5 by sent count)
+        top_mailboxes_query = text(
+            """
+                SELECT
+                    mb.id AS mailbox_id,
+                    mb.original_address,
+                    mb.provider,
+                    COUNT(m.id) AS sent
+                FROM public.mailboxes mb
+                LEFT JOIN public.messages m
+                  ON m.workspace_id = mb.workspace_id AND m.mailbox_id = mb.id
+                  AND m.status = 'SENT' AND m.accepted_at >= :start AND m.accepted_at <= :end
+                WHERE mb.workspace_id = :ws
+                GROUP BY mb.id, mb.original_address, mb.provider
+                ORDER BY sent DESC
+                LIMIT 5
+                """
+        )
+
+        window = {"ws": str(workspace_id), "start": start_date, "end": end_date}
+
+        def first(query: TextClause) -> Callable[[], RowMapping | None]:
+            return lambda: self.session.execute(query, params).mappings().first()
+
+        def dates(query: TextClause) -> Callable[[], Sequence[Any]]:
+            return lambda: self.session.execute(query, params).scalars().all()
+
+        (
+            sent_row,
+            failed_row,
+            outcome_row,
+            [window_events],
+            sent_dates,
+            reply_dates,
+            bounce_dates,
+            top_camp_rows,
+            top_mb_rows,
+        ) = read_together(
+            self.session,
+            first(sent_query),
+            first(failed_query),
+            first(outcome_query),
+            lambda: self._message_event_counts(
+                workspace_id=workspace_id,
+                campaign_id=campaign_id,
+                mailbox_id=mailbox_id,
+                start=start_date,
+                end=end_date,
+            ),
+            dates(sent_daily_query),
+            dates(reply_daily_query),
+            dates(bounce_daily_query),
+            lambda: self.session.execute(top_campaigns_query, window).mappings().all(),
+            lambda: self.session.execute(top_mailboxes_query, window).mappings().all(),
+            scope=scope_statement("app_api", workspace_id),
+        )
+        emails_sent = sent_row["emails_sent"] if sent_row else 0
+        prospects_contacted = sent_row["prospects_contacted"] if sent_row else 0
+        failed_sends = failed_row["failed_sends"] if failed_row else 0
+        replies = outcome_row["replies"] if outcome_row else 0
+        bounces = window_events["bounced"]
+        opens = window_events["opened"]
+        delivered_estimated = max(emails_sent - bounces, 0)
+        unsubscribes = outcome_row["unsubscribes"] if outcome_row else 0
+        complaints = outcome_row["complaints"] if outcome_row else 0
+
+        # Rates
+        reply_rate = round((replies / emails_sent) * 100, 2) if emails_sent > 0 else 0.0
+        bounce_rate = _pct(bounces, emails_sent)
+        open_rate = _pct(opens, delivered_estimated)
+        complaint_rate = (
+            round((complaints / emails_sent) * 100, 2) if emails_sent > 0 else 0.0
+        )
+        unsubscribe_rate = (
+            round((unsubscribes / emails_sent) * 100, 2) if emails_sent > 0 else 0.0
+        )
 
         # Aggregate counts by calendar date string
         sent_counts_by_day: dict[str, int] = defaultdict(int)
@@ -646,68 +647,58 @@ class AnalyticsRepository:
             )
             curr += timedelta(days=1)
 
-        # 5. Top Campaigns (up to 5 by sent count)
-        top_campaigns_query = text(
-            """
+        # Replies and message events of every listed campaign and mailbox, together.
+        campaign_replies = """
             SELECT
-                c.id AS campaign_id,
-                c.name,
-                c.status,
-                COUNT(m.id) AS sent
-            FROM public.campaigns c
-            LEFT JOIN public.messages m
-              ON m.workspace_id = c.workspace_id AND m.campaign_id = c.id
-              AND m.status = 'SENT' AND m.accepted_at >= :start AND m.accepted_at <= :end
-            WHERE c.workspace_id = :ws
-            GROUP BY c.id, c.name, c.status
-            ORDER BY sent DESC
-            LIMIT 5
+                COUNT(DISTINCT CASE WHEN ro.kind = 'REPLIED' THEN ro.enrollment_id END) AS replies
+            FROM public.recipient_outcomes ro
+            JOIN public.campaign_enrollments e
+              ON e.workspace_id = ro.workspace_id AND e.id = ro.enrollment_id
+            WHERE ro.workspace_id = :ws AND e.campaign_id = :cid
+              AND ro.occurred_at >= :start AND ro.occurred_at <= :end
             """
-        )
-        top_camp_rows = (
-            self.session.execute(
-                top_campaigns_query,
-                {"ws": str(workspace_id), "start": start_date, "end": end_date},
-            )
-            .mappings()
-            .all()
+        mailbox_replies = """
+            SELECT
+                COUNT(DISTINCT CASE WHEN ro.kind = 'REPLIED' THEN ro.enrollment_id END) AS replies
+            FROM public.recipient_outcomes ro
+            JOIN public.messages m
+              ON m.workspace_id = ro.workspace_id AND m.enrollment_id = ro.enrollment_id
+            WHERE ro.workspace_id = :ws AND m.mailbox_id = :mid
+              AND ro.occurred_at >= :start AND ro.occurred_at <= :end
+            """
+        campaign_details, mailbox_details = read_together(
+            self.session,
+            lambda: read_together(
+                self.session,
+                *(
+                    partial(
+                        self._replies_and_events,
+                        campaign_replies,
+                        {**window, "cid": str(row["campaign_id"])},
+                        campaign_id=UUID(str(row["campaign_id"])),
+                    )
+                    for row in top_camp_rows
+                ),
+            ),
+            lambda: read_together(
+                self.session,
+                *(
+                    partial(
+                        self._replies_and_events,
+                        mailbox_replies,
+                        {**window, "mid": str(row["mailbox_id"])},
+                        mailbox_id=UUID(str(row["mailbox_id"])),
+                    )
+                    for row in top_mb_rows
+                ),
+            ),
         )
 
         top_campaigns: list[dict[str, Any]] = []
-        for cr in top_camp_rows:
+        for cr, (c_out, c_ev) in zip(top_camp_rows, campaign_details, strict=True):
             c_sent = cr["sent"]
             cid = str(cr["campaign_id"])
-            # Get outcomes for this specific campaign in window
-            c_out = (
-                self.session.execute(
-                    text(
-                        """
-                    SELECT
-                        COUNT(DISTINCT CASE WHEN ro.kind = 'REPLIED' THEN ro.enrollment_id END) AS replies
-                    FROM public.recipient_outcomes ro
-                    JOIN public.campaign_enrollments e
-                      ON e.workspace_id = ro.workspace_id AND e.id = ro.enrollment_id
-                    WHERE ro.workspace_id = :ws AND e.campaign_id = :cid
-                      AND ro.occurred_at >= :start AND ro.occurred_at <= :end
-                    """
-                    ),
-                    {
-                        "ws": str(workspace_id),
-                        "cid": cid,
-                        "start": start_date,
-                        "end": end_date,
-                    },
-                )
-                .mappings()
-                .first()
-            )
             c_rep = c_out["replies"] if c_out else 0
-            c_ev = self._message_event_counts(
-                workspace_id=workspace_id,
-                campaign_id=UUID(cid),
-                start=start_date,
-                end=end_date,
-            )[0]
             c_bnc = c_ev["bounced"]
             top_campaigns.append(
                 {
@@ -726,66 +717,11 @@ class AnalyticsRepository:
                 }
             )
 
-        # 6. Top Mailboxes (up to 5 by sent count)
-        top_mb_rows = (
-            self.session.execute(
-                text(
-                    """
-                SELECT
-                    mb.id AS mailbox_id,
-                    mb.original_address,
-                    mb.provider,
-                    COUNT(m.id) AS sent
-                FROM public.mailboxes mb
-                LEFT JOIN public.messages m
-                  ON m.workspace_id = mb.workspace_id AND m.mailbox_id = mb.id
-                  AND m.status = 'SENT' AND m.accepted_at >= :start AND m.accepted_at <= :end
-                WHERE mb.workspace_id = :ws
-                GROUP BY mb.id, mb.original_address, mb.provider
-                ORDER BY sent DESC
-                LIMIT 5
-                """
-                ),
-                {"ws": str(workspace_id), "start": start_date, "end": end_date},
-            )
-            .mappings()
-            .all()
-        )
-
         top_mailboxes: list[dict[str, Any]] = []
-        for mbr in top_mb_rows:
+        for mbr, (mb_out, mb_ev) in zip(top_mb_rows, mailbox_details, strict=True):
             mb_sent = mbr["sent"]
             mbid = str(mbr["mailbox_id"])
-            mb_out = (
-                self.session.execute(
-                    text(
-                        """
-                    SELECT
-                        COUNT(DISTINCT CASE WHEN ro.kind = 'REPLIED' THEN ro.enrollment_id END) AS replies
-                    FROM public.recipient_outcomes ro
-                    JOIN public.messages m
-                      ON m.workspace_id = ro.workspace_id AND m.enrollment_id = ro.enrollment_id
-                    WHERE ro.workspace_id = :ws AND m.mailbox_id = :mid
-                      AND ro.occurred_at >= :start AND ro.occurred_at <= :end
-                    """
-                    ),
-                    {
-                        "ws": str(workspace_id),
-                        "mid": mbid,
-                        "start": start_date,
-                        "end": end_date,
-                    },
-                )
-                .mappings()
-                .first()
-            )
             mb_rep = mb_out["replies"] if mb_out else 0
-            mb_ev = self._message_event_counts(
-                workspace_id=workspace_id,
-                mailbox_id=UUID(mbid),
-                start=start_date,
-                end=end_date,
-            )[0]
             mb_bnc = mb_ev["bounced"]
             top_mailboxes.append(
                 {
@@ -835,41 +771,83 @@ class AnalyticsRepository:
         self, workspace_id: UUID, start_date: datetime, end_date: datetime
     ) -> dict[str, Any]:
         """Fetch workspace deliverability health, warnings, mailbox operational stats, and failure breakdown."""
-        _safe_set_role(self.session, "app_api")
-        _safe_set_workspace(self.session, workspace_id)
-
-        # 1. Mailboxes
-        mb_rows = (
-            self.session.execute(
-                text(
-                    """
+        window = {"ws": str(workspace_id), "start": start_date, "end": end_date}
+        mb_rows_sql = """
                 SELECT id, original_address, provider, connection_state, health_state, policy_state
                 FROM public.mailboxes
                 WHERE workspace_id = :ws
                 ORDER BY original_address ASC
                 """
-                ),
-                {"ws": str(workspace_id)},
-            )
-            .mappings()
-            .all()
-        )
-
-        # 2. Active safety holds
-        holds = (
-            self.session.execute(
-                text(
-                    """
+        holds_sql = """
                 SELECT id, target_kind, target_mailbox_id, reason
                 FROM public.safety_holds
                 WHERE workspace_id = :ws AND status = 'ACTIVE'
                 """
-                ),
-                {"ws": str(workspace_id)},
-            )
-            .mappings()
-            .all()
+        failure_rows_sql = """
+                SELECT error_category, COUNT(*) AS count
+                FROM public.message_attempts
+                WHERE workspace_id = :ws
+                  AND evidence_state = 'REJECTED'
+                  AND error_category IS NOT NULL
+                  AND started_at >= :start AND started_at <= :end
+                GROUP BY error_category
+                ORDER BY count DESC
+                """
+        # Per mailbox: emails sent, attempts rejected, complaints, and bounces
+        # (message-level, see class docs).
+        sent_sql = """
+            SELECT mailbox_id, COUNT(*) AS n
+            FROM public.messages
+            WHERE workspace_id = :ws
+              AND status = 'SENT' AND accepted_at >= :start AND accepted_at <= :end
+            GROUP BY mailbox_id
+            """
+        rejected_sql = """
+            SELECT mailbox_id, COUNT(*) AS n
+            FROM public.message_attempts
+            WHERE workspace_id = :ws
+              AND evidence_state = 'REJECTED' AND started_at >= :start AND started_at <= :end
+            GROUP BY mailbox_id
+            """
+        complaints_sql = """
+            SELECT m.mailbox_id,
+                COUNT(DISTINCT CASE WHEN ro.kind = 'COMPLAINT' THEN ro.enrollment_id END) AS n
+            FROM public.recipient_outcomes ro
+            JOIN public.messages m
+              ON m.workspace_id = ro.workspace_id AND m.enrollment_id = ro.enrollment_id
+            WHERE ro.workspace_id = :ws
+              AND ro.occurred_at >= :start AND ro.occurred_at <= :end
+            GROUP BY m.mailbox_id
+            """
+        (
+            mb_rows,
+            holds,
+            failure_rows,
+            sent_rows,
+            rejected_rows,
+            complaint_rows,
+            events,
+        ) = read_together(
+            self.session,
+            self._all(mb_rows_sql, {"ws": str(workspace_id)}),
+            self._all(holds_sql, {"ws": str(workspace_id)}),
+            self._all(failure_rows_sql, window),
+            self._all(sent_sql, window),
+            self._all(rejected_sql, window),
+            self._all(complaints_sql, window),
+            lambda: self._message_event_counts(
+                workspace_id=workspace_id,
+                start=start_date,
+                end=end_date,
+                group_by="mailbox_id",
+            ),
+            scope=scope_statement("app_api", workspace_id),
         )
+        sent_by_mailbox, rejected_by_mailbox, complaints_by_mailbox = (
+            {str(row["mailbox_id"]): row["n"] for row in rows}
+            for rows in (sent_rows, rejected_rows, complaint_rows)
+        )
+        bounces_by_mailbox = {str(row["mailbox_id"]): row["bounced"] for row in events}
 
         holds_by_mailbox: dict[str, int] = defaultdict(int)
         workspace_holds_count = 0
@@ -890,81 +868,10 @@ class AnalyticsRepository:
 
         for mb in mb_rows:
             mid = str(mb["id"])
-
-            # Sent count
-            sent_count = (
-                self.session.execute(
-                    text(
-                        """
-                        SELECT COUNT(*)
-                        FROM public.messages
-                        WHERE workspace_id = :ws AND mailbox_id = :mid
-                          AND status = 'SENT' AND accepted_at >= :start AND accepted_at <= :end
-                        """
-                    ),
-                    {
-                        "ws": str(workspace_id),
-                        "mid": mid,
-                        "start": start_date,
-                        "end": end_date,
-                    },
-                ).scalar()
-                or 0
-            )
-
-            # Failure count (attempts rejected)
-            failure_count = (
-                self.session.execute(
-                    text(
-                        """
-                        SELECT COUNT(*)
-                        FROM public.message_attempts
-                        WHERE workspace_id = :ws AND mailbox_id = :mid
-                          AND evidence_state = 'REJECTED' AND started_at >= :start AND started_at <= :end
-                        """
-                    ),
-                    {
-                        "ws": str(workspace_id),
-                        "mid": mid,
-                        "start": start_date,
-                        "end": end_date,
-                    },
-                ).scalar()
-                or 0
-            )
-
-            # Bounces & complaints (bounces are message-level, see class docs)
-            outcomes = (
-                self.session.execute(
-                    text(
-                        """
-                    SELECT
-                        COUNT(DISTINCT CASE WHEN ro.kind = 'COMPLAINT' THEN ro.enrollment_id END) AS complaints
-                    FROM public.recipient_outcomes ro
-                    JOIN public.messages m
-                      ON m.workspace_id = ro.workspace_id AND m.enrollment_id = ro.enrollment_id
-                    WHERE ro.workspace_id = :ws AND m.mailbox_id = :mid
-                      AND ro.occurred_at >= :start AND ro.occurred_at <= :end
-                    """
-                    ),
-                    {
-                        "ws": str(workspace_id),
-                        "mid": mid,
-                        "start": start_date,
-                        "end": end_date,
-                    },
-                )
-                .mappings()
-                .first()
-            )
-
-            bounce_count = self._message_event_counts(
-                workspace_id=workspace_id,
-                mailbox_id=UUID(mid),
-                start=start_date,
-                end=end_date,
-            )[0]["bounced"]
-            complaint_count = outcomes["complaints"] if outcomes else 0
+            sent_count = sent_by_mailbox.get(mid, 0)
+            failure_count = rejected_by_mailbox.get(mid, 0)
+            bounce_count = bounces_by_mailbox.get(mid, 0)
+            complaint_count = complaints_by_mailbox.get(mid, 0)
 
             bounce_rate = rate_percent(bounce_count, sent_count)
             complaint_rate = rate_percent(complaint_count, sent_count)
@@ -1093,27 +1000,6 @@ class AnalyticsRepository:
                     "message": f"Workspace has {workspace_holds_count} global safety hold(s) active.",
                 }
             )
-
-        # 4. Failure breakdown by category
-        failure_rows = (
-            self.session.execute(
-                text(
-                    """
-                SELECT error_category, COUNT(*) AS count
-                FROM public.message_attempts
-                WHERE workspace_id = :ws
-                  AND evidence_state = 'REJECTED'
-                  AND error_category IS NOT NULL
-                  AND started_at >= :start AND started_at <= :end
-                GROUP BY error_category
-                ORDER BY count DESC
-                """
-                ),
-                {"ws": str(workspace_id), "start": start_date, "end": end_date},
-            )
-            .mappings()
-            .all()
-        )
 
         category_descriptions = {
             "RATE_LIMIT": "Provider sending rate limit reached or throttled",

@@ -117,6 +117,19 @@ describe("Audience tab", () => {
     expect(screen.queryByText(/96 eligible/)).not.toBeInTheDocument();
   });
 
+  it("fetches an activated campaign's lead sheet without waiting for the audience", async () => {
+    api.getCommittedAudience.mockReturnValueOnce(new Promise(() => {}));
+    renderPage("RUNNING", "MANAGER");
+    await waitFor(() => expect(api.getCampaignLeadsSheet).toHaveBeenCalledTimes(2));
+  });
+
+  it("asks for no lead sheet while a draft's audience loads: it may have none", async () => {
+    api.getCommittedAudience.mockReturnValueOnce(new Promise(() => {}));
+    renderPage("DRAFT", "MEMBER");
+    expect(await screen.findByText("Select audience")).toBeInTheDocument();
+    expect(api.getCampaignLeadsSheet).not.toHaveBeenCalled();
+  });
+
   it("offers Upload CSV on the Add leads card of a paused campaign", async () => {
     renderPage("PAUSED", "MANAGER");
     expect(await screen.findByText("Add leads")).toBeInTheDocument();

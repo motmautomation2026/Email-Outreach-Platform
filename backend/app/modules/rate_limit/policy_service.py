@@ -11,6 +11,7 @@ from app.api.deps import WorkspaceContext
 from app.core.audit import record_user_audit
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.db.read_together import read_together
 from app.modules.campaigns.cc_recipients import max_recipients_per_email
 from app.modules.rate_limit.schemas import RatePolicySpec, RateScopeKind
 
@@ -143,8 +144,15 @@ class MailboxLimitsService:
         )
 
     def get(self, context: WorkspaceContext, mailbox_id: UUID) -> MailboxLimitsOut:
-        self._require_mailbox(context.workspace_id, mailbox_id)
-        row = (
+        _, row = read_together(
+            self.session,
+            lambda: self._require_mailbox(context.workspace_id, mailbox_id),
+            lambda: self._limit_row(context.workspace_id, mailbox_id),
+        )
+        return self._out(row)
+
+    def _limit_row(self, workspace_id: UUID, mailbox_id: UUID) -> Any | None:
+        return (
             self.session.execute(
                 text(
                     """
@@ -156,7 +164,7 @@ class MailboxLimitsService:
                     """
                 ),
                 {
-                    "workspace_id": str(context.workspace_id),
+                    "workspace_id": str(workspace_id),
                     "mailbox_id": str(mailbox_id),
                     "unit": MAILBOX_LIMIT_UNIT,
                     "window_seconds": DAILY_WINDOW_SECONDS,
@@ -165,7 +173,6 @@ class MailboxLimitsService:
             .mappings()
             .first()
         )
-        return self._out(row)
 
     def _refuse_below_copied_campaigns(
         self, workspace_id: UUID, mailbox_id: UUID, daily_cap: int

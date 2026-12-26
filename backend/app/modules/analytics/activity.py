@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import WorkspaceContext
 from app.core.errors import AppError
+from app.db.read_together import read_together
 from app.modules.analytics.schemas import (
     CampaignActivityItem,
     CampaignActivityPage,
@@ -318,15 +319,6 @@ class CampaignActivityService:
         start_dt, end_dt = _date_bounds(start_date, end_date)
         cursor_pos = decode_activity_cursor(cursor)
 
-        exists = self.session.execute(
-            text(
-                "SELECT 1 FROM public.campaigns WHERE workspace_id = :ws AND id = :cid"
-            ),
-            {"ws": ws, "cid": cid},
-        ).first()
-        if exists is None:
-            raise AppError("not_found", "Campaign not found", status_code=404)
-
         params: dict[str, Any] = {"ws": ws, "cid": cid}
         filters: list[str] = []
         if status is not None:
@@ -357,16 +349,40 @@ class CampaignActivityService:
             )
             page_params["cur_at"], page_params["cur_key"] = cursor_pos
         where = f"WHERE {' AND '.join(page_filters)}" if page_filters else ""
-        rows = (
-            self.session.execute(
+        page_sql = text(
+            f"SELECT * FROM ({_FEED_SQL}) feed {where} "
+            "ORDER BY feed.occurred_at DESC, feed.row_key DESC LIMIT :lim"
+        )
+        count_where = f"WHERE {' AND '.join(filters)}" if filters else ""
+        count_sql = text(
+            f"SELECT feed.kind AS kind, COUNT(*) AS n FROM ({_FEED_SQL}) feed "
+            f"{count_where} GROUP BY feed.kind"
+        )
+
+        def require_campaign() -> None:
+            found = self.session.execute(
                 text(
-                    f"SELECT * FROM ({_FEED_SQL}) feed {where} "
-                    "ORDER BY feed.occurred_at DESC, feed.row_key DESC LIMIT :lim"
+                    "SELECT 1 FROM public.campaigns "
+                    "WHERE workspace_id = :ws AND id = :cid"
                 ),
-                {**page_params, "lim": limit + 1},
-            )
-            .mappings()
-            .all()
+                {"ws": ws, "cid": cid},
+            ).first()
+            if found is None:
+                raise AppError("not_found", "Campaign not found", status_code=404)
+
+        _, rows, count_rows = read_together(
+            self.session,
+            require_campaign,
+            lambda: (
+                self.session.execute(page_sql, {**page_params, "lim": limit + 1})
+                .mappings()
+                .all()
+            ),
+            lambda: (
+                self.session.execute(count_sql, params).all()
+                if cursor_pos is None
+                else []
+            ),
         )
 
         has_more = len(rows) > limit
@@ -380,14 +396,6 @@ class CampaignActivityService:
 
         counts: dict[str, int] | None = None
         if cursor_pos is None:
-            count_where = f"WHERE {' AND '.join(filters)}" if filters else ""
-            count_rows = self.session.execute(
-                text(
-                    f"SELECT feed.kind AS kind, COUNT(*) AS n FROM ({_FEED_SQL}) feed "
-                    f"{count_where} GROUP BY feed.kind"
-                ),
-                params,
-            ).all()
             counts = {t.value: 0 for t in CampaignActivityType}
             for kind, n in count_rows:
                 counts[str(kind)] = int(n)

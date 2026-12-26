@@ -250,6 +250,7 @@ def _preflight_with_only_the_sequence_check() -> Any:
     """A PreflightService whose other checks all pass, so only the sequence
     check (with its unsubscribe warning) decides the result."""
     service = object.__new__(PreflightService)
+    service.session = None
     service.repo = SimpleNamespace(
         get_campaign=lambda **_k: {
             "id": "00000000-0000-4000-8000-000000000001",

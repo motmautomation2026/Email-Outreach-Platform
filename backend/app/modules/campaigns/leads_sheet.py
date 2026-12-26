@@ -15,6 +15,7 @@ from app.api.deps import WorkspaceContext
 from app.core.audit import record_user_audit
 from app.core.errors import AppError
 from app.core.permissions import has_permission
+from app.db.read_together import read_together
 from app.modules.campaigns.schemas import CampaignListStats
 from app.modules.leads.fields import PROFILE_FIELD_NAMES
 from app.modules.leads.service import LeadService
@@ -359,10 +360,8 @@ class CampaignLeadsSheetService:
         limit: int = 50,
         offset: int = 0,
     ) -> CampaignLeadsSheetOut:
-        campaign = self._campaign(context, campaign_id)
         limit = max(1, min(limit, MAX_PAGE))
         offset = max(0, offset)
-        columns = self._sequence_columns(context.workspace_id, campaign)
         cte = _ROWS_CTE.format(
             profile_columns=", ".join(f"l.{n}" for n in PROFILE_FIELD_NAMES)
         )
@@ -372,13 +371,10 @@ class CampaignLeadsSheetService:
             "cids": [str(campaign_id)],
         }
 
-        counts = SheetCounts()
-        for row in self.session.execute(
-            text(cte + "SELECT status, count(*) AS n FROM ranked GROUP BY status"),
-            params,
-        ).mappings():
-            setattr(counts, row["status"].lower(), int(row["n"]))
-            counts.total += int(row["n"])
+        base_params = dict(params)
+        counts_sql = text(
+            cte + "SELECT status, count(*) AS n FROM ranked GROUP BY status"
+        )
 
         where = ["TRUE"]
         if q and q.strip():
@@ -451,23 +447,34 @@ class CampaignLeadsSheetService:
             ORDER BY {order.replace("r.", "p.")}
             """  # noqa: S608 -- only whitelisted fragments are interpolated
         )
-        page = self.session.execute(text(page_sql), params).mappings().all()
+        sources_sql = text(
+            cte
+            + """
+            SELECT DISTINCT ll.id, ll.name
+            FROM audience_capture_sources cs
+            JOIN auds ON auds.id = cs.audience_id
+            JOIN lead_lists ll
+              ON ll.workspace_id = cs.workspace_id AND ll.id = cs.list_id
+            WHERE cs.workspace_id = :ws
+            ORDER BY ll.name
+            """
+        )
 
-        sources = self.session.execute(
-            text(
-                cte
-                + """
-                SELECT DISTINCT ll.id, ll.name
-                FROM audience_capture_sources cs
-                JOIN auds ON auds.id = cs.audience_id
-                JOIN lead_lists ll
-                  ON ll.workspace_id = cs.workspace_id AND ll.id = cs.list_id
-                WHERE cs.workspace_id = :ws
-                ORDER BY ll.name
-                """
-            ),
-            {"ws": params["ws"], "cids": params["cids"]},
-        ).mappings()
+        def campaign_and_columns() -> tuple[Any, list[SheetColumn]]:
+            row = self._campaign(context, campaign_id)
+            return row, self._sequence_columns(context.workspace_id, row)
+
+        (campaign, columns), by_status, page, sources = read_together(
+            self.session,
+            campaign_and_columns,
+            lambda: self.session.execute(counts_sql, base_params).mappings().all(),
+            lambda: self.session.execute(text(page_sql), params).mappings().all(),
+            lambda: self.session.execute(sources_sql, base_params).mappings().all(),
+        )
+        counts = SheetCounts()
+        for row in by_status:
+            setattr(counts, row["status"].lower(), int(row["n"]))
+            counts.total += int(row["n"])
 
         editable = campaign["status"] in EDITABLE_STATUSES and has_permission(
             context.role_code, "contacts.manage"

@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import WorkspaceContext
 from app.core.errors import AppError
 from app.core.permissions import has_permission
+from app.db.read_together import read_together
 from app.modules.campaigns.attachment_service import to_attachment_out
 from app.modules.campaigns.attachments import extract_cid_references
 from app.modules.campaigns.cc_recipients import (
@@ -307,9 +308,12 @@ class SequenceService:
         )
 
     def get_sequence(self, context: WorkspaceContext, campaign_id: UUID) -> SequenceOut:
-        campaign = self._require_campaign(context, campaign_id)
-        sequence = self.repo.get_sequence(
-            workspace_id=context.workspace_id, campaign_id=campaign_id
+        campaign, sequence = read_together(
+            self.session,
+            lambda: self._require_campaign(context, campaign_id),
+            lambda: self.repo.get_sequence(
+                workspace_id=context.workspace_id, campaign_id=campaign_id
+            ),
         )
         if sequence is None:
             return SequenceOut(
@@ -319,26 +323,32 @@ class SequenceService:
                 status="EMPTY",
                 steps=[],
             )
-        steps = self.repo.list_steps_ordered(
-            workspace_id=context.workspace_id, sequence_id=UUID(str(sequence["id"]))
-        )
-        by_step: dict[str, list[Any]] = {}
-        for attachment in self.repo.list_sequence_attachments(
-            workspace_id=context.workspace_id, sequence_id=UUID(str(sequence["id"]))
-        ):
-            by_step.setdefault(str(attachment["step_id"]), []).append(attachment)
+        sequence_id = UUID(str(sequence["id"]))
         activated = campaign["activation_id"] is not None
         # Only the paused editor shows sent/unsent counts and the frontier, and both
         # walk the campaign's messages -- do not pay that on every page load of a
         # running campaign that may hold hundreds of thousands of them.
         paused = activated and campaign["status"] == "PAUSED"
-        counts = (
-            self.repo.count_step_messages(
-                workspace_id=context.workspace_id, campaign_id=campaign_id
-            )
-            if paused
-            else {}
+        steps, attachments, counts, frontier = read_together(
+            self.session,
+            lambda: self.repo.list_steps_ordered(
+                workspace_id=context.workspace_id, sequence_id=sequence_id
+            ),
+            lambda: self.repo.list_sequence_attachments(
+                workspace_id=context.workspace_id, sequence_id=sequence_id
+            ),
+            lambda: (
+                self.repo.count_step_messages(
+                    workspace_id=context.workspace_id, campaign_id=campaign_id
+                )
+                if paused
+                else {}
+            ),
+            lambda: self._sequence_frontier(context, sequence_id) if paused else 0,
         )
+        by_step: dict[str, list[Any]] = {}
+        for attachment in attachments:
+            by_step.setdefault(str(attachment["step_id"]), []).append(attachment)
         return SequenceOut(
             id=sequence["id"],
             campaign_id=sequence["campaign_id"],
@@ -355,11 +365,7 @@ class SequenceService:
                 and activated
                 and has_permission(context.role_code, "campaigns.execute")
             ),
-            structure_locked_through=(
-                self._sequence_frontier(context, UUID(str(sequence["id"])))
-                if paused
-                else 0
-            ),
+            structure_locked_through=frontier,
             max_recipients_per_email=max_recipients_per_email(
                 campaign.get("email_cc"), campaign.get("email_bcc"), steps
             ),

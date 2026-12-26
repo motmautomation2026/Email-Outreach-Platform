@@ -6,6 +6,7 @@ import re
 import secrets
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any, cast
 from uuid import UUID, uuid4
 
@@ -18,6 +19,7 @@ from app.core.crypto import (
 )
 from app.core.errors import PROVIDER_AUTH_REJECTED_STATUS, AppError
 from app.db.context import set_transaction_context
+from app.db.read_together import read_together, scope_statement
 from app.modules.campaigns.cc_recipients import EMPTY as EMPTY_COPIES
 from app.modules.campaigns.cc_recipients import (
     GMAIL_BCC_REFUSED,
@@ -63,8 +65,35 @@ class MailboxService:
         self.repo = repo
 
     def list_mailboxes(self, workspace_id: UUID) -> list[MailboxListItem]:
-        rows = self.repo.list_mailboxes(workspace_id)
-        holds = self._bounce_holds(workspace_id)
+        rows, holds = read_together(
+            self.repo.session,
+            lambda: self.repo.list_mailboxes(workspace_id),
+            lambda: active_bounce_holds(self.repo.session, workspace_id),
+            scope=scope_statement("app_api", workspace_id),
+        )
+        connected = [r for r in rows if r["connected_generation"]]
+        # Leaves the transaction as app_connection, like get_mailbox_connection.
+        connections = dict(
+            zip(
+                (r["id"] for r in connected),
+                read_together(
+                    self.repo.session,
+                    *(
+                        partial(
+                            self.repo.read_connection,
+                            workspace_id,
+                            UUID(str(r["id"])),
+                            r["connected_generation"],
+                        )
+                        for r in connected
+                    ),
+                    scope=scope_statement("app_connection", workspace_id),
+                )
+                if connected
+                else [],
+                strict=True,
+            )
+        )
         return [
             MailboxListItem(
                 id=UUID(str(r["id"])),
@@ -79,7 +108,9 @@ class MailboxService:
                 sync_state=r["sync_state"],
                 created_at=r["created_at"],
                 updated_at=r["updated_at"],
-                reply_sync_status=self._reply_sync_status(workspace_id, r).value,
+                reply_sync_status=self._reply_sync_status(
+                    r, connections.get(r["id"])
+                ).value,
                 bounce_hold=holds.get(UUID(str(r["id"]))),
             )
             for r in rows
@@ -92,14 +123,10 @@ class MailboxService:
         return active_bounce_holds(self.repo.session, workspace_id)
 
     def _reply_sync_status(
-        self, workspace_id: UUID, r: Mapping[str, Any], conn: Mapping[str, Any] | None = None
+        self, r: Mapping[str, Any], conn: Mapping[str, Any] | None
     ) -> ReplySyncStatus:
         """Whether the mailbox's live connection may read replies. A missing
         read permission shows as RECONNECT_REQUIRED (reply sync is parked)."""
-        if conn is None and r["connected_generation"]:
-            conn = self.repo.get_mailbox_connection(
-                workspace_id, UUID(str(r["id"])), r["connected_generation"]
-            )
         if not conn:
             return ReplySyncStatus.UNSUPPORTED
         return reply_sync_status(
@@ -119,7 +146,7 @@ class MailboxService:
             )
             if conn:
                 cfg = conn.get("protected_config") or {}
-                reply_status = self._reply_sync_status(workspace_id, r, conn)
+                reply_status = self._reply_sync_status(r, conn)
                 if r["provider"] == "SMTP" and cfg:
                     smtp_config = SmtpConfigView(
                         host=cfg["host"],

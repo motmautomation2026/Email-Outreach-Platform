@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import WorkspaceContext
 from app.core.errors import AppError
+from app.db.read_together import read_together
 from app.modules.campaigns.repository import CampaignRepository
 from app.modules.campaigns.schemas import (
     CampaignMailboxAssignIn,
@@ -41,14 +42,17 @@ class CampaignMailboxService:
     def list_mailboxes(
         self, context: WorkspaceContext, campaign_id: UUID
     ) -> list[CampaignMailboxOut]:
-        campaign = self.repo.get_campaign(
-            workspace_id=context.workspace_id, campaign_id=campaign_id
+        campaign, rows = read_together(
+            self.session,
+            lambda: self.repo.get_campaign(
+                workspace_id=context.workspace_id, campaign_id=campaign_id
+            ),
+            lambda: self.repo.list_campaign_mailboxes(
+                workspace_id=context.workspace_id, campaign_id=campaign_id
+            ),
         )
         if campaign is None:
             raise AppError("not_found", "Campaign not found", status_code=404)
-        rows = self.repo.list_campaign_mailboxes(
-            workspace_id=context.workspace_id, campaign_id=campaign_id
-        )
         return [self._to_out(row) for row in rows]
 
     def assign_mailbox(

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import WorkspaceContext
 from app.core.errors import AppError
 from app.core.permissions import has_permission
+from app.db.read_together import read_together
 from app.modules.campaigns.repository import CampaignRepository
 from app.modules.campaigns.schemas import (
     AudienceExclusionBreakdown,
@@ -333,15 +334,21 @@ class AudienceService:
         campaign: RowMapping,
         audience: RowMapping,
     ) -> AudienceOut:
-        job = self.repo.get_capture_job_for_audience(
-            workspace_id=context.workspace_id, audience_id=UUID(str(audience["id"]))
+        audience_id = UUID(str(audience["id"]))
+        job, counts = read_together(
+            self.session,
+            lambda: self.repo.get_capture_job_for_audience(
+                workspace_id=context.workspace_id, audience_id=audience_id
+            ),
+            lambda: (
+                self.repo.get_audience_member_counts(
+                    workspace_id=context.workspace_id, audience_id=audience_id
+                )
+                if audience["status"] in ("READY", "FAILED")
+                else None
+            ),
         )
         manifest = audience["selection_manifest"] or {}
-        counts = None
-        if audience["status"] in ("READY", "FAILED"):
-            counts = self.repo.get_audience_member_counts(
-                workspace_id=context.workspace_id, audience_id=UUID(str(audience["id"]))
-            )
         return AudienceOut(
             id=audience["id"],
             campaign_id=audience["campaign_id"],

@@ -68,6 +68,12 @@ function ReleaseDetails({ hold }: { hold: SafetyHold }) {
 
 /** Why this mailbox is not sending, and a way for a person to let it send again.
  * Shows nothing when the mailbox has no active hold. */
+/** Also used by the mailbox page, to fetch the holds together with the mailbox. */
+export const safetyHoldsQuery = (workspaceId: string, mailboxId: string) => ({
+  queryKey: ["workspace", workspaceId, "mailbox", mailboxId, "safety-holds"],
+  queryFn: () => listSafetyHolds(workspaceId, mailboxId),
+});
+
 export function SafetyHoldsCard({
   workspaceId,
   mailboxId,
@@ -78,14 +84,10 @@ export function SafetyHoldsCard({
   canManage: boolean;
 }) {
   const queryClient = useQueryClient();
-  const queryKey = ["workspace", workspaceId, "mailbox", mailboxId, "safety-holds"];
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<SafetyHold | null>(null);
 
-  const query = useQuery({
-    queryKey,
-    queryFn: () => listSafetyHolds(workspaceId, mailboxId),
-  });
+  const query = useQuery(safetyHoldsQuery(workspaceId, mailboxId));
 
   const release = useMutation({
     mutationFn: (holdId: string) => releaseSafetyHold(workspaceId, mailboxId, holdId),

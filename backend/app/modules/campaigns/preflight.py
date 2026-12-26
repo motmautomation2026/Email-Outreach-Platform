@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import html
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from uuid import UUID
 
 from sqlalchemy import RowMapping
@@ -11,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import WorkspaceContext
 from app.core.config import Settings
 from app.core.errors import AppError
+from app.db.read_together import read_together
 from app.modules.campaigns.attachments import extract_cid_references
 from app.modules.campaigns.audience_service import AudienceService
 from app.modules.campaigns.cc_recipients import (
@@ -73,25 +76,43 @@ class PreflightService:
         self.audiences = AudienceService(session)
 
     def run(self, context: WorkspaceContext, campaign_id: UUID) -> PreflightResult:
-        campaign = self.repo.get_campaign(
-            workspace_id=context.workspace_id, campaign_id=campaign_id
+        Issues = list[PreflightIssue]
+
+        def campaign() -> RowMapping:
+            row = self.repo.get_campaign(
+                workspace_id=context.workspace_id, campaign_id=campaign_id
+            )
+            if row is None:
+                raise AppError("not_found", "Campaign not found", status_code=404)
+            return row
+
+        def personalization(errors: Issues, warnings: Issues) -> None:
+            if campaign().get("campaign_type") == CAMPAIGN_TYPE_HYPER:
+                self._check_personalization(context, campaign(), errors, warnings)
+
+        checks: list[Callable[[Issues, Issues], None]] = [
+            lambda e, w: self._check_sequence(context, campaign_id, e, w),
+            personalization,
+            lambda e, w: self._check_mailboxes(context, campaign_id, e, w),
+            lambda e, w: self._check_copies(context, campaign(), e, w),
+            lambda e, w: self._check_recipient_caps(context, campaign(), e),
+            lambda e, w: self._check_audience(context, campaign_id, e, w),
+            lambda e, w: self._check_settings(campaign(), e),
+            lambda e, w: self._check_compliance(context, e),
+        ]
+
+        def issues(check: Callable[[Issues, Issues], None]) -> tuple[Issues, Issues]:
+            # Its own lists: read_together may call a check more than once.
+            errors: Issues = []
+            warnings: Issues = []
+            check(errors, warnings)
+            return errors, warnings
+
+        _, *found = read_together(
+            self.session, campaign, *(partial(issues, check) for check in checks)
         )
-        if campaign is None:
-            raise AppError("not_found", "Campaign not found", status_code=404)
-
-        errors: list[PreflightIssue] = []
-        warnings: list[PreflightIssue] = []
-
-        self._check_sequence(context, campaign_id, errors, warnings)
-        if campaign.get("campaign_type") == CAMPAIGN_TYPE_HYPER:
-            self._check_personalization(context, campaign, errors, warnings)
-        self._check_mailboxes(context, campaign_id, errors, warnings)
-        self._check_copies(context, campaign, errors, warnings)
-        self._check_recipient_caps(context, campaign, errors)
-        self._check_audience(context, campaign_id, errors, warnings)
-        self._check_settings(campaign, errors)
-        self._check_compliance(context, errors)
-
+        errors = [issue for e, _ in found for issue in e]
+        warnings = [issue for _, w in found for issue in w]
         return PreflightResult(ready=len(errors) == 0, errors=errors, warnings=warnings)
 
     def run_for_resume(

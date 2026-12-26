@@ -1,6 +1,8 @@
 import { createBrowserClient } from "@supabase/ssr";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
+import { clearCachedWorkspaces } from "@/lib/workspaces-cache";
+
 let browserClient: SupabaseClient | null = null;
 
 export function createClient() {
@@ -12,10 +14,12 @@ export function createClient() {
 }
 
 export async function clearLocalAuthSession() {
+  clearCachedWorkspaces();
   await createClient().auth.signOut({ scope: "local" });
 }
 
 export async function signOutCurrentBrowser() {
+  clearCachedWorkspaces();
   const supabase = createClient();
   const { error } = await supabase.auth.signOut();
   if (error) {

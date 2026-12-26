@@ -12,6 +12,7 @@ from app.api.deps import WorkspaceContext
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.core.permissions import has_permission
+from app.db.read_together import read_together
 from app.modules.campaigns.cc_recipients import checked_copies
 from app.modules.campaigns.leads_sheet import campaign_list_stats
 from app.modules.campaigns.repository import CampaignRepository
@@ -130,20 +131,21 @@ class CampaignService:
     def get_campaign(
         self, context: WorkspaceContext, campaign_id: UUID
     ) -> CampaignDetailOut:
-        row = self.repo.get_campaign(
-            workspace_id=context.workspace_id, campaign_id=campaign_id
+        ids = [campaign_id]
+        row, stats, holds = read_together(
+            self.session,
+            lambda: self.repo.get_campaign(
+                workspace_id=context.workspace_id, campaign_id=campaign_id
+            ),
+            lambda: campaign_bounce_stats(self.session, context.workspace_id, ids),
+            lambda: campaign_bounce_holds(self.session, context.workspace_id, ids),
         )
         if row is None:
             raise AppError("not_found", "Campaign not found", status_code=404)
-        ids = [row["id"]]
         return self._to_detail_out(row).model_copy(
             update={
-                "bounce_stats": campaign_bounce_stats(
-                    self.session, context.workspace_id, ids
-                ).get(row["id"]),
-                "bounce_hold": campaign_bounce_holds(
-                    self.session, context.workspace_id, ids
-                ).get(row["id"]),
+                "bounce_stats": stats.get(row["id"]),
+                "bounce_hold": holds.get(row["id"]),
             }
         )
 
@@ -180,15 +182,18 @@ class CampaignService:
         has_more = len(rows) > effective_limit
         page_rows = rows[:effective_limit]
 
-        names = self.repo.member_display_names() if page_rows else {}
         ids = [row["id"] for row in page_rows]
-        bounces = campaign_bounce_stats(self.session, context.workspace_id, ids)
-        holds = campaign_bounce_holds(self.session, context.workspace_id, ids)
-        stats = campaign_list_stats(
+        names, bounces, holds, stats = read_together(
             self.session,
-            context.workspace_id,
-            ids,
-            opens_tracked=open_tracking_ready(Settings.current()),
+            lambda: self.repo.member_display_names() if page_rows else {},
+            lambda: campaign_bounce_stats(self.session, context.workspace_id, ids),
+            lambda: campaign_bounce_holds(self.session, context.workspace_id, ids),
+            lambda: campaign_list_stats(
+                self.session,
+                context.workspace_id,
+                ids,
+                opens_tracked=open_tracking_ready(Settings.current()),
+            ),
         )
         items = [
             self._to_list_item(

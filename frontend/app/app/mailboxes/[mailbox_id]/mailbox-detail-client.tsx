@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -30,8 +30,8 @@ import {
 } from "@/components/mailboxes/imap-settings-fields";
 import { ProviderBadge, providerSubtext } from "@/components/mailboxes/provider-badge";
 import { BounceHoldBadge } from "@/components/mailboxes/bounce-hold-badge";
-import { SafetyHoldsCard } from "@/components/mailboxes/safety-holds-card";
-import { SendingLimitsCard } from "@/components/mailboxes/sending-limits-card";
+import { SafetyHoldsCard, safetyHoldsQuery } from "@/components/mailboxes/safety-holds-card";
+import { mailboxLimitsQuery, SendingLimitsCard } from "@/components/mailboxes/sending-limits-card";
 import { ApiError } from "@/lib/api-client";
 import {
   disconnectMailbox,
@@ -127,6 +127,13 @@ export function MailboxDetailClient({ mailboxId: propId }: { mailboxId?: string 
     },
     enabled: Boolean(activeWorkspaceId && mailboxId),
   });
+
+  // The two cards below show once the mailbox has loaded; fetch their data with it.
+  useEffect(() => {
+    if (!activeWorkspaceId || !mailboxId) return;
+    void queryClient.prefetchQuery(safetyHoldsQuery(activeWorkspaceId, mailboxId));
+    void queryClient.prefetchQuery(mailboxLimitsQuery(activeWorkspaceId, mailboxId));
+  }, [queryClient, activeWorkspaceId, mailboxId]);
 
   const mailbox = mailboxQuery.data;
 

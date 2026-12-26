@@ -24,6 +24,7 @@ from app.api.deps import WorkspaceContext
 from app.core.config import Settings
 from app.core.errors import AppError
 from app.db.context import enter_api_scope
+from app.db.read_together import read_together
 from app.modules.notifications.service import NotificationService
 from app.modules.sheets_sync.catalogue import (
     DEFAULT_CAMPAIGN_HEADER,
@@ -257,8 +258,11 @@ class SheetSyncService:
         return sheet_id
 
     def get(self, context: WorkspaceContext, campaign_id: UUID) -> SheetSyncOut:
-        campaign = self._campaign(context, campaign_id)
-        row = self.repo.config(context.workspace_id, campaign_id)
+        campaign, row = read_together(
+            self.session,
+            lambda: self._campaign(context, campaign_id),
+            lambda: self.repo.config(context.workspace_id, campaign_id),
+        )
         account = load_service_account(self.settings)
         runs = self.repo.recent_runs(context.workspace_id, row["id"]) if row else []
         return SheetSyncOut(

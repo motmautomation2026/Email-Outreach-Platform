@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
+from app.db.read_together import read_together, scope_statement
 from app.modules.rate_limit.policy_service import insert_default_mailbox_limit
 from app.modules.suppression.checks import is_address_suppressed
 
@@ -456,7 +457,24 @@ class MailboxRepository:
         generation: int,
         for_update: bool = False,
     ) -> dict[str, Any] | None:
-        _safe_set_role(self.session, "app_connection")
+        """Leaves the transaction as app_connection."""
+        [row] = read_together(
+            self.session,
+            lambda: self.read_connection(
+                workspace_id, mailbox_id, generation, for_update
+            ),
+            scope=scope_statement("app_connection", workspace_id),
+        )
+        return cast("dict[str, Any] | None", row)
+
+    def read_connection(
+        self,
+        workspace_id: UUID,
+        mailbox_id: UUID,
+        generation: int,
+        for_update: bool = False,
+    ) -> dict[str, Any] | None:
+        """get_mailbox_connection for a caller that is app_connection already."""
         clause = "FOR UPDATE" if for_update else ""
         query = text(
             f"""

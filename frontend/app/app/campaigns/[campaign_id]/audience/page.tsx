@@ -351,6 +351,10 @@ export default function CampaignAudiencePage() {
 
   const audience = audienceQuery.data;
   const status = campaignQuery.data?.status;
+  // An activated campaign always has a committed audience, so its sheet need not wait
+  // for the audience to load.
+  const expectAudience =
+    audienceQuery.isLoading && status !== undefined && status !== "DRAFT";
   // Counts only; under the sheet's key, so every sheet refresh updates the card too.
   const liveQuery = useQuery({
     queryKey: [
@@ -366,7 +370,9 @@ export default function CampaignAudiencePage() {
         view: "all",
         limit: 1,
       }),
-    enabled: Boolean(activeWorkspaceId && audience?.status === "READY"),
+    enabled: Boolean(
+      activeWorkspaceId && (audience?.status === "READY" || expectAudience),
+    ),
   });
   // The audience is chosen while the campaign is a draft. Once it is activated it is
   // frozen, except that a manager can add leads while it is paused (ADR-0020).
@@ -500,7 +506,8 @@ export default function CampaignAudiencePage() {
           />
         ) : null}
       </div>
-      {activeWorkspaceId && audience && audience.status !== "CAPTURING" ? (
+      {activeWorkspaceId &&
+      (expectAudience || (audience && audience.status !== "CAPTURING")) ? (
         <CampaignLeadsSheet
           workspaceId={activeWorkspaceId}
           campaignId={campaignId}

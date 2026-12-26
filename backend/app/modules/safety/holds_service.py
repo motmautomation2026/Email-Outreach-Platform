@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import WorkspaceContext
 from app.core.audit import record_user_audit
 from app.core.errors import AppError
+from app.db.read_together import read_together
 from app.modules.safety.bounce_reasons import BounceReason, tally, top_reasons
 from app.modules.safety.bounce_stats import mailbox_bounce_rows
 from app.modules.safety.evaluator import (
@@ -189,21 +190,19 @@ class SafetyHoldService:
     def list_active(
         self, context: WorkspaceContext, mailbox_id: UUID
     ) -> list[SafetyHoldOut]:
-        self._require_mailbox(context, mailbox_id)
-        rows = (
-            self.session.execute(
-                text(
-                    f"""
-                    SELECT {_COLUMNS} FROM public.safety_holds
-                    WHERE workspace_id = :ws AND target_mailbox_id = :mid
-                      AND status = 'ACTIVE'
-                    ORDER BY created_at DESC
-                    """  # noqa: S608 -- _COLUMNS is a constant
-                ),
-                {"ws": str(context.workspace_id), "mid": str(mailbox_id)},
-            )
-            .mappings()
-            .all()
+        active = text(
+            f"""
+            SELECT {_COLUMNS} FROM public.safety_holds
+            WHERE workspace_id = :ws AND target_mailbox_id = :mid
+              AND status = 'ACTIVE'
+            ORDER BY created_at DESC
+            """  # noqa: S608 -- _COLUMNS is a constant
+        )
+        ids = {"ws": str(context.workspace_id), "mid": str(mailbox_id)}
+        _, rows = read_together(
+            self.session,
+            lambda: self._require_mailbox(context, mailbox_id),
+            lambda: self.session.execute(active, ids).mappings().all(),
         )
         holds = [_out(r) for r in rows]
         for hold in holds:

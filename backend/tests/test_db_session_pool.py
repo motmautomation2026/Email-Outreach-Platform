@@ -61,11 +61,12 @@ def test_settings_accept_zero_pool_size_but_not_negative() -> None:
         Settings(**base, db_pool_size=-1)
 
 
-def test_queue_pool_recycles_idle_connections_and_pings() -> None:
-    # I-90: an idle API connection must not pin a Session-pooler slot for good.
+def test_queue_pool_recycles_connections_and_never_pings() -> None:
+    # I-108: a ping is a ~130 ms round trip per checkout; a closed connection is
+    # noticed without one (test_api_transaction_real_db.py).
     engine = get_engine(URL, 3, 3, 15)
-    assert engine.pool._recycle == 300
-    assert engine.pool._pre_ping is True
+    assert engine.pool._recycle == 1800
+    assert engine.pool._pre_ping is False
 
 
 def test_api_pool_defaults_to_three_plus_three() -> None:
