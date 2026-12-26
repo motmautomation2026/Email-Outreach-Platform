@@ -6,7 +6,7 @@ Per workspace, in one transaction:
 
 1. Notices. Rows classified HUMAN_REPLY that the current rules recognize as a mail
    system's notice ("Warning: x@y - User unknown!", "Expired: <our subject>",
-   mailer-daemon style senders) become AUTOMATED, and the REPLIED outcome they
+   mailer-daemon, no-reply and Exchange system senders) become AUTOMATED, and the REPLIED outcome they
    recorded, if any, is deleted so the lead no longer counts as replied. A sequence
    such a notice stopped is reported and NOT restarted: that would send email.
 2. Replies. Every UNRESOLVED row goes through the same matching as the live sweep:

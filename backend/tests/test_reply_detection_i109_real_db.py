@@ -48,6 +48,7 @@ NOTICES = (
     "Expired: An Additional Source for Industrial Ball Valves",
 )
 COLLEAGUE = "colleague@target0.test"
+EXCHANGE_SYSTEM = "systemmailbox{1f05a927-89c0-4725-adca-4527114196a1}@nmdc.co.in"
 
 
 def sent_world(su, state: str = "ACTIVE", stop_reason: str | None = None, **kwargs):
@@ -199,6 +200,19 @@ class TestNotices:
         assert inbound(su, w) == [("MATCHED", "AUTOMATED")]
         assert enrollment(su, w) == ("ACTIVE", None)
         assert replied(session_factory, w) == 0
+
+    def test_an_exchange_expiry_quoting_our_message_id_stops_nothing(self, session_factory, su):
+        """The production sample, new and already stored as a human reply."""
+        fresh, stored = sent_world(su), sent_world(su)
+        run_sync(session_factory, fresh, [page(reply_message(subject=NOTICES[1], sender=EXCHANGE_SYSTEM))])
+        store_unresolved(su, stored, subject=NOTICES[1], sender=EXCHANGE_SYSTEM)
+        report = backfill.run(session_factory, apply=False)
+        assert [m.stopped for m in report.matched if m.workspace_id == stored.ws] == [0]
+        run_sync(session_factory, stored, [page()])
+        for w in (fresh, stored):
+            assert inbound(su, w) == [("MATCHED", "AUTOMATED")]
+            assert enrollment(su, w) == ("ACTIVE", None)
+            assert replied(session_factory, w) == 0
 
 
 def snapshot(su, w):
