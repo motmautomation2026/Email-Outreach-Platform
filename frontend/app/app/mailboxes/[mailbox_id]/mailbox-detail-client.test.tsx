@@ -119,6 +119,77 @@ describe("MailboxDetailClient", () => {
     expect(cards.limits).toHaveBeenCalledOnce();
   });
 
+  describe("reopened while its data is still cached (no refetch)", () => {
+    const saved = baseMailbox({
+      provider: "SMTP",
+      sender_display_name: "Alex Smith",
+      signature_html: "<p>Alex</p>",
+      smtp_config: {
+        host: "smtp.acme.test", port: 465, security_mode: "IMPLICIT_TLS", username: "alex",
+        imap_host: "imap.acme.test", imap_port: 143, imap_username: "alex-imap",
+      },
+    });
+
+    function openTwice() {
+      useWorkspace.mockReturnValue({
+        activeWorkspaceId: "ws-1",
+        activeWorkspace: { role_code: "MANAGER" },
+      });
+      getMailbox.mockResolvedValue(saved);
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+      });
+      const open = () =>
+        render(
+          <QueryClientProvider client={client}>
+            <MailboxDetailClient mailboxId="mb-1" />
+          </QueryClientProvider>,
+        );
+      return { open };
+    }
+
+    it("fills every form, and offers no Save until something is edited", async () => {
+      const user = userEvent.setup();
+      const { open } = openTwice();
+      const first = open();
+      expect(await screen.findByLabelText("Sender Display Name")).toHaveValue("Alex Smith");
+      first.unmount();
+      open();
+
+      expect(screen.getByLabelText("Sender Display Name")).toHaveValue("Alex Smith");
+      expect(screen.getByLabelText(/Email Signature/)).toHaveValue("<p>Alex</p>");
+      expect(screen.getByLabelText(/Recipient Email Address/)).toHaveValue("sender@example.com");
+      expect(getMailbox).toHaveBeenCalledOnce();
+
+      const save = screen.getByRole("button", { name: "Save Changes" });
+      expect(save).toBeDisabled();
+      await user.click(save);
+      expect(updateMailbox).not.toHaveBeenCalled();
+
+      await user.click(screen.getByRole("button", { name: "Update Configuration" }));
+      expect(screen.getByLabelText(/^Host/)).toHaveValue("smtp.acme.test");
+      expect(screen.getByLabelText(/Incoming mail server/)).toHaveValue("imap.acme.test");
+    });
+
+    it("sends only the field that was edited, even when it is cleared", async () => {
+      const user = userEvent.setup();
+      updateMailbox.mockResolvedValue({ ...saved, sender_display_name: null });
+      const { open } = openTwice();
+      const first = open();
+      await screen.findByLabelText("Sender Display Name");
+      first.unmount();
+      open();
+      await user.clear(screen.getByLabelText("Sender Display Name"));
+      await user.click(screen.getByRole("button", { name: "Save Changes" }));
+      await waitFor(() =>
+        expect(updateMailbox).toHaveBeenCalledWith("ws-1", "mb-1", { sender_display_name: null }),
+      );
+      expect(await screen.findByText("Settings updated successfully.")).toBeInTheDocument();
+      expect(screen.getByLabelText(/Email Signature/)).toHaveValue("<p>Alex</p>");
+      expect(screen.getByRole("button", { name: "Save Changes" })).toBeDisabled();
+    });
+  });
+
   it("says a mailbox held for bounces is paused, not healthy", async () => {
     useWorkspace.mockReturnValue({
       activeWorkspaceId: "ws-1",

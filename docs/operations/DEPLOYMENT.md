@@ -241,6 +241,10 @@ mailboxes is then refused by preflight (launch blocked) and the test dialog, and
 for a campaign already running. Details:
 [ADR-0027](../adr/0027-cc-bcc-campaign-emails.md).
 
+**Inbox sync status (migration 0060).** Lets `app_api` read six columns of `mailbox_sync_states`.
+Independent of the other migrations and of the code. Until it is applied, `/inbox/sync-status`
+answers 500 and the inbox shows no sync status; nothing else is affected.
+
 **Database whose `app_guard_*` functions are owned by `postgres` (production, 2026-10-09).** 0042
 and 0044 assert that the two frozen-sequence guards are owned by `app_integrity_guard` and roll
 back with `0042 postcondition failed: ... is not SECURITY DEFINER owned by app_integrity_guard`
@@ -959,7 +963,7 @@ starts.
 
 Every backend and worker process keeps its own connection pool, and all of them connect through the Supabase **Session pooler** (port 5432), which only allows as many simultaneous clients as its **Pool size** (Supabase dashboard -> Database -> Connection pooling; often 15). Anything beyond that is refused (`MaxClientsInSessionMode: max clients reached`) and the request fails. **A local dev stack that uses the same Supabase project counts against the same limit.**
 
-- The API pool is `DB_POOL_SIZE` + `DB_MAX_OVERFLOW` from `.env` (default 3 + 3). Up to `DB_POOL_SIZE` connections stay open (and hold pooler slots) when idle; the overflow is closed again after a burst. The backend opens its `DB_POOL_SIZE` connections at startup. A connection older than 30 minutes is replaced at its next checkout (`pool_recycle`), which does not free idle slots. There is no ping before use (it cost a round trip on every request): a connection the pooler closed is noticed locally at checkout and replaced, and one that dies unnoticed is retried once when the request starts.
+- The API pool is `DB_POOL_SIZE` + `DB_MAX_OVERFLOW` from `.env` (default 6 + 0, against a production pooler Pool size of 30). Up to `DB_POOL_SIZE` connections stay open (and hold pooler slots) when idle; any overflow is closed again after a burst, so the next burst waits for new connections. The backend opens its `DB_POOL_SIZE` connections at startup. A connection older than 30 minutes is replaced at its next checkout (`pool_recycle`), which does not free idle slots. There is no ping before use (it cost a round trip on every request): a connection the pooler closed is noticed locally at checkout and replaced, and one that dies unnoticed is retried once when the request starts.
 - There are ten worker processes: worker-general 2, worker-send 2, worker-personalization 2 (its own `--concurrency=2`), worker-events 1, worker-sync 1, rate-controller 1, scheduler 1. Each Celery `--concurrency` slot is its own process with its own pool. By default `docker-compose.yml` sets them to `WORKER_DB_POOL_SIZE=0`: no idle connection, one is opened per use and closed on release, so a worker holds a pooler slot only while working. Before this, one idle connection each took 9 of 15 slots and the API could not open its own (`EMAXCONNSESSION`, confirmed in the production log on 2026-10-01).
 - Keep (API `DB_POOL_SIZE` + `DB_MAX_OVERFLOW` + connections active in workers + local dev) at or below the pooler Pool size. Raising the Pool size in Supabase is the simplest fix; otherwise lower the API's `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` further (requests hold a connection for milliseconds).
 - When the database is unreachable, the API answers `503 service_unavailable` (with `Retry-After`) instead of a generic 500, and the web app retries reads automatically. The backend log line `Database temporarily unavailable: type=... sqlstate=... detail=... pool=...` names the cause: `QueuePool limit` (not enough connections in this process), `MaxClients` (pooler limit reached), `SSL connection`/`server closed` (connection dropped).

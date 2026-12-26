@@ -68,7 +68,7 @@ class UsageService:
                 SELECT count(*)
                 FROM mailboxes
                 WHERE workspace_id = :ws_id
-                  AND status = 'CONNECTED'
+                  AND connection_state = 'CONNECTED'
                 """
             ),
             {"ws_id": str(workspace_id)},

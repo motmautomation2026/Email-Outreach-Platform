@@ -69,7 +69,7 @@ def test_queue_pool_recycles_connections_and_never_pings() -> None:
     assert engine.pool._pre_ping is False
 
 
-def test_api_pool_defaults_to_three_plus_three() -> None:
+def test_api_pool_defaults_to_six_open_connections() -> None:
     fields = Settings.model_fields
-    assert fields["db_pool_size"].default == 3
-    assert fields["db_max_overflow"].default == 3
+    assert fields["db_pool_size"].default == 6
+    assert fields["db_max_overflow"].default == 0

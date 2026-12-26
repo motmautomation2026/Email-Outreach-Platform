@@ -74,13 +74,15 @@ export function MailboxDetailClient({ mailboxId: propId }: { mailboxId?: string 
 
   const isNewlyConnected = searchParams.get("connected") === "true";
 
-  // Form states
-  const [displayName, setDisplayName] = useState<string | null>(null);
-  const [signatureHtml, setSignatureHtml] = useState<string | null>(null);
-  const [hasLoadedForm, setHasLoadedForm] = useState(false);
+  // Only what the user changed; the fields show the mailbox's own value otherwise, and
+  // Save sends nothing else, so an unedited field can never be overwritten.
+  const [senderEdits, setSenderEdits] = useState<{
+    sender_display_name?: string | null;
+    signature_html?: string | null;
+  }>({});
 
   // Test send states
-  const [testRecipient, setTestRecipient] = useState("");
+  const [typedTestRecipient, setTestRecipient] = useState<string | null>(null);
   const [testSendResult, setTestSendResult] = useState<MailboxTestSendResult | null>(null);
   const [testSendError, setTestSendError] = useState<string | null>(null);
 
@@ -97,34 +99,13 @@ export function MailboxDetailClient({ mailboxId: propId }: { mailboxId?: string 
   const [smtpUsername, setSmtpUsername] = useState("");
   const [smtpPassword, setSmtpPassword] = useState("");
   const [imap, setImap] = useState<ImapSettings>(IMAP_DEFAULTS);
-  const [hasLoadedSmtpForm, setHasLoadedSmtpForm] = useState(false);
 
   const mailboxQuery = useQuery({
     queryKey: ["workspace", activeWorkspaceId, "mailbox", mailboxId],
-    queryFn: async () => {
-      if (!activeWorkspaceId) throw new Error("No active workspace");
-      const data = await getMailbox(activeWorkspaceId, mailboxId);
-      if (!hasLoadedForm) {
-        setDisplayName(data.sender_display_name);
-        setSignatureHtml(data.signature_html);
-        setTestRecipient(data.email_address);
-        setHasLoadedForm(true);
-      }
-      if (!hasLoadedSmtpForm && data.smtp_config) {
-        setSmtpHost(data.smtp_config.host);
-        setSmtpPort(data.smtp_config.port);
-        setSmtpSecurityMode(data.smtp_config.security_mode);
-        setSmtpUsername(data.smtp_config.username);
-        setImap({
-          host: data.smtp_config.imap_host ?? "",
-          port: data.smtp_config.imap_port ?? 993,
-          username: data.smtp_config.imap_username ?? "",
-          password: "",
-        });
-        setHasLoadedSmtpForm(true);
-      }
-      return data;
-    },
+    queryFn: () =>
+      activeWorkspaceId
+        ? getMailbox(activeWorkspaceId, mailboxId)
+        : Promise.reject(new Error("No active workspace")),
     enabled: Boolean(activeWorkspaceId && mailboxId),
   });
 
@@ -136,17 +117,34 @@ export function MailboxDetailClient({ mailboxId: propId }: { mailboxId?: string 
   }, [queryClient, activeWorkspaceId, mailboxId]);
 
   const mailbox = mailboxQuery.data;
+  const testRecipient = typedTestRecipient ?? mailbox?.email_address ?? "";
+
+  function openSmtpEditForm() {
+    const config = mailbox?.smtp_config;
+    if (config) {
+      setSmtpHost(config.host);
+      setSmtpPort(config.port);
+      setSmtpSecurityMode(config.security_mode);
+      setSmtpUsername(config.username);
+      setImap({
+        host: config.imap_host ?? "",
+        port: config.imap_port ?? 993,
+        username: config.imap_username ?? "",
+        password: "",
+      });
+    }
+    setSmtpPassword("");
+    setShowSmtpEditForm(true);
+  }
 
   // Mutations
   const updateMutation = useMutation({
     mutationFn: async () => {
       if (!activeWorkspaceId) throw new Error("No active workspace");
-      return updateMailbox(activeWorkspaceId, mailboxId, {
-        sender_display_name: displayName,
-        signature_html: signatureHtml,
-      });
+      return updateMailbox(activeWorkspaceId, mailboxId, senderEdits);
     },
     onSuccess: (updated) => {
+      setSenderEdits({});
       queryClient.setQueryData(
         ["workspace", activeWorkspaceId, "mailbox", mailboxId],
         updated,
@@ -370,7 +368,7 @@ export function MailboxDetailClient({ mailboxId: propId }: { mailboxId?: string 
             {mailbox.provider === "SMTP" && mayManage ? (
               <Button
                 variant="outline"
-                onClick={() => setShowSmtpEditForm((v) => !v)}
+                onClick={() => (showSmtpEditForm ? setShowSmtpEditForm(false) : openSmtpEditForm())}
               >
                 <RefreshCw className="mr-2 h-4 w-4" />
                 Update Configuration
@@ -809,8 +807,14 @@ export function MailboxDetailClient({ mailboxId: propId }: { mailboxId?: string 
         <div className="space-y-4">
           <Field id="display-name" label="Sender Display Name">
             <Input
-              value={displayName ?? ""}
-              onChange={(e) => setDisplayName(e.target.value || null)}
+              value={
+                (senderEdits.sender_display_name !== undefined
+                  ? senderEdits.sender_display_name
+                  : mailbox.sender_display_name) ?? ""
+              }
+              onChange={(e) =>
+                setSenderEdits({ ...senderEdits, sender_display_name: e.target.value || null })
+              }
               placeholder="e.g. Alex Smith"
               disabled={!mayManage || updateMutation.isPending}
             />
@@ -820,8 +824,14 @@ export function MailboxDetailClient({ mailboxId: propId }: { mailboxId?: string 
             <textarea
               id="signature"
               rows={4}
-              value={signatureHtml ?? ""}
-              onChange={(e) => setSignatureHtml(e.target.value || null)}
+              value={
+                (senderEdits.signature_html !== undefined
+                  ? senderEdits.signature_html
+                  : mailbox.signature_html) ?? ""
+              }
+              onChange={(e) =>
+                setSenderEdits({ ...senderEdits, signature_html: e.target.value || null })
+              }
               placeholder="<p>Best regards,<br/>Alex Smith</p>"
               disabled={!mayManage || updateMutation.isPending}
               className="w-full rounded-md border border-slate-200 bg-white p-3 text-sm text-slate-900 shadow-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-600 disabled:opacity-50 font-mono"
@@ -833,7 +843,7 @@ export function MailboxDetailClient({ mailboxId: propId }: { mailboxId?: string 
           <div className="flex justify-end pt-2">
             <Button
               onClick={() => updateMutation.mutate()}
-              disabled={updateMutation.isPending}
+              disabled={updateMutation.isPending || Object.keys(senderEdits).length === 0}
             >
               {updateMutation.isPending ? (
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />

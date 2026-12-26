@@ -198,12 +198,15 @@ class MailboxService:
         if not existing:
             raise AppError("not_found", "Mailbox not found", status_code=404)
 
-        self.repo.update_mailbox_metadata(
-            workspace_id,
-            mailbox_id,
-            payload.sender_display_name,
-            payload.signature_html,
-        )
+        # A field the request leaves out keeps its value; only an explicit null clears it.
+        changes = payload.model_dump(exclude_unset=True)
+        if changes:
+            self.repo.update_mailbox_metadata(
+                workspace_id,
+                mailbox_id,
+                changes.get("sender_display_name", existing["sender_display_name"]),
+                changes.get("signature_html", existing["signature_html"]),
+            )
         return self.get_mailbox(workspace_id, mailbox_id)
 
     # -------------------------------------------------------------------------

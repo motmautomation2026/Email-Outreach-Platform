@@ -56,7 +56,7 @@ def usage_db():
         CREATE TABLE mailboxes (
             id TEXT PRIMARY KEY,
             workspace_id TEXT NOT NULL,
-            status TEXT NOT NULL
+            connection_state TEXT NOT NULL
         );
         """
         )
@@ -168,7 +168,7 @@ def test_get_workspace_usage_with_data_and_custom_limits(usage_db):
     # 2 connected mailboxes, 1 disconnected
     usage_db.execute(
         text(
-            "INSERT INTO mailboxes (id, workspace_id, status) VALUES "
+            "INSERT INTO mailboxes (id, workspace_id, connection_state) VALUES "
             "(:mb1, :ws, 'CONNECTED'), (:mb2, :ws, 'CONNECTED'), "
             "(:mb3, :ws, 'DISCONNECTED')"
         ),
