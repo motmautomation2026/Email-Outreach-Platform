@@ -176,7 +176,9 @@ def analytics_db() -> Session:
             id TEXT PRIMARY KEY,
             workspace_id TEXT NOT NULL,
             mailbox_id TEXT NOT NULL,
-            classification TEXT
+            classification TEXT,
+            association_status TEXT NOT NULL DEFAULT 'MATCHED',
+            received_at TIMESTAMP
         );
         """
         )
@@ -301,16 +303,38 @@ def test_campaign_analytics_metric_calculations(analytics_db: Session) -> None:
         },
     )
 
-    # Seed outcomes: 1 reply on enr_1
-    analytics_db.execute(
-        text(
-            """
-            INSERT INTO public.recipient_outcomes (id, workspace_id, enrollment_id, kind, source_key, occurred_at)
-            VALUES (:o1, :ws, :e1, 'REPLIED', 'rep-1', :now)
-            """
-        ),
-        {"o1": str(uuid.uuid4()), "ws": str(ws_id), "e1": str(enr_1), "now": now},
-    )
+    # enr_1 answers twice in person, enr_2 only automatically (I-110)
+    for enrollment, outbound, classification in (
+        (enr_1, msg_1, "HUMAN_REPLY"),
+        (enr_1, msg_1, "HUMAN_REPLY"),
+        (enr_2, msg_2, "OUT_OF_OFFICE"),
+    ):
+        ids = {
+            "im": str(uuid.uuid4()),
+            "l": str(uuid.uuid4()),
+            "ws": str(ws_id),
+            "mb": str(mb_id),
+            "cid": str(camp_id),
+            "e": str(enrollment),
+            "om": str(outbound),
+            "cls": classification,
+            "now": now,
+        }
+        analytics_db.execute(
+            text(
+                "INSERT INTO public.inbound_messages (id, workspace_id, mailbox_id, classification, received_at) VALUES (:im, :ws, :mb, :cls, :now)"
+            ),
+            ids,
+        )
+        analytics_db.execute(
+            text(
+                """
+                INSERT INTO public.inbound_outreach_links (id, workspace_id, mailbox_id, inbound_message_id, outbound_message_id, campaign_id, enrollment_id, evidence_type, confidence, status)
+                VALUES (:l, :ws, :mb, :im, :om, :cid, :e, 'IN_REPLY_TO', 'HIGH', 'CONFIRMED')
+                """
+            ),
+            ids,
+        )
     # Message-level events: msg_2 bounced (hard), msg_1 was opened 5 times
     analytics_db.execute(
         text(
@@ -343,6 +367,7 @@ def test_campaign_analytics_metric_calculations(analytics_db: Session) -> None:
     assert stats["failed"] == 1
     assert stats["bounced"] == 1
     assert stats["replied"] == 1
+    assert stats["replied_with_auto"] == 2
     assert stats["bounce_rate"] == 50.0  # 1 bounced / 2 sent
     assert stats["hard_bounced"] == 1 and stats["soft_bounced"] == 0
     assert stats["delivered_estimated"] == 1  # sent - bounced
@@ -350,7 +375,7 @@ def test_campaign_analytics_metric_calculations(analytics_db: Session) -> None:
     assert stats["opened"] == 1
     assert stats["total_opens"] == 5
     assert stats["open_rate"] == 100.0
-    assert stats["reply_rate"] == 50.0  # 1 / 2 = 50%
+    assert stats["reply_rate"] == 50.0  # 1 lead / 2 contacted
     assert stats["open_tracking_supported"] is False  # not configured in tests
 
 

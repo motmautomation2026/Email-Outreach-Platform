@@ -68,7 +68,12 @@ class WorkspaceOverviewAnalytics(BaseModel):
         ge=0, description="Unique recipient addresses sent at least 1 email in period"
     )
     emails_sent: int = Field(ge=0, description="Total outbound messages accepted")
-    replies: int = Field(ge=0, description="Total authoritative replies received")
+    replies: int = Field(
+        ge=0, description="Distinct leads with a human reply, per campaign"
+    )
+    replies_with_auto: int = Field(
+        ge=0, description="replies, plus leads with only an automatic answer"
+    )
     bounces: int = Field(
         ge=0, description="Sent emails (in the window) reported undeliverable"
     )
@@ -83,7 +88,7 @@ class WorkspaceOverviewAnalytics(BaseModel):
     unsubscribes: int = Field(ge=0, description="Total unsubscribes recorded")
     complaints: int = Field(ge=0, description="Total complaints recorded")
     failed_sends: int = Field(ge=0, description="Total outbound messages marked FAILED")
-    reply_rate: float = Field(ge=0.0, le=100.0, description="replies / emails_sent %")
+    reply_rate: float = Field(ge=0.0, le=100.0, description="replies / leads contacted %")
     bounce_rate: float = Field(ge=0.0, le=100.0, description="bounces / emails_sent %")
     open_rate: float = Field(
         default=0.0, ge=0.0, le=100.0, description="opens / delivered_estimated %"
@@ -136,7 +141,10 @@ class CampaignAnalytics(BaseModel):
     total_opens: int = Field(default=0, ge=0, description="All open events")
     complained: int = Field(ge=0, description="Recipients with complaint recorded")
     unsubscribed: int = Field(ge=0, description="Recipients with unsubscribe recorded")
-    replied: int = Field(ge=0, description="Recipients with reply recorded")
+    replied: int = Field(ge=0, description="Distinct leads with a human reply")
+    replied_with_auto: int = Field(
+        ge=0, description="replied, plus leads with only an automatic answer"
+    )
     unique_recipients_contacted: int = Field(
         ge=0, description="Distinct recipients sent at least 1 message"
     )
@@ -151,7 +159,9 @@ class CampaignAnalytics(BaseModel):
     unsubscribe_rate: float = Field(
         ge=0.0, le=100.0, description="unsubscribed / sent %"
     )
-    reply_rate: float = Field(ge=0.0, le=100.0, description="replied / sent %")
+    reply_rate: float = Field(
+        ge=0.0, le=100.0, description="replied / unique_recipients_contacted %"
+    )
     failure_rate: float = Field(
         ge=0.0, le=100.0, description="failed / (sent + failed) %"
     )

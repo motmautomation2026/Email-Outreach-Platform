@@ -41,6 +41,7 @@ function overviewFixture(overrides: Record<string, unknown> = {}) {
     prospects_contacted: 150,
     emails_sent: 300,
     replies: 24,
+    replies_with_auto: 31,
     bounces: 6,
     unsubscribes: 2,
     complaints: 0,

@@ -12,7 +12,7 @@ class ConversationFilter(str, Enum):
     UNREAD = "UNREAD"
     READ = "READ"
     REPLIED = "REPLIED"
-    # Replies not matched to a lead (another sender, or a Send-test email).
+    # Replies tied to no single lead: to a Send-test email, or to several of ours.
     UNLINKED = "UNLINKED"
     ARCHIVED = "ARCHIVED"
 

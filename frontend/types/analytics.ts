@@ -38,7 +38,10 @@ export type WorkspaceOverviewAnalytics = {
   timezone: string;
   prospects_contacted: number;
   emails_sent: number;
+  /** Distinct leads with a human reply, per campaign. */
   replies: number;
+  /** The same, plus leads with only an out-of-office or automatic answer. */
+  replies_with_auto: number;
   bounces: number;
   /** Distinct delivered emails opened at least once. */
   opens?: number;
@@ -85,7 +88,10 @@ export type CampaignAnalytics = {
   total_opens?: number;
   complained: number;
   unsubscribed: number;
+  /** Distinct leads with a human reply. */
   replied: number;
+  /** The same, plus leads with only an out-of-office or automatic answer. */
+  replied_with_auto: number;
   unique_recipients_contacted: number;
   unique_recipients_replied: number;
   bounce_rate: number;

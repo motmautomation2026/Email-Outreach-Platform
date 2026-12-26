@@ -132,29 +132,23 @@ def _quotes_our_message(inbound: str, *, sqlite: bool, purpose: str | None = Non
     )
 
 
-def _is_reply_conversation(*, sqlite: bool) -> str:
-    """The inbox is for replies to our outreach, not a mirror of the mailbox.
-    A conversation qualifies once one of its inbound messages was matched to an
-    outbound message, carries an outreach link (including ambiguous
-    candidates), or quotes an email we sent (an UNRESOLVED reply from another
-    address, or to a Send-test email; listed as "not linked to a lead").
-    Unrelated mail stored before sync started filtering quotes none of our
-    emails, so it stays in the database but is not listed."""
-    return (
-        "EXISTS (SELECT 1 FROM public.inbound_messages rim "
-        "WHERE rim.workspace_id = c.workspace_id AND rim.conversation_id = c.id "
-        "AND (rim.association_status = 'MATCHED' OR EXISTS ("
-        "SELECT 1 FROM public.inbound_outreach_links rl "
-        "WHERE rl.workspace_id = rim.workspace_id AND rl.inbound_message_id = rim.id) "
-        f"OR (rim.association_status = 'UNRESOLVED' AND {_quotes_our_message('rim', sqlite=sqlite)})))"
-    )
+# The inbox is for replies to our outreach, not a mirror of the mailbox: a
+# conversation is listed, and a message shown, only if it answers an email Outly
+# sent (MATCHED). Rows from before I-110 that do not are never read here.
+_IS_REPLY_CONVERSATION = (
+    "EXISTS (SELECT 1 FROM public.inbound_messages rim "
+    "WHERE rim.workspace_id = c.workspace_id AND rim.conversation_id = c.id "
+    "AND rim.association_status = 'MATCHED')"
+)
 
-
-# Conversations with no reply matched to a lead's enrollment.
+# Conversations with no reply tied to a lead: answers to a Send-test email, or to
+# several of our emails at once.
 _IS_UNLINKED_CONVERSATION = (
     "NOT EXISTS (SELECT 1 FROM public.inbound_messages lm "
+    "JOIN public.inbound_outreach_links ll "
+    "ON ll.workspace_id = lm.workspace_id AND ll.inbound_message_id = lm.id "
     "WHERE lm.workspace_id = c.workspace_id AND lm.conversation_id = c.id "
-    "AND lm.association_status = 'MATCHED')"
+    "AND lm.association_status = 'MATCHED' AND ll.status = 'CONFIRMED')"
 )
 
 
@@ -182,7 +176,7 @@ class InboxRepository:
             WHERE c.workspace_id = :ws
               AND c.archived_at IS NULL
               AND (c.read_at IS NULL OR c.read_at < c.latest_activity_at)
-              AND {_is_reply_conversation(sqlite=self._is_sqlite())}
+              AND {_IS_REPLY_CONVERSATION}
             """
         )
         val = self.session.execute(query, {"ws": str(workspace_id)}).scalar()
@@ -202,7 +196,7 @@ class InboxRepository:
         """Retrieve paginated conversations with server-side filters and search."""
         decoded_cursor = decode_inbox_cursor(cursor)
 
-        where_clauses = ["c.workspace_id = :ws", _is_reply_conversation(sqlite=self._is_sqlite())]
+        where_clauses = ["c.workspace_id = :ws", _IS_REPLY_CONVERSATION]
         params: dict[str, Any] = {"ws": str(workspace_id)}
 
         # Filter mode
@@ -223,6 +217,7 @@ class InboxRepository:
                 EXISTS (
                     SELECT 1 FROM public.inbound_messages im
                     WHERE im.workspace_id = c.workspace_id AND im.conversation_id = c.id
+                      AND im.association_status = 'MATCHED'
                 )
                 """
             )
@@ -247,6 +242,7 @@ class InboxRepository:
                     EXISTS (
                         SELECT 1 FROM public.inbound_messages im_s
                         WHERE im_s.workspace_id = c.workspace_id AND im_s.conversation_id = c.id
+                          AND im_s.association_status = 'MATCHED'
                           AND (
                               im_s.subject LIKE :sq
                               OR CAST(im_s.participants AS TEXT) LIKE :sq
@@ -379,8 +375,11 @@ class InboxRepository:
             text(
                 f"""
                 SELECT tim.conversation_id,
-                  MAX(CASE WHEN tim.association_status = 'MATCHED' THEN 1 ELSE 0 END)
-                    AS is_linked,
+                  MAX(CASE WHEN EXISTS (SELECT 1 FROM public.inbound_outreach_links cl
+                                        WHERE cl.workspace_id = tim.workspace_id
+                                          AND cl.inbound_message_id = tim.id
+                                          AND cl.status = 'CONFIRMED')
+                      THEN 1 ELSE 0 END) AS is_linked,
                   MAX(CASE WHEN {_quotes_our_message("tim", sqlite=sqlite, purpose="CONTROLLED_TEST")}
                         OR EXISTS (SELECT 1 FROM public.inbound_outreach_links tl
                                    JOIN public.messages tm
@@ -392,6 +391,7 @@ class InboxRepository:
                       THEN 1 ELSE 0 END) AS is_test_reply
                 FROM public.inbound_messages tim
                 WHERE tim.workspace_id = :ws AND tim.conversation_id IN ({placeholders})
+                  AND tim.association_status = 'MATCHED'
                 GROUP BY tim.conversation_id
                 """
             ),
@@ -426,6 +426,7 @@ class InboxRepository:
                                         ORDER BY received_at DESC, id DESC) AS newest
               FROM public.inbound_messages
               WHERE workspace_id = :ws AND conversation_id IN ({placeholders})
+                AND association_status = 'MATCHED'
             ) latest WHERE newest = 1
             """
         )
@@ -441,6 +442,7 @@ class InboxRepository:
               JOIN public.inbound_outreach_links l
                 ON l.workspace_id = im.workspace_id AND l.inbound_message_id = im.id
               WHERE im.workspace_id = :ws AND im.conversation_id IN ({placeholders})
+                AND im.association_status = 'MATCHED'
             )
             SELECT * FROM (
               SELECT ours.conversation_id, m.content_subject, m.frozen_destination,
@@ -521,7 +523,7 @@ class InboxRepository:
             FROM public.conversations c
             LEFT JOIN public.mailboxes mb ON mb.workspace_id = c.workspace_id AND mb.id = c.mailbox_id
             LEFT JOIN public.campaigns camp ON camp.workspace_id = c.workspace_id AND camp.id = {_CONVERSATION_CAMPAIGN}
-            WHERE c.workspace_id = :ws AND c.id = :cid
+            WHERE c.workspace_id = :ws AND c.id = :cid AND {_IS_REPLY_CONVERSATION}
             """
         )
         # Inbound messages
@@ -541,6 +543,7 @@ class InboxRepository:
                      LIMIT 1) AS step_position
             FROM public.inbound_messages im
             WHERE im.workspace_id = :ws AND im.conversation_id = :cid
+              AND im.association_status = 'MATCHED'
             ORDER BY im.received_at ASC, im.id ASC
             """
         )
@@ -563,6 +566,7 @@ class InboxRepository:
                       WHERE workspace_id = :ws AND inbound_message_id IN (
                           SELECT id FROM public.inbound_messages
                           WHERE workspace_id = :ws AND conversation_id = :cid
+                            AND association_status = 'MATCHED'
                       )
                   )
               )

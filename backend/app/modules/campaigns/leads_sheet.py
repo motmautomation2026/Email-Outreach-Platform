@@ -16,6 +16,7 @@ from app.core.audit import record_user_audit
 from app.core.errors import AppError
 from app.core.permissions import has_permission
 from app.db.read_together import read_together
+from app.modules.analytics.repository import IS_HUMAN, MATCHED_REPLIES
 from app.modules.campaigns.schemas import CampaignListStats
 from app.modules.leads.fields import PROFILE_FIELD_NAMES
 from app.modules.leads.service import LeadService
@@ -257,7 +258,7 @@ ranked AS (
 # statuses the Audience card's "will be emailed" / "already emailed" add up (I-94).
 _IN_CAMPAIGN = ("WILL_SEND", "SENT", "REPLIED", "BOUNCED")
 
-_LIST_STATS_SQL = """
+_LIST_STATS_SQL = f"""
 , live AS (
     SELECT campaign_id, count(*) AS in_campaign
     FROM ranked WHERE status = ANY(CAST(:in_campaign AS text[]))
@@ -268,9 +269,10 @@ emailed AS (
     SELECT m.campaign_id, m.enrollment_id, count(*) AS sent,
            count(b.id) AS bounced,
            bool_or(b.id IS NULL AND o.id IS NOT NULL) AS opened,
-           EXISTS (SELECT 1 FROM recipient_outcomes ro
-                   WHERE ro.workspace_id = :ws AND ro.enrollment_id = m.enrollment_id
-                     AND ro.kind = 'REPLIED') AS replied
+           -- Same definition as the campaign's analytics (I-110).
+           EXISTS (SELECT 1 FROM {MATCHED_REPLIES}
+                   WHERE l.workspace_id = :ws AND l.enrollment_id = m.enrollment_id
+                     AND {IS_HUMAN}) AS replied
     FROM messages m
     LEFT JOIN message_events b
       ON b.workspace_id = m.workspace_id AND b.message_id = m.id AND b.kind = 'BOUNCED'

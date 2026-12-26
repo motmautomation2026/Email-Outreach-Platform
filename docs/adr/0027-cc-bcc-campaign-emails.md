@@ -111,6 +111,8 @@ Implementation notes: neither a participant bounce nor an unattributed one write
 
 Extended 2026-12-26 (I-109, approved by the owner): the setting also governs a reply from an address that was not copied but quotes our Message-ID (alias, colleague, forward). See [REPLY_SYNC](../architecture/REPLY_SYNC.md).
 
+Changed 2026-12-26 (I-110): reply counts come from the confirmed links, so a participant's human reply counts as a reply of that lead even when the setting is off. The setting only decides whether the sequence stops.
+
 ### D11 Paused edits and the frozen sequence
 
 CC/BCC is content. Step columns follow the existing guard (content columns may change on a PAUSED campaign's frozen steps; `email_cc_mode` is content, not structure). Campaign-level columns are editable in DRAFT and PAUSED only — enforced in the service and in `app_guard_campaign_snapshot`. Not-yet-sent messages are re-rendered by the existing post-resume reconcile, which also refreshes their CC/BCC. `compute_sequence_content_digest` and `compute_approval_digest` include CC/BCC only when set.

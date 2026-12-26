@@ -278,3 +278,47 @@ class TestDeliveryNotices:
             received_at=datetime.now(UTC),
         )
         assert normalize_inbound_message(message, provider="GMAIL").classification == "AUTOMATED"
+
+
+class TestUserUnknownIsAHardBounce:
+    """I-110: the notice names the dead address; nothing else is concluded from it."""
+
+    def report(self, subject, sender, body="Details below.", in_reply_to=None):
+        return parse_delivery_report(
+            from_address=sender,
+            subject=subject,
+            headers={},
+            content_text=body,
+            report_text=None,
+            in_reply_to=in_reply_to,
+        )
+
+    @pytest.mark.parametrize(
+        ("subject", "sender", "body", "in_reply_to"),
+        [
+            ("Warning: jane@y.test - User unknown!", "MDaemon@y.test", "", None),
+            ("Warning: jane@y.test - User unknown!", "support@y.test", "", None),
+            ("Warning: jane@y.test - User unknown!", "support@mail.y.test", "", None),
+            ("Warning: jane - User unknown!", "mdaemon@y.test", "", None),
+            ("Message status", "mail-daemon@y.test", "Hello,\njane@y.test: mailbox not found", None),
+            ("Warning: Jane@Y.test - User unknown!", "mdaemon@y.test", "", "<sent-1@acme.test>"),
+        ],
+    )
+    def test_names_the_address(self, subject, sender, body, in_reply_to) -> None:
+        found = self.report(subject, sender, body, in_reply_to)
+        assert found is not None and found.named_address_only
+        assert (found.bounce_type, found.failed_recipient) == ("HARD", "jane@y.test")
+
+    @pytest.mark.parametrize(
+        ("subject", "sender", "body", "in_reply_to"),
+        [
+            # A person, or a domain that cannot speak for the address.
+            ("Re: Warning: jane@y.test - User unknown!", "buyer@y.test", "", None),
+            ("Warning: jane@y.test - User unknown!", "buyer@y.test", "", "<sent-1@acme.test>"),
+            ("Warning: jane@y.test - User unknown!", "support@else.test", "", None),
+            ("Re: Hello", "buyer@y.test", "jane@y.test: user unknown", None),
+            ("Warning: we are closed", "mdaemon@y.test", "", None),
+        ],
+    )
+    def test_anything_else_is_no_bounce(self, subject, sender, body, in_reply_to) -> None:
+        assert self.report(subject, sender, body, in_reply_to) is None

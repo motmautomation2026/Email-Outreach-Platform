@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -23,7 +24,7 @@ from app.core.metrics import (
     record_sync_resync_triggered,
 )
 from app.db.context import enter_worker_scope
-from app.modules.events.bounce_service import BounceService
+from app.modules.events.bounce_service import BounceResult, BounceService
 from app.modules.events.repository import EventRepository
 from app.modules.mailboxes.providers.base import (
     EmailProvider,
@@ -45,7 +46,9 @@ from app.modules.replies.schemas import (
     InboundClassification,
     MailboxSyncResult,
     NormalizedInboundMessage,
+    PendingMessage,
     ReplyMatchCandidate,
+    ReplyMatchResult,
     SyncCheckpoint,
 )
 from app.modules.safety.evaluator import MailboxSafetyEvaluator
@@ -56,6 +59,40 @@ CREDENTIAL_REFRESH_SAFETY_MARGIN = timedelta(minutes=5)
 # How long a mailbox that cannot sync (no read scope, no IMAP) is parked.
 _PARKED_RETRY_SECONDS = 3600
 _BACKOFF_BASE_SECONDS = 60
+# How long the header ids of a message that may still match are kept (I-110).
+PENDING_RETENTION = timedelta(days=7)
+# They share mailbox_sync_states.cursor_data (32 KB) with the provider cursor.
+_PENDING_MAX_BYTES = 16_000
+_PENDING_MAX_HEADER_IDS = 10
+_NOT_HUMAN = (
+    InboundClassification.OUT_OF_OFFICE.value,
+    InboundClassification.AUTOMATED.value,
+)
+
+
+@dataclass
+class _Counts:
+    persisted: int = 0
+    deduplicated: int = 0
+    matched: int = 0
+    pending: int = 0
+    stopped_enrollments: int = 0
+    cancelled_messages: int = 0
+    bounces: int = 0
+    not_replies: int = 0
+
+
+def _remember(checkpoint: SyncCheckpoint, message: PendingMessage) -> None:
+    """Keep a pending message in the checkpoint, dropping the oldest ones when they
+    outgrow their share of it."""
+    checkpoint.pending = [
+        p
+        for p in checkpoint.pending
+        if p.provider_message_id != message.provider_message_id
+    ] + [message]
+    while sum(len(p.model_dump_json()) for p in checkpoint.pending) > _PENDING_MAX_BYTES:
+        dropped = checkpoint.pending.pop(0)
+        logger.warning("reply_sync_pending_dropped since=%s", dropped.since.isoformat())
 
 
 def _safe_error_summary(exc: BaseException) -> str:
@@ -442,14 +479,7 @@ class ReplySyncService:
         )
 
         discovered = 0
-        persisted = 0
-        deduplicated = 0
-        matched = 0
-        unresolved = 0
-        stopped_enr = 0
-        cancelled_msg = 0
-        bounces = 0
-        not_replies = 0
+        counts = _Counts()
         pages_processed = 0
         finished = False
 
@@ -509,156 +539,40 @@ class ReplySyncService:
                     workspace_id=workspace_id,
                     status="RATE_LIMITED",
                     messages_discovered=discovered,
-                    messages_persisted=persisted,
-                    messages_deduplicated=deduplicated,
-                    replies_matched=matched,
-                    replies_unresolved=unresolved,
-                    enrollments_stopped=stopped_enr,
-                    future_messages_cancelled=cancelled_msg,
+                    messages_persisted=counts.persisted,
+                    messages_deduplicated=counts.deduplicated,
+                    replies_matched=counts.matched,
+                    replies_unresolved=counts.pending,
+                    enrollments_stopped=counts.stopped_enrollments,
+                    future_messages_cancelled=counts.cancelled_messages,
                 )
 
             page_messages = page_result.messages
             discovered += len(page_messages)
             record_reply_sync_messages_discovered(provider_name, len(page_messages))
 
+            # Asked after the page was read: any email these messages answer had
+            # already left, so it is recorded by now or counted here.
+            may_match_later = bool(page_messages) and (
+                self.repository.has_unidentified_sends(
+                    workspace_id=workspace_id,
+                    mailbox_id=mailbox_id,
+                    since=now - PENDING_RETENTION,
+                )
+            )
             for raw_msg in page_messages:
-                normalized = normalize_inbound_message(raw_msg, provider=provider_name)
-
-                # Our own copy of a sent message is never an inbound reply.
-                if mailbox_address and normalized.from_address == mailbox_address:
-                    continue
-
-                # Delivery-status notifications are bounce evidence, not replies.
-                if (
-                    normalized.classification == InboundClassification.BOUNCE.value
-                    and normalized.delivery_report is not None
-                ):
-                    self._record_bounce(
-                        workspace_id=workspace_id,
-                        mailbox_id=mailbox_id,
-                        normalized=normalized,
-                    )
-                    bounces += 1
-                    continue
-
-                # Load outbound candidate messages
-                rfc_ids = list(normalized.references)
-                if normalized.in_reply_to:
-                    rfc_ids.insert(0, normalized.in_reply_to)
-
-                candidates = self.repository.load_outbound_candidates(
+                pending = self._ingest(
+                    normalize_inbound_message(raw_msg, provider=provider_name),
                     workspace_id=workspace_id,
                     mailbox_id=mailbox_id,
-                    rfc_message_ids=rfc_ids,
-                    sender_address=normalized.from_address,
-                    provider_thread_id=normalized.provider_thread_id,
-                )
-
-                # No candidate means the sender was never emailed by this mailbox,
-                # the message quotes none of our Message-IDs and it is not in a
-                # thread we started: it cannot be a reply to our outreach, so it
-                # must not become an inbox conversation. Anything with a candidate
-                # is kept even if unmatched, so the reconciliation sweep can still
-                # attach it once identifiers arrive.
-                if not candidates and not self.repository.references_controlled_test(
-                    workspace_id=workspace_id,
-                    mailbox_id=mailbox_id,
-                    rfc_message_ids=rfc_ids,
-                ):
-                    not_replies += 1
-                    continue
-
-                # Find or create conversation
-                local_anchor = normalized.rfc_message_id or normalized.provider_message_id
-                conv_id = self.repository.find_or_create_conversation(
-                    workspace_id=workspace_id,
-                    mailbox_id=mailbox_id,
-                    provider_thread_id=normalized.provider_thread_id,
-                    local_anchor_id=local_anchor,
-                    campaign_summary_id=None,
-                    activity_at=normalized.received_at,
-                )
-
-                # Match
-                match_result = ReplyMatcher.match(normalized, candidates)
-
-                # Insert inbound message (deduplicated)
-                inbound_id, is_duplicate = self.repository.insert_inbound_message(
-                    workspace_id=workspace_id,
-                    mailbox_id=mailbox_id,
-                    conversation_id=conv_id,
+                    mailbox_address=mailbox_address,
+                    provider_name=provider_name,
                     connection_generation=cred_gen,
-                    inbound=normalized,
-                    association_status=match_result.association_status,
+                    counts=counts,
                 )
-
-                if is_duplicate or not inbound_id:
-                    deduplicated += 1
-                    record_inbound_message_deduplicated(provider_name)
-                    continue
-
-                persisted += 1
-
-                # Correlation & Campaign Safety
-                if match_result.is_matched and match_result.matched_candidate:
-                    matched_cand = match_result.matched_candidate
-                    matched += 1
-                    record_reply_matched(matched_cand.evidence_type, matched_cand.confidence)
-
-                    # Insert confirmed outreach link
-                    self.repository.insert_outreach_link(
-                        workspace_id=workspace_id,
-                        mailbox_id=mailbox_id,
-                        inbound_message_id=inbound_id,
-                        outbound_message_id=matched_cand.outbound_message_id,
-                        campaign_id=matched_cand.campaign_id,
-                        enrollment_id=matched_cand.enrollment_id,
-                        evidence_type=matched_cand.evidence_type,
-                        confidence=matched_cand.confidence,
-                        status="CONFIRMED",
-                        matched_at=now,
-                    )
-
-                    # Qualifying reply check (OOO/auto replies do not terminate campaign)
-                    is_qualifying = matched_cand.stops_sequence and (
-                        normalized.classification
-                        not in (
-                            InboundClassification.OUT_OF_OFFICE.value,
-                            InboundClassification.AUTOMATED.value,
-                        )
-                    )
-
-                    if is_qualifying:
-                        st_enr, cn_msg = self.repository.record_reply_outcome_and_stop_campaign(
-                            workspace_id=workspace_id,
-                            enrollment_id=matched_cand.enrollment_id,
-                            campaign_id=matched_cand.campaign_id,
-                            inbound_message_id=inbound_id,
-                            provider_message_id=normalized.provider_message_id,
-                            occurred_at=normalized.received_at,
-                        )
-                        stopped_enr += st_enr
-                        cancelled_msg += cn_msg
-                        if st_enr > 0:
-                            record_campaign_stopped_by_reply()
-                        if cn_msg > 0:
-                            record_future_message_cancelled_by_reply(cn_msg)
-                else:
-                    unresolved += 1
-                    # Record ambiguous candidate links if present
-                    if match_result.candidates:
-                        for amb_cand in match_result.candidates:
-                            self.repository.insert_outreach_link(
-                                workspace_id=workspace_id,
-                                mailbox_id=mailbox_id,
-                                inbound_message_id=inbound_id,
-                                outbound_message_id=amb_cand.outbound_message_id,
-                                campaign_id=amb_cand.campaign_id,
-                                enrollment_id=amb_cand.enrollment_id,
-                                evidence_type=amb_cand.evidence_type,
-                                confidence=amb_cand.confidence,
-                                status="CANDIDATE",
-                            )
+                if pending is not None and may_match_later:
+                    counts.pending += 1
+                    _remember(checkpoint, pending)
 
             # Update checkpoint state
             if page_result.next_cursor:
@@ -690,7 +604,19 @@ class ReplySyncService:
             reconciled = self.reconcile_unresolved_inbound_messages(
                 workspace_id=workspace_id, mailbox_id=mailbox_id
             )
-            if released or reconciled:
+            if checkpoint.pending:
+                self._retry_pending(
+                    checkpoint,
+                    provider=provider,
+                    credential=credential,
+                    workspace_id=workspace_id,
+                    mailbox_id=mailbox_id,
+                    mailbox_address=mailbox_address,
+                    provider_name=provider_name,
+                    connection_generation=cred_gen,
+                    counts=counts,
+                )
+            elif released or reconciled:
                 self.session.commit()
 
         # Release lease and schedule next sync run
@@ -711,13 +637,13 @@ class ReplySyncService:
             extra={
                 **log_ctx,
                 "discovered": discovered,
-                "persisted": persisted,
-                "deduplicated": deduplicated,
-                "matched": matched,
-                "unresolved": unresolved,
-                "bounces": bounces,
-                "skipped_not_replies": not_replies,
-                "enrollments_stopped": stopped_enr,
+                "persisted": counts.persisted,
+                "deduplicated": counts.deduplicated,
+                "matched": counts.matched,
+                "pending": counts.pending,
+                "bounces": counts.bounces,
+                "skipped_not_replies": counts.not_replies,
+                "enrollments_stopped": counts.stopped_enrollments,
                 "pages": pages_processed,
                 "complete": finished,
             },
@@ -727,50 +653,294 @@ class ReplySyncService:
             workspace_id=workspace_id,
             status="CURRENT" if finished else "LAGGING",
             messages_discovered=discovered,
-            messages_persisted=persisted,
-            messages_deduplicated=deduplicated,
-            replies_matched=matched,
-            replies_unresolved=unresolved,
-            enrollments_stopped=stopped_enr,
-            future_messages_cancelled=cancelled_msg,
+            messages_persisted=counts.persisted,
+            messages_deduplicated=counts.deduplicated,
+            replies_matched=counts.matched,
+            replies_unresolved=counts.pending,
+            enrollments_stopped=counts.stopped_enrollments,
+            future_messages_cancelled=counts.cancelled_messages,
             resync_required=False,
         )
 
-    def _record_bounce(
+    def _ingest(
+        self,
+        normalized: NormalizedInboundMessage,
+        *,
+        workspace_id: UUID,
+        mailbox_id: UUID,
+        mailbox_address: str,
+        provider_name: str,
+        connection_generation: int,
+        counts: _Counts,
+    ) -> PendingMessage | None:
+        """Store and apply one inbound message if it answers an email Outly sent, or
+        apply it if it is a bounce. Anything else is not stored at all; if it quotes
+        an unknown Message-ID, its header ids are returned (the caller decides
+        whether they can still match). The caller commits."""
+        # Our own copy of a sent message is never an inbound reply.
+        if mailbox_address and normalized.from_address == mailbox_address:
+            return None
+
+        # Delivery-status notifications are bounce evidence, not replies.
+        if (
+            normalized.classification == InboundClassification.BOUNCE.value
+            and normalized.delivery_report is not None
+        ):
+            self.record_bounce(
+                workspace_id=workspace_id, mailbox_id=mailbox_id, normalized=normalized
+            )
+            counts.bounces += 1
+            return None
+
+        rfc_ids = list(normalized.references)
+        if normalized.in_reply_to:
+            rfc_ids.insert(0, normalized.in_reply_to)
+        match_result = ReplyMatcher.match(
+            normalized,
+            self.repository.load_outbound_candidates(
+                workspace_id=workspace_id,
+                mailbox_id=mailbox_id,
+                rfc_message_ids=rfc_ids,
+                sender_address=normalized.from_address,
+                provider_thread_id=normalized.provider_thread_id,
+            ),
+        )
+        if not self._answers_us(match_result, workspace_id, mailbox_id, rfc_ids):
+            counts.not_replies += 1
+            if not rfc_ids:
+                return None
+            return PendingMessage(
+                provider_message_id=normalized.provider_message_id,
+                # The nearest ancestors: In-Reply-To, then the end of References.
+                header_ids=list(
+                    dict.fromkeys([rfc_ids[0], *reversed(rfc_ids)])
+                )[:_PENDING_MAX_HEADER_IDS],
+                since=datetime.now(UTC),
+            )
+
+        if self.repository.find_inbound_message(
+            workspace_id=workspace_id,
+            mailbox_id=mailbox_id,
+            provider_message_id=normalized.provider_message_id,
+            rfc_message_id=normalized.rfc_message_id,
+        ):
+            counts.deduplicated += 1
+            record_inbound_message_deduplicated(provider_name)
+            return None
+
+        conv_id = self.repository.find_or_create_conversation(
+            workspace_id=workspace_id,
+            mailbox_id=mailbox_id,
+            provider_thread_id=normalized.provider_thread_id,
+            local_anchor_id=normalized.rfc_message_id or normalized.provider_message_id,
+            campaign_summary_id=None,
+            activity_at=normalized.received_at,
+        )
+        inbound_id, is_duplicate = self.repository.insert_inbound_message(
+            workspace_id=workspace_id,
+            mailbox_id=mailbox_id,
+            conversation_id=conv_id,
+            connection_generation=connection_generation,
+            inbound=normalized,
+            association_status="MATCHED",
+        )
+        if is_duplicate or not inbound_id:
+            counts.deduplicated += 1
+            record_inbound_message_deduplicated(provider_name)
+            return None
+        counts.persisted += 1
+
+        matched = match_result.matched_candidate
+        if matched is None:
+            # An answer to us, but to which lead is unclear: candidates only.
+            for candidate in match_result.candidates:
+                self.repository.insert_outreach_link(
+                    workspace_id=workspace_id,
+                    mailbox_id=mailbox_id,
+                    inbound_message_id=inbound_id,
+                    outbound_message_id=candidate.outbound_message_id,
+                    campaign_id=candidate.campaign_id,
+                    enrollment_id=candidate.enrollment_id,
+                    evidence_type=candidate.evidence_type,
+                    confidence=candidate.confidence,
+                    status="CANDIDATE",
+                )
+            return None
+
+        counts.matched += 1
+        record_reply_matched(matched.evidence_type, matched.confidence)
+        stopped, cancelled = self._apply_match(
+            matched,
+            workspace_id=workspace_id,
+            mailbox_id=mailbox_id,
+            inbound_id=inbound_id,
+            normalized=normalized,
+        )
+        counts.stopped_enrollments += stopped
+        counts.cancelled_messages += cancelled
+        if stopped > 0:
+            record_campaign_stopped_by_reply()
+        if cancelled > 0:
+            record_future_message_cancelled_by_reply(cancelled)
+        return None
+
+    def _answers_us(
+        self,
+        match_result: ReplyMatchResult,
+        workspace_id: UUID,
+        mailbox_id: UUID,
+        rfc_ids: list[str],
+    ) -> bool:
+        """An answer to an email Outly sent: matched to a lead, ambiguous between
+        several of our emails, or quoting a Send-test email."""
+        return bool(
+            match_result.matched_candidate
+            or match_result.candidates
+            or self.repository.references_controlled_test(
+                workspace_id=workspace_id,
+                mailbox_id=mailbox_id,
+                rfc_message_ids=rfc_ids,
+            )
+        )
+
+    def _apply_match(
+        self,
+        matched: ReplyMatchCandidate,
+        *,
+        workspace_id: UUID,
+        mailbox_id: UUID,
+        inbound_id: UUID,
+        normalized: NormalizedInboundMessage,
+    ) -> tuple[int, int]:
+        """Link the reply to its email; a human one stops the sequence. Returns
+        (enrollments stopped, messages cancelled)."""
+        self.repository.insert_outreach_link(
+            workspace_id=workspace_id,
+            mailbox_id=mailbox_id,
+            inbound_message_id=inbound_id,
+            outbound_message_id=matched.outbound_message_id,
+            campaign_id=matched.campaign_id,
+            enrollment_id=matched.enrollment_id,
+            evidence_type=matched.evidence_type,
+            confidence=matched.confidence,
+            status="CONFIRMED",
+            matched_at=datetime.now(UTC),
+        )
+        if not matched.stops_sequence or normalized.classification in _NOT_HUMAN:
+            return 0, 0
+        return self.repository.record_reply_outcome_and_stop_campaign(
+            workspace_id=workspace_id,
+            enrollment_id=matched.enrollment_id,
+            campaign_id=matched.campaign_id,
+            inbound_message_id=inbound_id,
+            provider_message_id=normalized.provider_message_id,
+            occurred_at=normalized.received_at,
+        )
+
+    def _retry_pending(
+        self,
+        checkpoint: SyncCheckpoint,
+        *,
+        provider: EmailProvider,
+        credential: dict[str, Any],
+        workspace_id: UUID,
+        mailbox_id: UUID,
+        mailbox_address: str,
+        provider_name: str,
+        connection_generation: int,
+        counts: _Counts,
+    ) -> None:
+        """Read again, in full, the pending messages whose header ids are ours by
+        now, and drop those older than PENDING_RETENTION. Commits."""
+        oldest = datetime.now(UTC) - PENDING_RETENTION
+        keep: list[PendingMessage] = []
+        for item in checkpoint.pending:
+            if item.since < oldest:
+                continue
+            ours = self.repository.load_outbound_candidates(
+                workspace_id=workspace_id,
+                mailbox_id=mailbox_id,
+                rfc_message_ids=item.header_ids,
+                sender_address="",
+                limit=1,
+            ) or self.repository.references_controlled_test(
+                workspace_id=workspace_id,
+                mailbox_id=mailbox_id,
+                rfc_message_ids=item.header_ids,
+            )
+            if not ours:
+                keep.append(item)
+                continue
+            try:
+                raw = provider.fetch_inbound_message(credential, item.provider_message_id)
+            except AppError as exc:
+                logger.warning(
+                    "reply_sync_pending_fetch_failed mailbox=%s code=%s",
+                    mailbox_id,
+                    exc.code,
+                )
+                keep.append(item)
+                continue
+            if raw is not None:
+                self._ingest(
+                    normalize_inbound_message(raw, provider=provider_name),
+                    workspace_id=workspace_id,
+                    mailbox_id=mailbox_id,
+                    mailbox_address=mailbox_address,
+                    provider_name=provider_name,
+                    connection_generation=connection_generation,
+                    counts=counts,
+                )
+        checkpoint.pending = keep
+        self.repository.advance_sync_checkpoint(
+            workspace_id=workspace_id,
+            mailbox_id=mailbox_id,
+            cursor_data=checkpoint.model_dump_json(),
+            status="CURRENT",
+        )
+        self.session.commit()
+
+    def record_bounce(
         self,
         *,
         workspace_id: UUID,
         mailbox_id: UUID,
         normalized: NormalizedInboundMessage,
-    ) -> None:
+    ) -> BounceResult | None:
         """Apply a delivery-status notification found in the mailbox.
 
         Runs under the event worker role (it suppresses addresses and cancels
         sends, which the sync role may not), inside this page's transaction, so
-        the bounce commits or replays together with the page checkpoint.
+        the bounce commits or replays together with the page checkpoint. None when
+        an earlier read of the same notification already applied it.
         """
         report = normalized.delivery_report
         assert report is not None
         enter_worker_scope(
             self.session, workspace_id=workspace_id, role_name="app_worker_general"
         )
-        BounceService(EventRepository(self.session)).record(
+        events = EventRepository(self.session)
+        source_key = f"dsn:{mailbox_id}:{normalized.provider_message_id}"[:200]
+        if events.bounce_already_applied(workspace_id=workspace_id, source_key=source_key):
+            return None
+        return BounceService(events).record(
             workspace_id=workspace_id,
             recipient_email=report.failed_recipient,
             bounce_type=report.bounce_type,
             source="DSN",
-            source_key=f"dsn:{mailbox_id}:{normalized.provider_message_id}"[:200],
+            source_key=source_key,
             occurred_at=normalized.received_at,
             mailbox_id=mailbox_id,
             # The DSN's own In-Reply-To names the bounced email as well.
-            original_message_ids=[
+            original_message_ids=[]
+            if report.named_address_only
+            else [
                 *report.original_message_ids,
                 *([normalized.in_reply_to] if normalized.in_reply_to else []),
             ],
-            referenced_message_ids=[
-                *report.referenced_message_ids,
-                *normalized.references,
-            ],
+            referenced_message_ids=[]
+            if report.named_address_only
+            else [*report.referenced_message_ids, *normalized.references],
             status_code=report.status_code,
             detail=report.diagnostic,
             evidence={
@@ -980,41 +1150,22 @@ class ReplySyncService:
         match_result = ReplyMatcher.match(dummy_normalized, candidates)
         matched_cand = match_result.matched_candidate
         if matched_cand is None:
+            if self._answers_us(match_result, workspace_id, mailbox_id, rfc_ids):
+                self.repository.mark_inbound_message_matched(
+                    workspace_id=workspace_id, inbound_message_id=inbound_id
+                )
             return None
         self.repository.mark_inbound_message_matched(
             workspace_id=workspace_id,
             inbound_message_id=inbound_id,
         )
-        self.repository.insert_outreach_link(
+        stopped, cancelled = self._apply_match(
+            matched_cand,
             workspace_id=workspace_id,
             mailbox_id=mailbox_id,
-            inbound_message_id=inbound_id,
-            outbound_message_id=matched_cand.outbound_message_id,
-            campaign_id=matched_cand.campaign_id,
-            enrollment_id=matched_cand.enrollment_id,
-            evidence_type=matched_cand.evidence_type,
-            confidence=matched_cand.confidence,
-            status="CONFIRMED",
-            matched_at=datetime.now(UTC),
+            inbound_id=inbound_id,
+            normalized=dummy_normalized,
         )
-
-        is_qualifying = matched_cand.stops_sequence and (
-            dummy_normalized.classification
-            not in (
-                InboundClassification.OUT_OF_OFFICE.value,
-                InboundClassification.AUTOMATED.value,
-            )
-        )
-        stopped = cancelled = 0
-        if is_qualifying:
-            stopped, cancelled = self.repository.record_reply_outcome_and_stop_campaign(
-                workspace_id=workspace_id,
-                enrollment_id=matched_cand.enrollment_id,
-                campaign_id=matched_cand.campaign_id,
-                inbound_message_id=inbound_id,
-                provider_message_id=dummy_normalized.provider_message_id,
-                occurred_at=dummy_normalized.received_at,
-            )
         return matched_cand, stopped, cancelled
 
     def recover_stale_leases(self, *, batch_size: int = 50) -> int:

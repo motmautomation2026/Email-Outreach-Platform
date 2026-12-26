@@ -671,6 +671,20 @@ class GmailProvider(EmailProvider):
                 messages=[], has_more=True, retry_after_seconds=limited.retry_after
             )
 
+    def fetch_inbound_message(
+        self, credential: Mapping[str, Any], provider_message_id: str
+    ) -> ProviderInboundMessage | None:
+        headers = {"Authorization": f"Bearer {credential.get('access_token')}"}
+        try:
+            found = self._fetch_gmail_messages(
+                self._get_client(), headers, [(provider_message_id, None)]
+            )
+        except (httpx.HTTPError, _GmailRateLimited) as exc:
+            raise AppError(
+                "provider_error", "Gmail could not be read", status_code=502
+            ) from exc
+        return found[0] if found else None
+
     def _sync_history_page(
         self,
         client: httpx.Client,

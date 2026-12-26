@@ -811,6 +811,31 @@ class MicrosoftGraphProvider(EmailProvider):
                 messages=[], has_more=True, retry_after_seconds=limited.retry_after
             )
 
+    def fetch_inbound_message(
+        self, credential: Mapping[str, Any], provider_message_id: str
+    ) -> ProviderInboundMessage | None:
+        client = self._get_client()
+        headers = {"Authorization": f"Bearer {credential.get('access_token')}"}
+        try:
+            resp = client.get(
+                f"{GRAPH_MESSAGES_URL}/{provider_message_id}",
+                headers=headers,
+                params={"$select": GRAPH_MESSAGE_SELECT},
+            )
+            if resp.status_code == 404:
+                return None
+            if resp.status_code != 200:
+                raise AppError(
+                    "provider_error", "Outlook could not be read", status_code=502
+                )
+            msg = resp.json()
+            self._hydrate_internet_headers(client, headers, msg)
+        except (httpx.HTTPError, _GraphRateLimited) as exc:
+            raise AppError(
+                "provider_error", "Outlook could not be read", status_code=502
+            ) from exc
+        return self._parse_graph_message(msg)
+
     def _initial_delta_request(self) -> tuple[str, dict[str, str]]:
         horizon_days = Settings.current().reply_sync_initial_horizon_days
         since = (datetime.now(UTC) - timedelta(days=horizon_days)).strftime(
@@ -899,8 +924,10 @@ class MicrosoftGraphProvider(EmailProvider):
 
         Graph's message resource has no In-Reply-To property and delta
         responses do not reliably include internetMessageHeaders, so they are
-        read per message. A failure is not fatal: matching then falls back to
-        the conversation id, which Graph always returns.
+        read per message. A temporary failure aborts the page, which is read again
+        on the next run: without the headers a reply could be taken for unrelated
+        mail and dropped (I-110). Any other failure falls back to the conversation
+        id, which Graph always returns.
         """
         if msg.get("internetMessageHeaders") or not msg.get("id"):
             return
@@ -913,6 +940,12 @@ class MicrosoftGraphProvider(EmailProvider):
             raise _GraphRateLimited(float(resp.headers.get("Retry-After", 30)))
         if resp.status_code == 200:
             msg["internetMessageHeaders"] = resp.json().get("internetMessageHeaders", [])
+        elif resp.status_code >= 500:
+            raise AppError(
+                "provider_error",
+                "Outlook could not return a message's headers",
+                status_code=502,
+            )
         elif resp.status_code != 404:
             logger.warning(
                 "graph_header_lookup_failed",

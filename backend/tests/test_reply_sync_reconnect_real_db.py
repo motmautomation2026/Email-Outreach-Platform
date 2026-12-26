@@ -235,7 +235,7 @@ def test_inbox_lists_unlinked_and_test_replies_under_rls(session_factory, su) ->
         rfc_message_id="test-77@acme.test",
     )
     su.execute("SET session_replication_role = origin")
-    test_reply = _reply(su, w, in_reply_to="<TEST-77@acme.test>")
+    test_reply = _reply(su, w, in_reply_to="<TEST-77@acme.test>", status="MATCHED")
     junk = _reply(su, w, in_reply_to="<unrelated@else.example>")
     # Same Message-ID quoted in another tenant must not surface there or here.
     theirs = _reply(su, other, in_reply_to="<test-77@acme.test>")

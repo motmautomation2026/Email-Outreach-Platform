@@ -147,6 +147,7 @@ class AnalyticsService:
             prospects_contacted=raw["prospects_contacted"],
             emails_sent=raw["emails_sent"],
             replies=raw["replies"],
+            replies_with_auto=raw["replies_with_auto"],
             bounces=raw["bounces"],
             opens=raw["opens"],
             delivered_estimated=raw["delivered_estimated"],

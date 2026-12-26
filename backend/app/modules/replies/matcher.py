@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from datetime import datetime
 from uuid import UUID
 
 from app.modules.mailboxes.providers.message_builder import normalize_message_id
@@ -27,6 +28,8 @@ class OutboundMessageCandidate:
     provider_thread_id: str | None
     frozen_destination: str
     sent_at: str | None = None
+    # When the provider accepted it; None if it is not recorded as sent.
+    accepted_at: datetime | None = None
     # CC/BCC addresses the email went to (ADR-0027 D10) and the campaign setting.
     participants: tuple[str, ...] = ()
     stop_on_participant_reply: bool = True
@@ -51,6 +54,8 @@ class ReplyMatcher:
        confidence: only someone who received the email can quote it (I-109).
        The enrollment's state plays no part.
     2. Provider Thread Fallback: thread ID match corroborated by recipient destination.
+       It must be newer than the matched email, and it stops the sequence only if it
+       is newer than the enrollment's last email (I-110).
     3. Multi-campaign Isolation:
        - Match attaches strictly to the corroborated outbound campaign/enrollment.
        - If multiple conflicting campaigns match with equal ambiguous evidence,
@@ -90,6 +95,17 @@ class ReplyMatcher:
         sent = next(
             c for c in candidates if c.message_id == matched.outbound_message_id
         )
+        if (
+            matched.evidence_type
+            == ReplyEvidenceType.PROVIDER_THREAD_CORROBORATED.value
+            and any(
+                c.accepted_at is not None and inbound.received_at < c.accepted_at
+                for c in candidates
+                if c.enrollment_id == sent.enrollment_id
+            )
+        ):
+            matched = replace(matched, stops_sequence=False)
+            return replace(result, matched_candidate=matched, candidates=[matched])
         from_lead = (sent.frozen_destination or "").strip().lower() == sender
         if from_lead or sent.stop_on_participant_reply:
             return result
@@ -196,6 +212,7 @@ class ReplyMatcher:
             thread_matches = [
                 c for c in candidates
                 if c.provider_thread_id and c.provider_thread_id.strip() == target_thread
+                and (c.accepted_at is None or inbound.received_at >= c.accepted_at)
             ]
             if len(thread_matches) == 1:
                 c = thread_matches[0]

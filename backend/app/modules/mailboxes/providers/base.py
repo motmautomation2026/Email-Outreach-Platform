@@ -260,3 +260,10 @@ class EmailProvider(Protocol):
         cursor: str | None = None,
         page_size: int = 50,
     ) -> SyncPageResult: ...
+
+    def fetch_inbound_message(
+        self, credential: Mapping[str, Any], provider_message_id: str
+    ) -> ProviderInboundMessage | None:
+        """Read one message sync already returned; None if it is gone. Raises
+        AppError when it cannot be read now."""
+        ...

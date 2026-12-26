@@ -18,6 +18,7 @@ from app.modules.mailboxes.providers.base import (
     OutboundMessageEnvelope,
     ProviderAccountIdentity,
     ProviderCapability,
+    ProviderInboundMessage,
     ProviderSendResult,
     SyncPageResult,
     TokenExchangeResult,
@@ -27,6 +28,7 @@ from app.modules.mailboxes.providers.base import (
 from app.modules.mailboxes.providers.imap_sync import (
     ImapConnector,
     ImapLibSession,
+    fetch_imap_message,
     imap_configured,
     imap_credential,
     sync_imap_page,
@@ -519,5 +521,18 @@ class SmtpProvider(EmailProvider):
                 page_size=min(max(page_size, 1), 100),
                 horizon_days=Settings.current().reply_sync_initial_horizon_days,
             )
+        finally:
+            session.close()
+
+    def fetch_inbound_message(
+        self, credential: Mapping[str, Any], provider_message_id: str
+    ) -> ProviderInboundMessage | None:
+        session = self._imap_connector(imap_credential(credential))
+        try:
+            return fetch_imap_message(session, provider_message_id)
+        except (OSError, imaplib.IMAP4.error) as exc:
+            raise AppError(
+                "provider_error", "The IMAP INBOX could not be read.", status_code=502
+            ) from exc
         finally:
             session.close()

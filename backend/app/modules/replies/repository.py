@@ -381,7 +381,9 @@ class ReplyRepository:
         next_due_at: datetime | None = None,
         sync_scope: str = "INBOX",
     ) -> None:
-        """Durable sync checkpoint advance upon successful page or sync completion."""
+        """Durable sync checkpoint advance upon successful page or sync completion.
+        Only CURRENT (the whole traversal is done) moves last_complete_at: one page
+        does not prove the mailbox is up to date (I-110)."""
         _safe_set_role(self.session, "app_worker_sync")
         _safe_set_workspace(self.session, workspace_id)
 
@@ -391,7 +393,8 @@ class ReplyRepository:
             UPDATE public.mailbox_sync_states
             SET cursor_data = :cursor_data,
                 status = :status,
-                last_complete_at = :now,
+                last_complete_at = CASE WHEN :status = 'CURRENT'
+                    THEN :now ELSE last_complete_at END,
                 next_due_at = COALESCE(:next_due_at, next_due_at),
                 failure_count = 0
             WHERE workspace_id = :ws AND mailbox_id = :mbid AND sync_scope = :scope
@@ -476,6 +479,49 @@ class ReplyRepository:
             },
         )
         self._set_mailbox_sync_state(workspace_id, mailbox_id, "RESYNC_REQUIRED")
+
+    def find_stale_syncs(self, *, cutoff: datetime) -> list[dict[str, Any]]:
+        """CONNECTED mailboxes whose last complete sync is older than `cutoff`, or
+        that never completed one although sync started before it. A mailbox that
+        cannot sync at all (UNAVAILABLE, never completed) is not stale: the UI
+        already asks for its IMAP settings or permission.
+
+        app_scheduler finds the workspaces; it may not read last_complete_at, so
+        each workspace is then read as app_worker_sync."""
+        _safe_set_role(self.session, "app_scheduler")
+        _safe_set_workspace(self.session, None)
+        workspaces = self.session.execute(
+            text(
+                "SELECT DISTINCT workspace_id FROM public.mailboxes "
+                "WHERE connection_state = 'CONNECTED'"
+            )
+        ).scalars().all()
+        stale: list[dict[str, Any]] = []
+        for workspace_id in workspaces:
+            _safe_set_role(self.session, "app_worker_sync")
+            _safe_set_workspace(self.session, UUID(str(workspace_id)))
+            stale.extend(
+                dict(row)
+                for row in self.session.execute(
+                    text(
+                        """
+                        SELECT s.workspace_id, s.mailbox_id, s.status,
+                               s.last_complete_at, s.failure_count
+                        FROM public.mailbox_sync_states s
+                        JOIN public.mailboxes m
+                          ON m.workspace_id = s.workspace_id AND m.id = s.mailbox_id
+                        WHERE s.workspace_id = :ws AND m.connection_state = 'CONNECTED'
+                          AND s.sync_scope = 'INBOX'
+                          AND (s.last_complete_at < :cutoff
+                               OR (s.last_complete_at IS NULL
+                                   AND s.status <> 'UNAVAILABLE'
+                                   AND s.created_at < :cutoff))
+                        """
+                    ),
+                    {"ws": str(workspace_id), "cutoff": cutoff},
+                ).mappings()
+            )
+        return stale
 
     def recover_stale_sync_leases(self, *, now: datetime, batch_size: int = 50) -> int:
         """Recover sync leases whose lease_expires_at has elapsed.
@@ -679,7 +725,7 @@ class ReplyRepository:
             SELECT m.id AS message_id, m.campaign_id, m.enrollment_id, m.mailbox_id,
                    m.rfc_message_id, m.provider_message_id, m.frozen_destination,
                    COALESCE(c.provider_thread_id, {attempt_thread}) AS provider_thread_id,
-                   m.created_at, m.cc_addresses, m.bcc_addresses,
+                   m.created_at, m.accepted_at, m.cc_addresses, m.bcc_addresses,
                    camp.stop_on_participant_reply
             FROM public.messages m
             LEFT JOIN public.conversations c ON c.workspace_id = m.workspace_id AND c.id = m.conversation_id
@@ -702,12 +748,37 @@ class ReplyRepository:
                 provider_thread_id=r["provider_thread_id"],
                 frozen_destination=r["frozen_destination"],
                 sent_at=r["created_at"].isoformat() if r["created_at"] else None,
+                accepted_at=r["accepted_at"],
                 participants=(*(r["cc_addresses"] or ()), *(r["bcc_addresses"] or ())),
                 stop_on_participant_reply=r["stop_on_participant_reply"] is not False,
             )
             for r in rows
             if r["campaign_id"] and r["enrollment_id"]
         ]
+
+    def has_unidentified_sends(
+        self, *, workspace_id: UUID, mailbox_id: UUID, since: datetime
+    ) -> bool:
+        """Did this mailbox recently send, or is it sending, an email whose
+        Message-ID is not recorded yet? Only then can a reply match later."""
+        _safe_set_role(self.session, "app_worker_sync")
+        _safe_set_workspace(self.session, workspace_id)
+        return (
+            self.session.execute(
+                text(
+                    """
+                    SELECT 1 FROM public.messages
+                    WHERE workspace_id = :ws AND mailbox_id = :mbid
+                      AND rfc_message_id IS NULL
+                      AND status IN ('SENDING', 'UNKNOWN_OUTCOME', 'SENT')
+                      AND updated_at >= :since
+                    LIMIT 1
+                    """
+                ),
+                {"ws": str(workspace_id), "mbid": str(mailbox_id), "since": since},
+            ).first()
+            is not None
+        )
 
     # -------------------------------------------------------------------------
     # Conversation Find or Create
@@ -810,6 +881,36 @@ class ReplyRepository:
     # Inbound Message Ingestion & Deduplication
     # -------------------------------------------------------------------------
 
+    def find_inbound_message(
+        self,
+        *,
+        workspace_id: UUID,
+        mailbox_id: UUID,
+        provider_message_id: str,
+        rfc_message_id: str | None,
+    ) -> UUID | None:
+        """The stored copy of a message. A rescan may return it under another
+        provider id (Outlook changes it when mail is moved), so its Message-ID
+        identifies it as well (I-110)."""
+        _safe_set_role(self.session, "app_worker_sync")
+        _safe_set_workspace(self.session, workspace_id)
+        return self.session.execute(
+            text(
+                """
+                SELECT id FROM public.inbound_messages
+                WHERE workspace_id = :ws AND mailbox_id = :mbid
+                  AND (provider_message_id = :pmid OR rfc_message_id = :rfc_id)
+                LIMIT 1
+                """
+            ),
+            {
+                "ws": str(workspace_id),
+                "mbid": str(mailbox_id),
+                "pmid": provider_message_id[:1024],
+                "rfc_id": rfc_message_id[:500] if rfc_message_id else None,
+            },
+        ).scalar()
+
     def insert_inbound_message(
         self,
         *,
@@ -820,7 +921,7 @@ class ReplyRepository:
         inbound: NormalizedInboundMessage,
         association_status: str,
     ) -> tuple[UUID | None, bool]:
-        """Insert inbound message deduplicated by (workspace_id, mailbox_id, provider_message_id).
+        """Insert inbound message deduplicated by provider message id and Message-ID.
         Returns (inbound_message_id, is_duplicate).
         """
         _safe_set_role(self.session, "app_worker_sync")
@@ -835,18 +936,15 @@ class ReplyRepository:
         }
 
         # Check existing first for idempotency
-        check_query = text(
-            """
-            SELECT id FROM public.inbound_messages
-            WHERE workspace_id = :ws AND mailbox_id = :mbid AND provider_message_id = :pmid
-            """
-        )
-        existing = self.session.execute(
-            check_query,
-            {"ws": str(workspace_id), "mbid": str(mailbox_id), "pmid": inbound.provider_message_id},
-        ).first()
+        identity: dict[str, Any] = {
+            "workspace_id": workspace_id,
+            "mailbox_id": mailbox_id,
+            "provider_message_id": inbound.provider_message_id,
+            "rfc_message_id": inbound.rfc_message_id,
+        }
+        existing = self.find_inbound_message(**identity)
         if existing:
-            return existing[0], True
+            return existing, True
 
         new_id = uuid4()
         refs_str = " ".join(inbound.references) if inbound.references else None
@@ -890,11 +988,7 @@ class ReplyRepository:
         )
 
         # Confirm ID
-        row = self.session.execute(
-            check_query,
-            {"ws": str(workspace_id), "mbid": str(mailbox_id), "pmid": inbound.provider_message_id},
-        ).first()
-        return (row[0], False) if row else (None, False)
+        return self.find_inbound_message(**identity), False
 
     # -------------------------------------------------------------------------
     # Inbound Outreach Linkage
@@ -1215,6 +1309,8 @@ class ReplyRepository:
         limit: int = 50,
     ) -> list[dict[str, Any]]:
         """Find UNRESOLVED inbound messages for the periodic reconciliation sweep.
+        Sync no longer stores any (I-110); these are rows from before that, until
+        scripts/i110_inbox_cleanup.py clears them (participants = {}).
 
         Newest first: mail that never matches stays UNRESOLVED, and oldest first
         would give every run the same rows once there are `limit` of them."""
@@ -1234,6 +1330,7 @@ class ReplyRepository:
             WHERE im.workspace_id = :ws AND im.mailbox_id = :mbid
               AND im.association_status = 'UNRESOLVED'
               AND im.classification <> 'BOUNCE'
+              AND CAST(im.participants AS TEXT) <> '{}'
             ORDER BY im.observed_at DESC
             LIMIT :limit
             """

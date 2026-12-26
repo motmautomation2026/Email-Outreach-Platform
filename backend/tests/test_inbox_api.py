@@ -318,6 +318,19 @@ def test_api_conversation_detail(test_setup) -> None:
     )
     session.commit()
 
+    # Holds no reply to our outreach: not in this inbox (I-110).
+    assert client.get(f"/api/v1/workspaces/{ws_id}/inbox/conversations/{cid}").status_code == 404
+    session.execute(
+        text(
+            """
+            INSERT INTO public.inbound_messages (id, workspace_id, mailbox_id, conversation_id, provider_message_id, association_status, received_at, observed_at)
+            VALUES (:id, :ws, :mbid, :cid, 'msg-1', 'MATCHED', :now, :now)
+            """
+        ),
+        {"id": str(uuid.uuid4()), "ws": str(ws_id), "mbid": str(mb_id), "cid": str(cid), "now": now},
+    )
+    session.commit()
+
     # Detail call
     resp = client.get(f"/api/v1/workspaces/{ws_id}/inbox/conversations/{cid}")
     assert resp.status_code == 200

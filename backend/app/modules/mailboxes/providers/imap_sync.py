@@ -15,6 +15,7 @@ import json
 import re
 import socket
 import ssl
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -43,6 +44,9 @@ from app.modules.mailboxes.providers.ssrf import (
 # oversized body must not be able to exhaust worker memory.
 MAX_FETCH_BYTES = 2_000_000
 
+# A Message-ID is written by the sender: only printable ASCII without quotes or
+# backslashes may go into a quoted IMAP string.
+_QUOTABLE_RE = re.compile(r"[\x20\x21\x23-\x5b\x5d-\x7e]+")
 _FETCH_UID_RE = re.compile(rb"UID (\d+)")
 _MONTHS = (
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -65,6 +69,8 @@ class ImapSession(Protocol):
         ...
 
     def search_uids(self, *, min_uid: int, since: date | None) -> list[int]: ...
+
+    def search_message_id(self, message_id: str) -> list[int]: ...
 
     def fetch(self, uids: list[int]) -> list[FetchedImapMessage]: ...
 
@@ -187,6 +193,12 @@ class ImapLibSession:
         # "N:*" always includes the highest UID even when it is below N.
         return sorted(int(u) for u in data[0].split() if int(u) >= min_uid)
 
+    def search_message_id(self, message_id: str) -> list[int]:
+        status, data = self._conn.uid("SEARCH", "HEADER", "Message-ID", f'"<{message_id}>"')
+        if status != "OK" or not data or data[0] is None:
+            return []
+        return sorted(int(u) for u in data[0].split())
+
     def fetch(self, uids: list[int]) -> list[FetchedImapMessage]:
         if not uids:
             return []
@@ -207,7 +219,8 @@ class ImapLibSession:
             internal: datetime | None = None
             parsed = imaplib.Internaldate2tuple(meta)
             if parsed:
-                internal = datetime(*parsed[:6], tzinfo=UTC)
+                # Internaldate2tuple answers in the machine's local time.
+                internal = datetime.fromtimestamp(time.mktime(parsed), UTC)
             fetched.append(FetchedImapMessage(int(match.group(1)), raw, internal))
         return fetched
 
@@ -277,8 +290,8 @@ def parse_imap_message(
     report_text = extract_report_text(msg) if is_delivery_report(msg) else None
     # Stable across UIDVALIDITY resets: the Message-ID names the message, the
     # UID does not.
-    provider_id = (
-        rfc_id.strip().strip("<>") if rfc_id else f"imap:{uidvalidity}:{fetched.uid}"
+    provider_id = (rfc_id or "").strip().strip("<>") or (
+        f"imap:{uidvalidity}:{fetched.uid}"
     )
     return ProviderInboundMessage(
         provider_message_id=provider_id,
@@ -298,6 +311,27 @@ def parse_imap_message(
         is_automated=is_automated,
         report_text=report_text,
     )
+
+
+def fetch_imap_message(
+    session: ImapSession, provider_message_id: str
+) -> ProviderInboundMessage | None:
+    """Read one message again by the identity parse_imap_message gave it."""
+    uidvalidity = session.select_inbox()
+    prefix = f"imap:{uidvalidity}:"
+    uid = provider_message_id.removeprefix(prefix)
+    if uid != provider_message_id and uid.isascii() and uid.isdigit():
+        uids = [int(uid)]
+    elif _QUOTABLE_RE.fullmatch(provider_message_id):
+        uids = session.search_message_id(provider_message_id)[:5]
+    else:
+        return None
+    # SEARCH matches substrings, so the identity is compared again.
+    for item in session.fetch(uids):
+        message = parse_imap_message(item, uidvalidity=uidvalidity)
+        if message.provider_message_id == provider_message_id:
+            return message
+    return None
 
 
 def sync_imap_page(

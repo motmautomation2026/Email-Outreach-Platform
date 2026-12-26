@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import signal
 import time
+from datetime import UTC, datetime, timedelta
 from threading import Event
 from uuid import UUID
 
@@ -27,6 +28,8 @@ _PLANNING_ALERT_INTERVAL_SECONDS = 300.0
 _SHEETS_DISCOVERY_INTERVAL_SECONDS = 60.0
 _SHEETS_SYNCS_PER_RUN = 50
 _AUDIT_VOLUME_INTERVAL_SECONDS = 3600.0
+_SYNC_STALE_INTERVAL_SECONDS = 300.0
+_SYNC_STALE_AFTER = timedelta(minutes=30)
 
 
 class SchedulerRuntime:
@@ -48,6 +51,7 @@ class SchedulerRuntime:
         self._planning_alert_last_run = float("-inf")
         self._sheets_last_run = float("-inf")
         self._audit_volume_last_run = float("-inf")
+        self._sync_stale_last_run = float("-inf")
 
     def stop(self, signum: int | None = None, frame: object | None = None) -> None:
         logger.info("Scheduler shutdown requested")
@@ -208,8 +212,6 @@ class SchedulerRuntime:
 
             try:
                 with session_scope(self.settings) as session:
-                    from datetime import UTC, datetime
-
                     from app.modules.replies.repository import ReplyRepository
 
                     from workers.celery_app import celery_app
@@ -253,6 +255,12 @@ class SchedulerRuntime:
                         logger.info("Scheduler recovered %d stale sync leases", recovered_sync_leases)
             except Exception:
                 logger.exception("Error during stale sync lease recovery")
+
+            # 10. Report mailboxes whose replies are not being read
+            try:
+                self._report_stale_syncs()
+            except Exception:
+                logger.exception("Error during stale sync check")
 
     def _dispatch_progression(self) -> int:
         """Queue a follow-up progression task for each RUNNING campaign (a bounded
@@ -399,6 +407,32 @@ class SchedulerRuntime:
                 queue="campaigns",
             )
         return len(jobs)
+
+    def _report_stale_syncs(self) -> int:
+        """Log SYNC_STALE for each connected mailbox with no complete reply sync in
+        30 minutes: until it recovers, replies and bounces go unnoticed (I-110)."""
+        now = time.monotonic()
+        if now - self._sync_stale_last_run < _SYNC_STALE_INTERVAL_SECONDS:
+            return 0
+        self._sync_stale_last_run = now
+
+        from app.modules.replies.repository import ReplyRepository
+
+        with session_scope(self.settings) as session:
+            stale = ReplyRepository(session).find_stale_syncs(
+                cutoff=datetime.now(UTC) - _SYNC_STALE_AFTER
+            )
+        for row in stale:
+            last = row["last_complete_at"]
+            logger.error(
+                "SYNC_STALE workspace=%s mailbox=%s status=%s last_complete_at=%s failures=%s",
+                row["workspace_id"],
+                row["mailbox_id"],
+                row["status"],
+                last.isoformat() if last else "never",
+                row["failure_count"],
+            )
+        return len(stale)
 
     def _check_audit_volume(self) -> None:
         now = time.monotonic()

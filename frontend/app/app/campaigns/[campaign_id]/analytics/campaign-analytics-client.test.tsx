@@ -66,6 +66,7 @@ describe("CampaignAnalyticsClient", () => {
       complained: 0,
       unsubscribed: 1,
       replied: 8,
+      replied_with_auto: 11,
       unique_recipients_contacted: 48,
       unique_recipients_replied: 8,
       bounce_rate: 5,
@@ -115,7 +116,7 @@ describe("CampaignAnalyticsClient", () => {
     renderWithClient(<CampaignAnalyticsClient />);
 
     expect(await screen.findByText("Total Recipients")).toBeInTheDocument();
-    // The six requested metrics: Sent, Bounced, Bounce Rate, Opened, Open Rate, Replied.
+    // The six requested metrics: Sent, Bounced, Bounce Rate, Opened, Open Rate, Replies.
     expect(await screen.findByText("80")).toBeInTheDocument(); // Sent
     expect(await screen.findByText("48 leads contacted")).toBeInTheDocument();
     expect(await screen.findByText("Bounced")).toBeInTheDocument();
@@ -125,7 +126,7 @@ describe("CampaignAnalyticsClient", () => {
     expect(await screen.findByText("19")).toBeInTheDocument();
     expect(await screen.findByText("55 total opens")).toBeInTheDocument();
     expect(await screen.findByText("open rate")).toBeInTheDocument();
-    expect(await screen.findByText("Replied")).toBeInTheDocument();
+    expect(screen.getByText("11 incl. auto-replies")).toBeInTheDocument();
     expect(await screen.findByText("Sequence Step Performance")).toBeInTheDocument();
     expect(
       await screen.findByText("Introduction to Antigravity"),
@@ -158,6 +159,7 @@ describe("CampaignAnalyticsClient open tracking", () => {
       complained: 0,
       unsubscribed: 0,
       replied: 1,
+      replied_with_auto: 1,
       unique_recipients_contacted: 10,
       unique_recipients_replied: 1,
       bounce_rate: 0,
@@ -175,6 +177,6 @@ describe("CampaignAnalyticsClient open tracking", () => {
 
     expect(await screen.findByText("Open tracking is off")).toBeInTheDocument();
     expect(screen.queryByText("open rate")).not.toBeInTheDocument();
-    expect(await screen.findByText("Replied")).toBeInTheDocument();
+    expect(await screen.findByText("Replies")).toBeInTheDocument();
   });
 });

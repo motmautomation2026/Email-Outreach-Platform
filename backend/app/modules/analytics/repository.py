@@ -25,9 +25,30 @@ from app.modules.tracking.pixel import open_tracking_ready
 
 logger = logging.getLogger(__name__)
 
+# The one definition of "a lead replied" (I-110): a stored message matched to an
+# email of the campaign, dated by the provider. One row per message; count distinct
+# enrollments (a lead in a campaign), so extra messages in a thread add nothing.
+# Conditions for WHERE follow with l.* and im.*.
+MATCHED_REPLIES = """public.inbound_outreach_links l
+            JOIN public.inbound_messages im
+              ON im.workspace_id = l.workspace_id AND im.id = l.inbound_message_id
+             AND im.association_status = 'MATCHED' AND l.status = 'CONFIRMED'
+             AND COALESCE(im.classification, 'HUMAN_REPLY')
+                 IN ('HUMAN_REPLY', 'OUT_OF_OFFICE', 'AUTOMATED')"""
+IS_HUMAN = "COALESCE(im.classification, 'HUMAN_REPLY') = 'HUMAN_REPLY'"
+_REPLY_COUNTS = f"""
+                COUNT(DISTINCT CASE WHEN {IS_HUMAN} THEN l.enrollment_id END) AS replies,
+                COUNT(DISTINCT l.enrollment_id) AS replies_with_auto"""
+
 
 def _pct(numerator: int, denominator: int) -> float:
     return round((numerator / denominator) * 100, 2) if denominator > 0 else 0.0
+
+
+def _reply_rate(replies: int, contacted: int) -> float:
+    """Capped: a reply may answer an email sent before the window, or one whose
+    send is not confirmed (UNKNOWN_OUTCOME) and so not counted as contacted."""
+    return min(_pct(replies, contacted), 100.0)
 
 
 class AnalyticsRepository:
@@ -45,6 +66,13 @@ class AnalyticsRepository:
                       (scanner/prefetch hits are stored but never counted)
     - bounce rate     bounced / sent
     - open rate       opened / delivered (est.)
+
+    Replies (I-110) come only from ``MATCHED_REPLIES``:
+
+    - replies         distinct leads with a human reply, per campaign
+    - with auto       the same, also counting out-of-office and automated answers
+    - contacted       distinct leads with a SENT message, per campaign
+    - reply rate      replies / contacted (``_reply_rate``)
     """
 
     def __init__(self, session: Session) -> None:
@@ -165,27 +193,31 @@ class AnalyticsRepository:
                     COUNT(CASE WHEN status = 'CANCELLED' THEN 1 END) AS cancelled,
                     COUNT(CASE WHEN status = 'SKIPPED' THEN 1 END) AS skipped,
                     COUNT(CASE WHEN status IN ('PLANNED', 'SCHEDULED', 'QUEUED', 'RETRY_SCHEDULED') THEN 1 END) AS remaining,
-                    COUNT(DISTINCT CASE WHEN status = 'SENT' THEN address_id END) AS unique_recipients_contacted
+                    COUNT(DISTINCT CASE WHEN status = 'SENT' THEN enrollment_id END) AS unique_recipients_contacted
                 FROM public.messages
                 WHERE workspace_id = :ws AND campaign_id = :cid
                 """
         outcomes_row_sql = """
                 SELECT
                     COUNT(DISTINCT CASE WHEN ro.kind = 'COMPLAINT' THEN ro.enrollment_id END) AS complained,
-                    COUNT(DISTINCT CASE WHEN ro.kind = 'UNSUBSCRIBED' THEN ro.enrollment_id END) AS unsubscribed,
-                    COUNT(DISTINCT CASE WHEN ro.kind = 'REPLIED' THEN ro.enrollment_id END) AS replied,
-                    COUNT(DISTINCT CASE WHEN ro.kind = 'REPLIED' THEN e.address_id END) AS unique_recipients_replied
+                    COUNT(DISTINCT CASE WHEN ro.kind = 'UNSUBSCRIBED' THEN ro.enrollment_id END) AS unsubscribed
                 FROM public.recipient_outcomes ro
                 JOIN public.campaign_enrollments e
                   ON e.workspace_id = ro.workspace_id AND e.id = ro.enrollment_id
                 WHERE ro.workspace_id = :ws AND e.campaign_id = :cid
                 """
-        camp_row, enr_row, msg_row, outcomes_row, [events] = read_together(
+        replies_row_sql = f"""
+                SELECT {_REPLY_COUNTS}
+                FROM {MATCHED_REPLIES}
+                WHERE l.workspace_id = :ws AND l.campaign_id = :cid
+                """
+        camp_row, enr_row, msg_row, outcomes_row, replies_row, [events] = read_together(
             self.session,
             self._first(camp_row_sql, ids),
             self._first(enr_row_sql, ids),
             self._first(msg_row_sql, ids),
             self._first(outcomes_row_sql, ids),
+            self._first(replies_row_sql, ids),
             lambda: self._message_event_counts(
                 workspace_id=workspace_id, campaign_id=campaign_id
             ),
@@ -212,17 +244,15 @@ class AnalyticsRepository:
         opened = events["opened"]
         complained = outcomes_row["complained"] if outcomes_row else 0
         unsubscribed = outcomes_row["unsubscribed"] if outcomes_row else 0
-        replied = outcomes_row["replied"] if outcomes_row else 0
-        unique_recipients_replied = (
-            outcomes_row["unique_recipients_replied"] if outcomes_row else 0
-        )
+        replied = replies_row["replies"] if replies_row else 0
+        replied_with_auto = replies_row["replies_with_auto"] if replies_row else 0
 
         # Rates (with division-by-zero protection)
         bounce_rate = _pct(bounced, sent)
         open_rate = _pct(opened, delivered_estimated)
         complaint_rate = round((complained / sent) * 100, 2) if sent > 0 else 0.0
         unsubscribe_rate = round((unsubscribed / sent) * 100, 2) if sent > 0 else 0.0
-        reply_rate = round((replied / sent) * 100, 2) if sent > 0 else 0.0
+        reply_rate = _reply_rate(replied, unique_recipients_contacted)
         failure_rate = (
             round((failed / (sent + failed)) * 100, 2) if (sent + failed) > 0 else 0.0
         )
@@ -249,8 +279,9 @@ class AnalyticsRepository:
             "complained": complained,
             "unsubscribed": unsubscribed,
             "replied": replied,
+            "replied_with_auto": replied_with_auto,
             "unique_recipients_contacted": unique_recipients_contacted,
-            "unique_recipients_replied": unique_recipients_replied,
+            "unique_recipients_replied": replied,
             "bounce_rate": bounce_rate,
             "complaint_rate": complaint_rate,
             "unsubscribe_rate": unsubscribe_rate,
@@ -288,18 +319,14 @@ class AnalyticsRepository:
                 WHERE workspace_id = :ws AND campaign_id = :cid AND step_id IS NOT NULL
                 GROUP BY step_id
                 """
-        reply_counts_sql = """
+        reply_counts_sql = f"""
                 SELECT
                     m.step_id,
                     COUNT(DISTINCT l.enrollment_id) AS replied
-                FROM public.inbound_outreach_links l
+                FROM {MATCHED_REPLIES}
                 JOIN public.messages m
                   ON m.workspace_id = l.workspace_id AND m.id = l.outbound_message_id
-                JOIN public.inbound_messages im
-                  ON im.workspace_id = l.workspace_id AND im.id = l.inbound_message_id
-                WHERE l.workspace_id = :ws AND l.campaign_id = :cid AND l.status = 'CONFIRMED'
-                  AND COALESCE(im.classification, 'HUMAN_REPLY') NOT IN
-                      ('OUT_OF_OFFICE', 'AUTOMATED', 'BOUNCE')
+                WHERE l.workspace_id = :ws AND l.campaign_id = :cid AND {IS_HUMAN}
                   AND m.step_id IS NOT NULL
                 GROUP BY m.step_id
                 """
@@ -361,7 +388,8 @@ class AnalyticsRepository:
             opened = e_stat.get("opened", 0)
             unsubscribed = o_stat.get("unsubscribed", 0) if o_stat else 0
 
-            reply_rate = round((replied / sent) * 100, 2) if sent > 0 else 0.0
+            # A step is sent to a lead once, so sent = leads contacted by it.
+            reply_rate = _reply_rate(replied, sent)
 
             results.append(
                 {
@@ -416,7 +444,8 @@ class AnalyticsRepository:
             f"""
             SELECT
                 COUNT(*) AS emails_sent,
-                COUNT(DISTINCT address_id) AS prospects_contacted
+                COUNT(DISTINCT address_id) AS prospects_contacted,
+                COUNT(DISTINCT enrollment_id) AS leads_contacted
             FROM public.messages
             WHERE {where_clause}
               AND status = 'SENT'
@@ -435,7 +464,7 @@ class AnalyticsRepository:
             """
         )
 
-        # 3. Outcomes (replies, bounces, unsubscribes, complaints) in window
+        # 3. Outcomes (unsubscribes, complaints) in window
         # To respect campaign_id / mailbox_id filters if supplied:
         outcome_joins = ""
         outcome_filters = [
@@ -462,13 +491,24 @@ class AnalyticsRepository:
         outcome_query = text(
             f"""
             SELECT
-                COUNT(DISTINCT CASE WHEN ro.kind = 'REPLIED' THEN ro.enrollment_id END) AS replies,
                 COUNT(DISTINCT CASE WHEN ro.kind = 'UNSUBSCRIBED' THEN ro.enrollment_id END) AS unsubscribes,
                 COUNT(DISTINCT CASE WHEN ro.kind = 'COMPLAINT' THEN ro.enrollment_id END) AS complaints
             FROM public.recipient_outcomes ro
             {outcome_joins}
             WHERE {outcome_where}
             """
+        )
+        reply_where = " AND ".join(
+            [
+                "l.workspace_id = :ws",
+                "im.received_at >= :start",
+                "im.received_at <= :end",
+                *(["l.campaign_id = :cid"] if campaign_id else []),
+                *(["l.mailbox_id = :mid"] if mailbox_id else []),
+            ]
+        )
+        reply_query = text(
+            f"SELECT {_REPLY_COUNTS} FROM {MATCHED_REPLIES} WHERE {reply_where}"
         )
         # 4. Daily Trend Buckets (zero-filled across entire calendar span)
         # Fetch raw daily points for sent
@@ -482,12 +522,14 @@ class AnalyticsRepository:
             """
         )
 
+        # Each lead once, on the day of its first human reply in the window, so the
+        # days add up to the total.
         reply_daily_query = text(
             f"""
-            SELECT ro.occurred_at
-            FROM public.recipient_outcomes ro
-            {outcome_joins}
-            WHERE {outcome_where} AND ro.kind = 'REPLIED'
+            SELECT MIN(im.received_at)
+            FROM {MATCHED_REPLIES}
+            WHERE {reply_where} AND {IS_HUMAN}
+            GROUP BY l.enrollment_id
             """
         )
 
@@ -517,7 +559,8 @@ class AnalyticsRepository:
                 c.id AS campaign_id,
                 c.name,
                 c.status,
-                COUNT(m.id) AS sent
+                COUNT(m.id) AS sent,
+                COUNT(DISTINCT m.enrollment_id) AS contacted
             FROM public.campaigns c
             LEFT JOIN public.messages m
               ON m.workspace_id = c.workspace_id AND m.campaign_id = c.id
@@ -535,7 +578,8 @@ class AnalyticsRepository:
                     mb.id AS mailbox_id,
                     mb.original_address,
                     mb.provider,
-                    COUNT(m.id) AS sent
+                    COUNT(m.id) AS sent,
+                    COUNT(DISTINCT m.enrollment_id) AS contacted
                 FROM public.mailboxes mb
                 LEFT JOIN public.messages m
                   ON m.workspace_id = mb.workspace_id AND m.mailbox_id = mb.id
@@ -559,6 +603,7 @@ class AnalyticsRepository:
             sent_row,
             failed_row,
             outcome_row,
+            reply_row,
             [window_events],
             sent_dates,
             reply_dates,
@@ -570,6 +615,7 @@ class AnalyticsRepository:
             first(sent_query),
             first(failed_query),
             first(outcome_query),
+            first(reply_query),
             lambda: self._message_event_counts(
                 workspace_id=workspace_id,
                 campaign_id=campaign_id,
@@ -587,7 +633,9 @@ class AnalyticsRepository:
         emails_sent = sent_row["emails_sent"] if sent_row else 0
         prospects_contacted = sent_row["prospects_contacted"] if sent_row else 0
         failed_sends = failed_row["failed_sends"] if failed_row else 0
-        replies = outcome_row["replies"] if outcome_row else 0
+        leads_contacted = sent_row["leads_contacted"] if sent_row else 0
+        replies = reply_row["replies"] if reply_row else 0
+        replies_with_auto = reply_row["replies_with_auto"] if reply_row else 0
         bounces = window_events["bounced"]
         opens = window_events["opened"]
         delivered_estimated = max(emails_sent - bounces, 0)
@@ -595,7 +643,7 @@ class AnalyticsRepository:
         complaints = outcome_row["complaints"] if outcome_row else 0
 
         # Rates
-        reply_rate = round((replies / emails_sent) * 100, 2) if emails_sent > 0 else 0.0
+        reply_rate = _reply_rate(replies, leads_contacted)
         bounce_rate = _pct(bounces, emails_sent)
         open_rate = _pct(opens, delivered_estimated)
         complaint_rate = (
@@ -648,23 +696,14 @@ class AnalyticsRepository:
             curr += timedelta(days=1)
 
         # Replies and message events of every listed campaign and mailbox, together.
-        campaign_replies = """
-            SELECT
-                COUNT(DISTINCT CASE WHEN ro.kind = 'REPLIED' THEN ro.enrollment_id END) AS replies
-            FROM public.recipient_outcomes ro
-            JOIN public.campaign_enrollments e
-              ON e.workspace_id = ro.workspace_id AND e.id = ro.enrollment_id
-            WHERE ro.workspace_id = :ws AND e.campaign_id = :cid
-              AND ro.occurred_at >= :start AND ro.occurred_at <= :end
+        in_window = "im.received_at >= :start AND im.received_at <= :end"
+        campaign_replies = f"""
+            SELECT {_REPLY_COUNTS} FROM {MATCHED_REPLIES}
+            WHERE l.workspace_id = :ws AND l.campaign_id = :cid AND {in_window}
             """
-        mailbox_replies = """
-            SELECT
-                COUNT(DISTINCT CASE WHEN ro.kind = 'REPLIED' THEN ro.enrollment_id END) AS replies
-            FROM public.recipient_outcomes ro
-            JOIN public.messages m
-              ON m.workspace_id = ro.workspace_id AND m.enrollment_id = ro.enrollment_id
-            WHERE ro.workspace_id = :ws AND m.mailbox_id = :mid
-              AND ro.occurred_at >= :start AND ro.occurred_at <= :end
+        mailbox_replies = f"""
+            SELECT {_REPLY_COUNTS} FROM {MATCHED_REPLIES}
+            WHERE l.workspace_id = :ws AND l.mailbox_id = :mid AND {in_window}
             """
         campaign_details, mailbox_details = read_together(
             self.session,
@@ -707,9 +746,7 @@ class AnalyticsRepository:
                     "status": cr["status"],
                     "sent": c_sent,
                     "replies": c_rep,
-                    "reply_rate": round((c_rep / c_sent) * 100, 2)
-                    if c_sent > 0
-                    else 0.0,
+                    "reply_rate": _reply_rate(c_rep, cr["contacted"]),
                     "bounces": c_bnc,
                     "bounce_rate": _pct(c_bnc, c_sent),
                     "opens": c_ev["opened"],
@@ -730,9 +767,7 @@ class AnalyticsRepository:
                     "provider": mbr["provider"],
                     "sent": mb_sent,
                     "replies": mb_rep,
-                    "reply_rate": round((mb_rep / mb_sent) * 100, 2)
-                    if mb_sent > 0
-                    else 0.0,
+                    "reply_rate": _reply_rate(mb_rep, mbr["contacted"]),
                     "bounces": mb_bnc,
                     "bounce_rate": _pct(mb_bnc, mb_sent),
                     "opens": mb_ev["opened"],
@@ -748,6 +783,7 @@ class AnalyticsRepository:
             "prospects_contacted": prospects_contacted,
             "emails_sent": emails_sent,
             "replies": replies,
+            "replies_with_auto": replies_with_auto,
             "bounces": bounces,
             "opens": opens,
             "delivered_estimated": delivered_estimated,

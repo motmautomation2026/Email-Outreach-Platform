@@ -59,14 +59,25 @@ class NormalizedInboundMessage:
     delivery_report: DeliveryReport | None = None
 
 
+class PendingMessage(BaseModel):
+    """An inbound message that quotes an unknown Message-ID while one of our sends
+    has not recorded its own yet (I-110). Header ids only: the message is read again
+    from the provider if one of them turns out to be ours, else dropped."""
+
+    provider_message_id: str
+    header_ids: list[str]
+    since: datetime
+
+
 class SyncCheckpoint(BaseModel):
-    """Durable state saved in mailbox_sync_states.cursor_data."""
+    """Durable state saved in mailbox_sync_states.cursor_data (max 32 KB)."""
 
     provider: str
     confirmed_cursor: str | None = None
     pending_page_token: str | None = None
     last_sync_at: str | None = None
     resync_count: int = 0
+    pending: list[PendingMessage] = Field(default_factory=list)
     extra: dict[str, Any] = Field(default_factory=dict)
 
 

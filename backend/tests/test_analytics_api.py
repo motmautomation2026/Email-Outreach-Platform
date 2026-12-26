@@ -175,7 +175,9 @@ def api_setup():
             id TEXT PRIMARY KEY,
             workspace_id TEXT NOT NULL,
             mailbox_id TEXT NOT NULL,
-            classification TEXT
+            classification TEXT,
+            association_status TEXT NOT NULL DEFAULT 'MATCHED',
+            received_at TIMESTAMP
         );
         """
         )

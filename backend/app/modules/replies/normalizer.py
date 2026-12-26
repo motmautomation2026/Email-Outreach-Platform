@@ -238,6 +238,7 @@ def normalize_inbound_message(
         headers=provider_msg.headers,
         content_text=content_text,
         report_text=provider_msg.report_text,
+        in_reply_to=in_reply_to,
     )
     if delivery_report is not None:
         classification = InboundClassification.BOUNCE.value

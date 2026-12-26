@@ -231,11 +231,11 @@ function PerformanceSections({
           label={
             <Labeled
               text="Replies"
-              tooltip="Authoritative inbound replies correlated by reply synchronization"
+              tooltip="Leads who replied in person, each counted once per campaign. Reply rate = replies / leads contacted in this period. The second number adds leads with only an out-of-office or automatic reply."
             />
           }
           value={formatNumber(data.replies)}
-          hint={`${data.reply_rate.toFixed(1)}% reply rate`}
+          hint={`${data.reply_rate.toFixed(1)}% reply rate · ${formatNumber(data.replies_with_auto)} incl. auto-replies`}
           icon={<MessageSquare />}
         />
         <MetricCard

@@ -157,7 +157,7 @@ class TestReplyFromAnotherAddress:
     def test_a_shared_thread_without_our_message_id_is_not_enough(self, session_factory, su):
         w = sent_world(su, thread_ref="thread-9")
         run_sync(session_factory, w, [page(reply_message(in_reply_to=None, thread_id="thread-9", sender=COLLEAGUE))])
-        assert inbound(su, w) == [("UNRESOLVED", "HUMAN_REPLY")]
+        assert inbound(su, w) == []  # not stored at all since I-110
         assert enrollment(su, w) == ("ACTIVE", None)
 
     def test_an_erased_lead_is_never_linked_again(self, session_factory, su):
@@ -169,7 +169,7 @@ class TestReplyFromAnotherAddress:
         )
         su.execute("SET session_replication_role = origin")
         run_sync(session_factory, w, [page(reply_message())])
-        assert inbound(su, w) == [("UNRESOLVED", "HUMAN_REPLY")]
+        assert inbound(su, w) == []
         assert links(su, w) == []
 
 

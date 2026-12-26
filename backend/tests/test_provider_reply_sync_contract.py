@@ -18,6 +18,7 @@ from app.modules.mailboxes.providers.gmail import GMAIL_DEFAULT_SCOPES, GmailPro
 from app.modules.mailboxes.providers.imap_sync import (
     FetchedImapMessage,
     ImapLibSession,
+    fetch_imap_message,
     imap_configured,
     imap_credential,
     parse_imap_message,
@@ -307,6 +308,38 @@ class TestGraphSync:
         )
         assert result.resync_required is True
 
+    @pytest.mark.parametrize(("status", "aborts"), [(503, True), (404, False)])
+    def test_a_temporary_header_failure_aborts_the_page(self, status: int, aborts: bool) -> None:
+        """Without its headers a reply looks unrelated and would be dropped (I-110)."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/delta"):
+                return httpx.Response(
+                    200,
+                    json={"value": [graph_message()], "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/delta?token=D"},
+                )
+            return httpx.Response(status, json={})
+
+        if aborts:
+            with pytest.raises(AppError):
+                graph(handler).sync_inbound_messages(CRED, cursor=None)
+        else:
+            assert len(graph(handler).sync_inbound_messages(CRED, cursor=None).messages) == 1
+
+    def test_one_message_can_be_read_again(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if "internetMessageHeaders" in str(request.url):
+                return httpx.Response(
+                    200, json={"internetMessageHeaders": [{"name": "In-Reply-To", "value": "<sent-1@acme.test>"}]}
+                )
+            return httpx.Response(200, json=graph_message())
+
+        found = graph(handler).fetch_inbound_message(CRED, "AAA")
+        assert found is not None and found.in_reply_to == "<sent-1@acme.test>"
+        assert graph(lambda r: httpx.Response(404, json={})).fetch_inbound_message(CRED, "AAA") is None
+        with pytest.raises(AppError):
+            graph(lambda r: httpx.Response(500, json={})).fetch_inbound_message(CRED, "AAA")
+
     def test_untrusted_continuation_urls_are_refused(self) -> None:
         with pytest.raises(AppError):
             graph(lambda r: httpx.Response(200, json={})).sync_inbound_messages(
@@ -448,6 +481,47 @@ class TestImapLibSession:
         session, conn = self.session(b"7 8")
         assert session.search_uids(min_uid=1, since=datetime(2026, 9, 1).date()) == [7, 8]
         assert conn.last[1][:2] == ("SINCE", "01-Sep-2026")
+
+
+class TestImapReadAgain:
+    class Session:
+        def __init__(self, raw: bytes) -> None:
+            self.raw, self.searched, self.fetched = raw, [], []
+
+        def select_inbox(self) -> int:
+            return 7
+
+        def search_message_id(self, message_id: str) -> list[int]:
+            self.searched.append(message_id)
+            return [4]
+
+        def fetch(self, uids: list[int]) -> list[FetchedImapMessage]:
+            self.fetched.append(uids)
+            return [FetchedImapMessage(uid, self.raw) for uid in uids]
+
+    def test_by_message_id_or_uid_and_only_the_exact_message(self) -> None:
+        with_id = self.Session(b"Message-ID: <a@b.test>\r\nFrom: x@y.test\r\n\r\nhi")
+        found = fetch_imap_message(with_id, "a@b.test")
+        assert found is not None and found.provider_message_id == "a@b.test"
+        assert fetch_imap_message(with_id, "b.test") is None  # SEARCH matches substrings
+        without = self.Session(b"From: x@y.test\r\n\r\nhi")
+        assert fetch_imap_message(without, "imap:7:9") is not None and without.fetched == [[9]]
+        assert fetch_imap_message(without, "imap:6:9") is None  # the mailbox was rebuilt
+
+    def test_an_id_that_could_break_out_of_the_search_is_refused(self) -> None:
+        session = self.Session(b"")
+        for hostile in ('x" ALL "', "x\r\nA1 DELETE INBOX", "x\\"):
+            assert fetch_imap_message(session, hostile) is None
+        assert session.searched == []
+
+    def test_the_servers_date_is_read_with_its_offset(self) -> None:
+        conn = FakeConn(b"")
+        meta = b'1 (UID 4 INTERNALDATE "17-Jul-2026 02:44:25 -0700" BODY[] {4}'
+        conn.uid = lambda *a: ("OK", [(meta, b"\r\nhi"), b")"])  # type: ignore[method-assign]
+        session = ImapLibSession.__new__(ImapLibSession)
+        session._conn = conn  # type: ignore[attr-defined]
+        [item] = session.fetch([4])
+        assert item.internal_date == datetime(2026, 7, 17, 9, 44, 25, tzinfo=UTC)
 
 
 class TestSmtpImapWiring:

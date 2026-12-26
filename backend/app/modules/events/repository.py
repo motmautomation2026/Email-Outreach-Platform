@@ -831,6 +831,34 @@ class EventRepository:
         ).first()
         return UUID(str(found[0])) if found else None
 
+    def bounce_already_applied(self, *, workspace_id: UUID, source_key: str) -> bool:
+        """Did this hard bounce already suppress or stop anyone? A rescan reads old
+        notifications again, which must not undo a suppression released since."""
+        _safe_set_workspace(self.session, workspace_id)
+        return (
+            self.session.execute(
+                text(
+                    """
+                    SELECT 1 FROM public.domain_events
+                    WHERE workspace_id = :ws AND (
+                        (event_type = 'recipient.suppressed' AND semantic_key = :hard)
+                        OR (event_type = 'recipient.participant_bounced'
+                            AND semantic_key = :participant)
+                        OR (event_type = 'message.bounce_recipient_unclear'
+                            AND semantic_key = :unclear))
+                    LIMIT 1
+                    """
+                ),
+                {
+                    "ws": str(workspace_id),
+                    "hard": f"hard_bounce:{source_key}"[:200],
+                    "participant": f"participant_bounce:{source_key}"[:200],
+                    "unclear": f"unclear_bounce:{source_key}"[:200],
+                },
+            ).first()
+            is not None
+        )
+
     # -------------------------------------------------------------------------
     # Message-level bounce evidence
     # -------------------------------------------------------------------------

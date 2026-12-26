@@ -564,7 +564,7 @@ class TestReplySync:
         connect_mailbox(su, w)
         # Same lead address exists in another tenant's campaign: never crosses tenants.
         run_sync(session_factory, w, [page(reply_message(in_reply_to="<other@acme.test>"))])
-        assert su.execute("SELECT association_status FROM public.inbound_messages WHERE mailbox_id=%s", [w.mailbox_id]).fetchone()[0] == "UNRESOLVED"
+        assert scalar(su, "SELECT count(*) FROM public.inbound_messages WHERE workspace_id IN (%s, %s)", [w.ws, other.ws]) == 0
         assert su.execute("SELECT state FROM public.campaign_enrollments WHERE id=%s", [other.enrollment_id]).fetchone()[0] == "ACTIVE"
 
     def test_out_of_office_is_stored_but_does_not_stop_or_count_as_a_reply(self, session_factory, su):

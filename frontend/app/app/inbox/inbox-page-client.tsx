@@ -49,8 +49,8 @@ const FILTERS: { id: InboxFilter; label: string }[] = [
   { id: "ARCHIVED", label: "Archived" },
 ];
 
-// Replies not matched to a lead's enrollment (another sender at the company,
-// or a reply to a Send-test email). Shown, but they never stop a sequence.
+// Replies tied to no single lead (to a Send-test email, or to several of our
+// emails at once). Shown, but they never stop a sequence.
 function ReplyLinkTags({ isLinked, isTestReply }: { isLinked?: boolean; isTestReply?: boolean }) {
   return (
     <>

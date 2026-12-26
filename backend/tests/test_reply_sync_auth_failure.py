@@ -125,6 +125,7 @@ def test_reply_to_a_send_test_email_is_kept_unlinked_and_stops_nothing() -> None
     repo = service.repository
     repo.load_outbound_candidates.return_value = []
     repo.references_controlled_test.return_value = True
+    repo.find_inbound_message.return_value = None
     repo.find_or_create_conversation.return_value = uuid.uuid4()
     repo.insert_inbound_message.return_value = (uuid.uuid4(), False)
     repo.resolve_resync_holds.return_value = 0
@@ -151,7 +152,7 @@ def test_reply_to_a_send_test_email_is_kept_unlinked_and_stops_nothing() -> None
 
     result = _sync(service)
 
-    assert result.status == "CURRENT" and result.messages_persisted == 1 and result.replies_unresolved == 1
-    assert repo.insert_inbound_message.call_args.kwargs["association_status"] == "UNRESOLVED"
+    assert result.status == "CURRENT" and result.messages_persisted == 1 and result.replies_matched == 0
+    assert repo.insert_inbound_message.call_args.kwargs["association_status"] == "MATCHED"
     repo.record_reply_outcome_and_stop_campaign.assert_not_called()
     repo.insert_outreach_link.assert_not_called()

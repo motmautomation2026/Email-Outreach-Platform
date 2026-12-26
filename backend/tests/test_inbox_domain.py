@@ -418,9 +418,9 @@ class TestInboxDomain:
         matched = conversation()
         _seed_reply(db_session, ws_id, mb_id, matched, now)
 
-        # Unresolved but tied to outreach through a candidate link: still a reply.
+        # An answer to several of our emails at once has candidate links only.
         linked = conversation()
-        linked_inbound = _seed_reply(db_session, ws_id, mb_id, linked, now, "UNRESOLVED")
+        linked_inbound = _seed_reply(db_session, ws_id, mb_id, linked, now)
         db_session.execute(
             text(
                 """
@@ -466,6 +466,7 @@ class TestInboxDomain:
             ),
             {"id": str(cid), "ws": str(ws_id), "mbid": str(mb_id), "act": now - timedelta(hours=2)},
         )
+        _seed_reply(db_session, ws_id, mb_id, cid, now - timedelta(hours=2))
         db_session.commit()
 
         context = WorkspaceContext(workspace_id=ws_id, user_id=uuid.uuid4(), role_code="MEMBER")
@@ -735,8 +736,8 @@ class TestInboxDomain:
 
 
 class TestUnlinkedReplies:
-    """UNRESOLVED replies that quote an email we sent are listed, tagged and
-    filterable; mail quoting nothing of ours stays hidden."""
+    """Replies tied to no single lead are listed, tagged and filterable; what
+    answers none of our emails (UNRESOLVED) stays hidden (I-110)."""
 
     def _seed(self, db_session: Session):
         ws_id = uuid.uuid4()
@@ -752,7 +753,9 @@ class TestUnlinkedReplies:
                 {"id": str(uuid.uuid4()), "ws": str(ws_id), "mbid": str(mb_id), "p": purpose, "rfc": rfc, "t": now},
             )
 
-        def conversation(in_reply_to: str | None, references: str | None, status: str = "UNRESOLVED") -> uuid.UUID:
+        def conversation(
+            in_reply_to: str | None, references: str | None, status: str = "UNRESOLVED", link: str | None = None
+        ) -> uuid.UUID:
             cid = uuid.uuid4()
             db_session.execute(
                 text(
@@ -766,16 +769,26 @@ class TestUnlinkedReplies:
                 text("UPDATE public.inbound_messages SET in_reply_to = :irt, references_header = :refs WHERE id = :id"),
                 {"irt": in_reply_to, "refs": references, "id": str(inbound)},
             )
+            if link:
+                db_session.execute(
+                    text(
+                        "INSERT INTO public.inbound_outreach_links (id, workspace_id, mailbox_id, inbound_message_id, outbound_message_id, evidence_type, confidence, status) "
+                        "VALUES (:id, :ws, :mbid, :inb, :outb, 'IN_REPLY_TO', 'HIGH', :link)"
+                    ),
+                    {"id": str(uuid.uuid4()), "ws": str(ws_id), "mbid": str(mb_id), "inb": str(inbound), "outb": str(uuid.uuid4()), "link": link},
+                )
             return cid
 
         outbound("<camp-1@company.com>", "CAMPAIGN")
         outbound("test-42@company.com", "CONTROLLED_TEST")  # stored without brackets
         ids = {
-            "matched": conversation(None, None, "MATCHED"),
-            # A colleague of the lead answers our campaign email (case differs).
-            "colleague": conversation("<CAMP-1@company.com>", None),
+            "matched": conversation(None, None, "MATCHED", "CONFIRMED"),
+            # Answers two of our emails at once: which lead is unclear.
+            "ambiguous": conversation("<CAMP-1@company.com>", None, "MATCHED", "CANDIDATE"),
             # Someone replies to a Send-test email; found through References.
-            "test": conversation(None, "<other@x.example> <test-42@company.com>"),
+            "test": conversation(None, "<other@x.example> <test-42@company.com>", "MATCHED"),
+            # Whatever it quotes, an UNRESOLVED row is never shown.
+            "unresolved": conversation("<camp-1@company.com>", None),
             # A reply in someone else's thread: quotes nothing we sent.
             "foreign": conversation("<nope@elsewhere.example>", None),
             "plain": conversation(None, None),
@@ -784,16 +797,16 @@ class TestUnlinkedReplies:
         context = WorkspaceContext(workspace_id=ws_id, user_id=uuid.uuid4(), role_code="MEMBER")
         return context, ids
 
-    def test_unresolved_replies_quoting_our_email_are_listed_with_tags(self, db_session: Session) -> None:
+    def test_replies_to_no_single_lead_are_listed_with_tags(self, db_session: Session) -> None:
         context, ids = self._seed(db_session)
 
         page = InboxService(db_session).list_conversations(context)
 
         items = {item.id: item for item in page.items}
-        assert set(items) == {ids["matched"], ids["colleague"], ids["test"]}
+        assert set(items) == {ids["matched"], ids["ambiguous"], ids["test"]}
         assert page.unread_count == 3
         assert items[ids["matched"]].is_linked and not items[ids["matched"]].is_test_reply
-        assert not items[ids["colleague"]].is_linked and not items[ids["colleague"]].is_test_reply
+        assert not items[ids["ambiguous"]].is_linked and not items[ids["ambiguous"]].is_test_reply
         assert not items[ids["test"]].is_linked and items[ids["test"]].is_test_reply
 
         detail = InboxService(db_session).get_conversation(context, ids["test"])
@@ -804,4 +817,4 @@ class TestUnlinkedReplies:
 
         page = InboxService(db_session).list_conversations(context, filter_mode=ConversationFilter.UNLINKED)
 
-        assert {item.id for item in page.items} == {ids["colleague"], ids["test"]}
+        assert {item.id for item in page.items} == {ids["ambiguous"], ids["test"]}

@@ -1026,6 +1026,7 @@ class TestReplySyncService:
             frozen_destination="lead@customer.com",
         )
         service.repository.load_outbound_candidates.return_value = [candidate]
+        service.repository.find_inbound_message.return_value = None
         service.repository.find_or_create_conversation.return_value = uuid.uuid4()
         service.repository.insert_inbound_message.return_value = (uuid.uuid4(), False)
         service.repository.record_reply_outcome_and_stop_campaign.return_value = (1, 1)

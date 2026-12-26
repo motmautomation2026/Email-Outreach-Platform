@@ -68,6 +68,30 @@ def test_scheduler_ensures_sync_states_before_dispatching_reply_sync() -> None:
         assert "ensure" not in calls and "claim" not in calls
 
 
+def test_a_stale_sync_is_logged_with_its_facts_every_five_minutes(caplog) -> None:  # type: ignore[no-untyped-def]
+    from contextlib import contextmanager
+    from unittest.mock import MagicMock, patch
+
+    @contextmanager
+    def fake_scope(settings):  # type: ignore[no-untyped-def]
+        yield MagicMock()
+
+    row = {"workspace_id": "ws-1", "mailbox_id": "mb-1", "status": "LAGGING", "last_complete_at": None, "failure_count": 3}
+    runtime = SchedulerRuntime(Settings())
+    with (
+        patch("workers.scheduler.session_scope", fake_scope),
+        patch("workers.scheduler.time.monotonic") as clock,
+        patch("app.modules.replies.repository.ReplyRepository.find_stale_syncs", return_value=[row]) as find,
+        caplog.at_level("ERROR"),
+    ):
+        for now in (1000.0, 1299.0, 1300.0):
+            clock.return_value = now
+            runtime._report_stale_syncs()
+        assert find.call_count == 2
+    # The JSON log drops `extra`, so the facts must be in the text (I-110).
+    assert caplog.messages[0] == "SYNC_STALE workspace=ws-1 mailbox=mb-1 status=LAGGING last_complete_at=never failures=3"
+
+
 def test_audit_volume_is_checked_once_an_hour_not_every_tick() -> None:
     from contextlib import contextmanager
     from unittest.mock import MagicMock, patch

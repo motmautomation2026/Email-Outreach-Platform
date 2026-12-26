@@ -174,14 +174,14 @@ export function CampaignAnalyticsClient() {
           tooltip="Delivered emails opened at least once. Open rate = opened / delivered (sent minus bounced; providers send no delivery receipt, so this is an estimate). Opens use a tiny image and privacy features can inflate or hide them."
         />
         <MetricCard
-          title="Replied"
+          title="Replies"
           value={camp.replied.toLocaleString()}
           rate={camp.reply_rate}
           rateLabel="reply rate"
           icon={MessageSquare}
           color="indigo"
-          subtitle={`${camp.unique_recipients_replied.toLocaleString()} unique replied`}
-          tooltip="Genuine replies from leads. Auto-replies, out-of-office messages and bounce notices are not counted."
+          subtitle={`${camp.replied_with_auto.toLocaleString()} incl. auto-replies`}
+          tooltip="Leads who replied in person, each counted once. Reply rate = replies / leads contacted. The second number adds leads with only an out-of-office or automatic reply. Bounce notices are never counted."
         />
       </div>
 

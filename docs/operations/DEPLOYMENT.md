@@ -1012,6 +1012,31 @@ docker compose up -d worker-sync
 `stops_active=1` marks a sequence that will stop. `sequence_stopped_by_it=True` marks a lead whose
 sequence a notice had wrongly stopped; the script does not restart it.
 
+### Clean up the inbox (I-110, December 2026)
+
+For every workspace: turns stored "user unknown" notices into hard bounces (suppresses the address,
+stops its sequences), links what still matches, then **permanently erases** the body, subject and
+participants of stored mail that answers no Outly email. The mail itself stays in the mailbox.
+Do the I-109 backfill above first. No migration. The output contains senders and subjects.
+
+```bash
+docker compose build backend worker-sync scheduler frontend
+docker compose stop worker-sync
+run() { docker compose run --rm --no-deps -v "$PWD/backend/scripts/i110_inbox_cleanup.py:/tmp/i110.py:ro" worker-sync python /tmp/i110.py "$@"; }
+run            # dry run, changes nothing: review every BOUNCE, MATCH and PURGE line
+run --apply
+docker compose up -d backend worker-sync scheduler frontend
+```
+
+`stops_active=1` marks a sequence that will stop, `newly_suppressed=True` an address that will be
+suppressed. Take a database backup first if any PURGE line might be needed. Running it again is safe.
+
+### Mailboxes whose replies are not being read
+
+`docker compose logs --since 1h scheduler | grep SYNC_STALE` lists connected mailboxes with no
+complete reply sync in 30 minutes. Until one recovers, replies and bounces to it go unnoticed. The
+cause is in the worker-sync log (`reply_sync_failed`).
+
 ### Clean up a flooded audit table
 
 Once an hour the scheduler counts the last 24 hours of `audit_events` per action and logs
