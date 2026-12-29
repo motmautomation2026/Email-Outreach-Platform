@@ -71,6 +71,16 @@ def test_members_carry_their_email_only_within_the_workspace() -> None:
         engine.dispose()
 
         with psycopg.connect(uri, autocommit=True) as su:
+            # The same grants as in production before 0061, and no others.
+            grants = su.execute(
+                "SELECT a.grantee::regrole::text, a.privilege_type, a.is_grantable "
+                "FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = "
+                "'public.app_list_workspace_members()'::regprocedure"
+            ).fetchall()
+            assert set(grants) == {
+                (role, "EXECUTE", False)
+                for role in (MIGRATOR, "app_api", "app_foundation_reader")
+            }
             for role in ("anon", "authenticated", "service_role", "app_worker_general"):
                 assert su.execute(
                     "SELECT has_function_privilege(%s, "

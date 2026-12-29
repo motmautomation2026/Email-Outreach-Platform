@@ -18,12 +18,12 @@
 --                 app_foundation_reader cannot read it and is not given that right.
 -- RLS/security:   No table grant or policy changes. A member of the selected workspace
 --                 now sees the email address of that workspace's members, nobody else's.
---                 EXECUTE stays with app_api only.
+--                 EXECUTE stays with app_api and app_foundation_reader, as in production.
 -- Existing data:  Untouched.
 -- Application:    MembershipOut.email (null before this migration).
 -- Risk:           Low. One transaction: a caller sees the old or the new function.
 -- Recovery:       DROP the function and create it again from 0001 (body, OWNER, REVOKE,
---                 GRANT EXECUTE TO app_api), then restart the backend.
+--                 GRANT EXECUTE TO app_api, app_foundation_reader), then restart the backend.
 --
 -- Migration created — not applied. Do not apply to any shared/staging/production
 -- environment without the project owner's separate review and explicit authorization.
@@ -96,7 +96,8 @@ COMMENT ON FUNCTION public.app_list_workspace_members() IS
 
 REVOKE ALL ON FUNCTION public.app_list_workspace_members()
     FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.app_list_workspace_members() TO app_api;
+GRANT EXECUTE ON FUNCTION public.app_list_workspace_members()
+    TO app_api, app_foundation_reader;
 
 DO $postflight$
 DECLARE
@@ -111,8 +112,11 @@ BEGIN
        OR f.proconfig IS DISTINCT FROM ARRAY['search_path=""']::text[] THEN
         RAISE EXCEPTION '0061 postflight: % is not STABLE SECURITY DEFINER with an empty search_path', fn;
     END IF;
-    IF NOT pg_catalog.has_function_privilege('app_api', fn, 'EXECUTE') THEN
-        RAISE EXCEPTION '0061 postflight: app_api cannot run %', fn;
+    SELECT pg_catalog.string_agg(r, ', ') INTO others
+      FROM pg_catalog.unnest(ARRAY['app_api', 'app_foundation_reader']) AS r
+     WHERE NOT pg_catalog.has_function_privilege(r, fn, 'EXECUTE');
+    IF others IS NOT NULL THEN
+        RAISE EXCEPTION '0061 postflight: % cannot run %', others, fn;
     END IF;
     SELECT pg_catalog.string_agg(r, ', ') INTO others
       FROM pg_catalog.unnest(ARRAY['anon', 'authenticated', 'service_role']) AS r
