@@ -51,7 +51,7 @@ describe("LoginPage", () => {
     const user = userEvent.setup();
     render(<LoginPage />);
     await user.type(screen.getByLabelText(/email/i), "user@example.com");
-    await user.type(screen.getByLabelText(/password/i), "correct-password");
+    await user.type(screen.getByLabelText(/^password/i), "correct-password");
     await user.click(screen.getByRole("button", { name: /sign in/i }));
   }
 
@@ -99,7 +99,7 @@ describe("LoginPage", () => {
     render(<LoginPage />);
 
     await user.type(screen.getByLabelText(/email/i), "user@example.com");
-    await user.type(screen.getByLabelText(/password/i), "wrong-password");
+    await user.type(screen.getByLabelText(/^password/i), "wrong-password");
     await user.click(screen.getByRole("button", { name: /sign in/i }));
 
     expect(await screen.findByText("Invalid email or password.")).toBeInTheDocument();
@@ -120,7 +120,7 @@ describe("LoginPage", () => {
     render(<LoginPage />);
 
     await user.type(screen.getByLabelText(/email/i), "user@example.com");
-    await user.type(screen.getByLabelText(/password/i), "correct-password");
+    await user.type(screen.getByLabelText(/^password/i), "correct-password");
     await user.click(screen.getByRole("button", { name: /sign in/i }));
 
     await waitFor(() => expect(replace).toHaveBeenCalledWith("/app"));
@@ -137,7 +137,7 @@ describe("LoginPage", () => {
     render(<LoginPage />);
 
     await user.type(screen.getByLabelText(/email/i), "user@example.com");
-    await user.type(screen.getByLabelText(/password/i), "correct-password");
+    await user.type(screen.getByLabelText(/^password/i), "correct-password");
     await user.click(screen.getByRole("button", { name: /sign in/i }));
 
     expect(

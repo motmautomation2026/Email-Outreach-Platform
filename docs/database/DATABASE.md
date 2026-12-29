@@ -116,7 +116,7 @@ Billing, CRM, AI, open/click tracking and optional inbox unread state are deferr
 
 ### profiles (U)
 
-Application display identity, not authentication secrets. PK `id = auth.users.id`; FK restricts uncontrolled identity deletion pending account-erasure workflow. Columns: display name, preferences, timestamps. No password/token columns. Self-read/update for allowed profile fields; another member sees only a safe profile projection after membership authorization. PK lookup is primary access; no global email-search index. Profile archive/PII erasure cannot cascade-delete audit or campaign history. Auth identity deletion is a separately coordinated operation.
+Application display identity, not authentication secrets. PK `id = auth.users.id`; FK restricts uncontrolled identity deletion pending account-erasure workflow. Columns: display name, preferences, timestamps. No password/token columns. Self-read/update for allowed profile fields; another member sees only a safe profile projection (display name and, since 0061, sign-in email, through `app_list_workspace_members()`) after membership authorization. PK lookup is primary access; no global email-search index. Profile archive/PII erasure cannot cascade-delete audit or campaign history. Auth identity deletion is a separately coordinated operation.
 
 ### workspaces (T root)
 

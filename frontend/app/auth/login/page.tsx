@@ -13,6 +13,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { safeNextPath } from "@/lib/safe-next";
 import { clearLocalAuthSession, createClient } from "@/lib/supabase/client";
 
@@ -34,7 +35,9 @@ export default function LoginPage() {
 
 function LoginForm() {
   const router = useRouter();
-  const rawNext = useSearchParams().get("next");
+  const params = useSearchParams();
+  const rawNext = params.get("next");
+  const linkFailed = params.get("error") === "auth_callback_failed";
   const next = safeNextPath(rawNext);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -78,7 +81,15 @@ function LoginForm() {
         onSubmit={handleSubmit(onSubmit)}
         noValidate
       >
-        {formError ? <Alert>{formError}</Alert> : null}
+        {formError ? (
+          <Alert>{formError}</Alert>
+        ) : linkFailed ? (
+          <Alert>
+            That email link has expired, was already used, or was opened in a different
+            browser than the one that asked for it. To reset your password, choose
+            &quot;Forgot password?&quot; and open the new link in this browser.
+          </Alert>
+        ) : null}
         <Field id="email" label="Email" error={errors.email?.message}>
           <Input
             type="email"
@@ -88,8 +99,7 @@ function LoginForm() {
           />
         </Field>
         <Field id="password" label="Password" error={errors.password?.message}>
-          <Input
-            type="password"
+          <PasswordInput
             autoComplete="current-password"
             disabled={isSubmitting}
             {...register("password")}

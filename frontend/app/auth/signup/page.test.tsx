@@ -33,7 +33,7 @@ describe("SignupPage", () => {
     const user = userEvent.setup();
     render(<SignupPage />);
     await user.type(screen.getByLabelText(/email/i), "invitee@example.com");
-    await user.type(screen.getByLabelText(/password/i), "longenoughpassword");
+    await user.type(screen.getByLabelText(/^password/i), "longenoughpassword");
     await user.click(screen.getByRole("button", { name: /sign up/i }));
   }
 
@@ -89,7 +89,7 @@ describe("SignupPage", () => {
     render(<SignupPage />);
 
     await user.type(screen.getByLabelText(/email/i), "user@example.com");
-    await user.type(screen.getByLabelText(/password/i), "short");
+    await user.type(screen.getByLabelText(/^password/i), "short");
     await user.click(screen.getByRole("button", { name: /sign up/i }));
 
     expect(
@@ -104,7 +104,7 @@ describe("SignupPage", () => {
     render(<SignupPage />);
 
     await user.type(screen.getByLabelText(/email/i), "existing@example.com");
-    await user.type(screen.getByLabelText(/password/i), "longenoughpassword");
+    await user.type(screen.getByLabelText(/^password/i), "longenoughpassword");
     await user.click(screen.getByRole("button", { name: /sign up/i }));
 
     expect(await screen.findByText(/check your email/i)).toBeInTheDocument();
@@ -116,7 +116,7 @@ describe("SignupPage", () => {
     render(<SignupPage />);
 
     await user.type(screen.getByLabelText(/email/i), "user@example.com");
-    await user.type(screen.getByLabelText(/password/i), "longenoughpassword");
+    await user.type(screen.getByLabelText(/^password/i), "longenoughpassword");
     await user.click(screen.getByRole("button", { name: /sign up/i }));
 
     expect(

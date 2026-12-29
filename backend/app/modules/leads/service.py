@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import WorkspaceContext
 from app.core.errors import AppError
+from app.db.read_together import read_together
 from app.modules.leads.fields import PROFILE_FIELD_NAMES, clean_profile_fields
 from app.modules.leads.normalization import (
     clean_optional_text,
@@ -126,6 +127,7 @@ def _list_out(row: Mapping[str, Any]) -> LeadListOut:
 
 class LeadService:
     def __init__(self, session: Session) -> None:
+        self.session = session
         self.repo = LeadRepository(session)
 
     def create_lead(self, context: WorkspaceContext, payload: LeadCreateIn) -> LeadOut:
@@ -173,8 +175,13 @@ class LeadService:
         status: str,
         list_id: UUID | None,
         sort: str | None = None,
+        page: int | None = None,
     ) -> LeadPage:
         effective_limit = normalize_limit(limit)
+        if page is not None and cursor is not None:
+            raise AppError(
+                "validation_error", "Use either page or cursor", status_code=422
+            )
         after_key, after_id = decode_sorted_cursor(cursor, sort)
         cleaned_query = query.strip() if query else None
         if cleaned_query and len(cleaned_query) > 100:
@@ -195,15 +202,25 @@ class LeadService:
                 "Unsupported lead sort",
                 status_code=422,
             )
-        rows = self.repo.list_leads(
-            workspace_id=context.workspace_id,
-            limit=effective_limit + 1,
-            after_id=after_id,
-            status=None if status == "ALL" else status,
-            query=cleaned_query,
-            list_id=list_id,
-            sort=sort,
-            after_key=after_key,
+        filters: dict[str, Any] = {
+            "workspace_id": context.workspace_id,
+            "status": None if status == "ALL" else status,
+            "query": cleaned_query,
+            "list_id": list_id,
+        }
+        # shortcut: page numbers use OFFSET, which reads every row it skips; fine for
+        # tens of thousands of leads, go back to the cursor if deep pages get slow.
+        rows, total = read_together(
+            self.session,
+            lambda: self.repo.list_leads(
+                **filters,
+                limit=effective_limit + 1,
+                after_id=after_id,
+                sort=sort,
+                after_key=after_key,
+                offset=((page or 1) - 1) * effective_limit,
+            ),
+            lambda: self.repo.count_leads(**filters) if page is not None else None,
         )
         page_rows = rows[:effective_limit]
         items = [
@@ -218,7 +235,7 @@ class LeadService:
                 if sort is None
                 else encode_sorted_cursor(sort, last["sort_key"], last["id"])
             )
-        return LeadPage(items=items, next_cursor=next_cursor)
+        return LeadPage(items=items, next_cursor=next_cursor, total=total)
 
     def get_lead_detail(
         self, context: WorkspaceContext, lead_id: UUID

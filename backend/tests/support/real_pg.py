@@ -211,11 +211,10 @@ def _create_migrated(
     uri = database_uri(admin_uri, database)
     with psycopg.connect(uri, autocommit=True) as conn:
         conn.execute("CREATE SCHEMA IF NOT EXISTS auth")
-        conn.execute("CREATE TABLE IF NOT EXISTS auth.users (id uuid PRIMARY KEY)")
+        conn.execute("CREATE TABLE IF NOT EXISTS auth.users (id uuid PRIMARY KEY, email text)")
         for role in ("authenticated", "anon", "service_role"):
             conn.execute(f"CREATE ROLE {role} NOLOGIN")
         if supabase_like:
-            conn.execute("ALTER TABLE auth.users ADD COLUMN email text")
             conn.execute(f"ALTER SCHEMA public OWNER TO {MIGRATOR}")
             conn.execute(f"GRANT USAGE ON SCHEMA auth TO {MIGRATOR}")
             conn.execute(

@@ -157,6 +157,8 @@ class LeadListItem(LeadOut):
 class LeadPage(BaseModel):
     items: list[LeadListItem]
     next_cursor: str | None
+    # Every match, whatever the page. Only counted when `page` is requested.
+    total: int | None = None
 
 
 class LeadListCreateIn(BaseModel):

@@ -27,6 +27,7 @@ const mockTeamApi = vi.hoisted(() => ({
 vi.mock("@/lib/team-api", () => mockTeamApi);
 
 import TeamPage from "@/app/app/team/page";
+import { ToastProvider } from "@/components/ui/toast";
 
 function renderPage() {
   const queryClient = new QueryClient({
@@ -36,7 +37,9 @@ function renderPage() {
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <TeamPage />
+      <ToastProvider>
+        <TeamPage />
+      </ToastProvider>
     </QueryClientProvider>,
   );
 }
@@ -237,7 +240,7 @@ describe("TeamPage", () => {
     );
     renderPage();
     await user.click(await screen.findByRole("button", { name: /resend/i }));
-    expect(await screen.findByText("Invitation emailed to charlie@acme.com.")).toBeInTheDocument();
+    expect(await screen.findByText("Invitation resent to charlie@acme.com")).toBeInTheDocument();
     expect(screen.queryByLabelText("Invitation link")).not.toBeInTheDocument();
 
     mockTeamApi.resendInvitation.mockResolvedValueOnce(
@@ -253,6 +256,7 @@ describe("TeamPage", () => {
     ).toBeInTheDocument();
     expect(screen.getByText(/old one no longer works/i)).toBeInTheDocument();
     expect(screen.getByText(/We couldn.t confirm the email was sent/)).toBeInTheDocument();
+    expect(screen.getByText(/the invitation email was not sent/i)).toBeInTheDocument();
   });
 
   it("shows the daily-limit message inside the invite dialog on 429", async () => {

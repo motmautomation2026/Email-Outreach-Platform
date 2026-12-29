@@ -11,6 +11,7 @@ import {
   CampaignBounceHoldAlert,
 } from "@/components/campaigns/campaign-bounces";
 import { CampaignRunControls } from "@/components/campaigns/campaign-run-controls";
+import { NextSendLine } from "@/components/campaigns/next-send-line";
 import { PlanningRetryBanner } from "@/components/campaigns/planning-retry-banner";
 import { SheetSyncButton } from "@/components/campaigns/sheet-sync-button";
 import { CampaignTypeBadge } from "@/components/campaigns/campaign-type-badge";
@@ -147,6 +148,9 @@ export default function CampaignLayout({ children }: { children: React.ReactNode
                         {campaign.bounce_stats.bounce_rate.toFixed(1)}%
                       </span>
                     </p>
+                  )}
+                  {campaign.next_send && (
+                    <NextSendLine nextSend={campaign.next_send} campaignId={campaign.id} />
                   )}
                 </div>
               </div>

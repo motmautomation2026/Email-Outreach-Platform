@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+from urllib.parse import urlencode
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query
@@ -38,6 +40,8 @@ from app.modules.rate_limit.policy_service import (
 from app.modules.safety.holds_service import SafetyHoldOut, SafetyHoldService
 
 # Router for workspace-scoped mailbox management
+_AADSTS = re.compile(r"AADSTS\d+")
+
 router = APIRouter()
 
 # Router for global callbacks (e.g. Google OAuth redirect receiver)
@@ -333,29 +337,24 @@ def microsoft_oauth_browser_callback(
     code: str | None = Query(default=None),
     state: str | None = Query(default=None),
     error: str | None = Query(default=None),
+    error_description: str | None = Query(default=None),
 ) -> RedirectResponse:
     """Authoritative browser redirect endpoint registered with Microsoft OAuth.
 
     Mirrors gmail_oauth_browser_callback: forwards the browser back to the
     authenticated frontend page where the user's existing Supabase session
-    completes the flow with bearer auth.
+    completes the flow with bearer auth. A refusal goes to the same page, which
+    shows it (with Microsoft's AADSTS code, when there is one).
     """
-    settings = Settings.current()
-    frontend_base = settings.frontend_base_url.rstrip("/")
-
     if error:
-        return RedirectResponse(
-            url=f"{frontend_base}/app/mailboxes?error={error}",
-            status_code=302,
-        )
-
-    if not code or not state:
-        return RedirectResponse(
-            url=f"{frontend_base}/app/mailboxes?error=missing_callback_params",
-            status_code=302,
-        )
-
+        aadsts = _AADSTS.search(error_description or "")
+        params = {"error": f"{error} ({aadsts[0]})" if aadsts else error}
+    elif code and state:
+        params = {"code": code, "state": state}
+    else:
+        params = {"error": "missing_callback_params"}
+    frontend_base = Settings.current().frontend_base_url.rstrip("/")
     return RedirectResponse(
-        url=f"{frontend_base}/app/mailboxes/connect/microsoft?code={code}&state={state}",
+        url=f"{frontend_base}/app/mailboxes/connect/microsoft?{urlencode(params)}",
         status_code=302,
     )

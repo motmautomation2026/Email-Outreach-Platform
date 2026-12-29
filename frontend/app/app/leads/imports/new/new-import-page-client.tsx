@@ -88,6 +88,17 @@ export function NewImportPageClient({
     enabled: Boolean(activeWorkspaceId),
   });
 
+  function chooseFile(chosen: File | undefined) {
+    if (!chosen) return;
+    const isCsv = chosen.name.toLowerCase().endsWith(".csv");
+    setFile(isCsv ? chosen : null);
+    setError(
+      isCsv
+        ? null
+        : `"${chosen.name}" can't be imported: only CSV files (.csv) are supported. In Excel or Google Sheets, save or download the sheet as CSV.`,
+    );
+  }
+
   const uploadMutation = useMutation({
     mutationFn: () => uploadImportFile(activeWorkspaceId!, file!),
     onSuccess: (data) => {
@@ -276,7 +287,10 @@ export function NewImportPageClient({
                           type="file"
                           accept=".csv"
                           className="sr-only"
-                          onChange={(e) => setFile(e.target.files?.[0] || null)}
+                          onChange={(e) => {
+                            chooseFile(e.target.files?.[0]);
+                            e.target.value = ""; // the same file can be chosen again
+                          }}
                         />
                       </label>
                       <p className="pl-1">or drag and drop</p>

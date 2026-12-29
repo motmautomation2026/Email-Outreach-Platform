@@ -24,6 +24,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useToast } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api-client";
 import {
   canInviteMembers,
@@ -48,6 +49,7 @@ const AVAILABLE_ROLES: RoleCode[] = ["ADMIN", "MANAGER", "MEMBER", "VIEWER"];
 export default function TeamPage() {
   const { activeWorkspaceId, activeWorkspace } = useWorkspace();
   const queryClient = useQueryClient();
+  const { toast } = useToast();
 
   const userRole = activeWorkspace?.role_code;
   const isOwner = canManageRoles(userRole);
@@ -196,17 +198,16 @@ export default function TeamPage() {
           delivery: data.email_delivery,
         });
         setInviteModalOpen(true);
+        toast("The invitation email was not sent. Copy the new link instead.", "error");
       } else {
-        setSuccessMessage(`Invitation emailed to ${data.invited_email}.`);
+        toast(`Invitation resent to ${data.invited_email}`);
       }
       queryClient.invalidateQueries({
         queryKey: ["workspace", activeWorkspaceId, "invitations"],
       });
     },
     onError: (err: unknown) => {
-      setErrorMessage(
-        err instanceof ApiError ? err.message : "Failed to resend invitation.",
-      );
+      toast(err instanceof ApiError ? err.message : "Failed to resend invitation.", "error");
     },
   });
 

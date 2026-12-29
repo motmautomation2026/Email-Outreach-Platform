@@ -245,6 +245,12 @@ for a campaign already running. Details:
 Independent of the other migrations and of the code. Until it is applied, `/inbox/sync-status`
 answers 500 and the inbox shows no sync status; nothing else is affected.
 
+**Member emails on the Team page (migration 0061).** Adds an `email` column to
+`app_list_workspace_members()`, read from `auth.users`. Independent of the other migrations and of
+the code; until it is applied the Email column stays empty. **Restart the backend after applying
+it**: open connections may have prepared the old query and fail with `cached plan must not change
+result type`.
+
 **Database whose `app_guard_*` functions are owned by `postgres` (production, 2026-10-09).** 0042
 and 0044 assert that the two frozen-sequence guards are owned by `app_integrity_guard` and roll
 back with `0042 postcondition failed: ... is not SECURITY DEFINER owned by app_integrity_guard`

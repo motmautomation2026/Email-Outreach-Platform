@@ -2,7 +2,6 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  AlertCircle,
   Bell,
   Check,
   CheckCheck,
@@ -10,9 +9,8 @@ import {
   Loader2,
   Mail,
   ShieldAlert,
-  Sparkles,
-  Users,
 } from "lucide-react";
+import Link from "next/link";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -24,20 +22,11 @@ import {
 import { useWorkspace } from "@/lib/workspace-context";
 import type { NotificationItem } from "@/types/domain";
 
-function getCategoryIcon(category: string) {
-  switch (category) {
-    case "safety":
-    case "compliance":
-      return <ShieldAlert className="h-5 w-5 text-amber-500" />;
-    case "campaign":
-      return <Mail className="h-5 w-5 text-brand-600" />;
-    case "team":
-      return <Users className="h-5 w-5 text-brand-500" />;
-    case "system":
-      return <AlertCircle className="h-5 w-5 text-slate-600" />;
-    default:
-      return <Info className="h-5 w-5 text-brand-600" />;
-  }
+// Types are event names such as "mailbox.reconnect_required".
+function getTypeIcon(type: string) {
+  if (type.startsWith("mailbox.")) return <ShieldAlert className="h-5 w-5 text-amber-500" />;
+  if (type.startsWith("campaign.")) return <Mail className="h-5 w-5 text-brand-600" />;
+  return <Info className="h-5 w-5 text-brand-600" />;
 }
 
 export default function NotificationsPage() {
@@ -46,7 +35,7 @@ export default function NotificationsPage() {
   const [filterUnread, setFilterUnread] = useState(false);
 
   const {
-    data: notifications,
+    data,
     isLoading,
     isError,
   } = useQuery({
@@ -80,7 +69,8 @@ export default function NotificationsPage() {
     },
   });
 
-  const unreadCount = notifications?.filter((n) => !n.is_read).length ?? 0;
+  const notifications = data?.items;
+  const unreadCount = data?.unread_count ?? 0;
 
   return (
     <main className="space-y-6 max-w-4xl pb-16">
@@ -173,23 +163,23 @@ export default function NotificationsPage() {
             <div
               key={item.id}
               className={`flex items-start gap-4 rounded-lg border p-4 transition-all shadow-sm ${
-                item.is_read
+                item.read_at
                   ? "border-slate-200 bg-white"
                   : "border-brand-200 bg-brand-50/30"
               }`}
             >
               <div className="mt-0.5 flex-shrink-0">
-                {getCategoryIcon(item.category)}
+                {getTypeIcon(item.type)}
               </div>
 
               <div className="flex-1 min-w-0 space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-sm font-semibold text-slate-900 truncate">
-                      {item.title}
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <h3 className="min-w-0 break-words text-sm font-semibold text-slate-900">
+                      {item.summary ?? "Notification"}
                     </h3>
-                    {!item.is_read && (
-                      <span className="h-2 w-2 rounded-full bg-brand-600" />
+                    {!item.read_at && (
+                      <span className="h-2 w-2 shrink-0 rounded-full bg-brand-600" />
                     )}
                   </div>
                   <span className="text-xs text-slate-400 whitespace-nowrap">
@@ -202,25 +192,17 @@ export default function NotificationsPage() {
                   </span>
                 </div>
 
-                <p className="text-sm text-slate-600 leading-relaxed">
-                  {item.body}
-                </p>
-
-                {item.data && Object.keys(item.data).length > 0 && (
-                  <div className="pt-1">
-                    {Boolean(item.data.action_url) && (
-                      <a
-                        href={String(item.data.action_url)}
-                        className="text-xs font-medium text-brand-700 hover:underline"
-                      >
-                        View details &rarr;
-                      </a>
-                    )}
-                  </div>
+                {item.resource_link && (
+                  <Link
+                    href={item.resource_link}
+                    className="text-xs font-medium text-brand-700 hover:underline"
+                  >
+                    View details &rarr;
+                  </Link>
                 )}
               </div>
 
-              {!item.is_read && (
+              {!item.read_at && (
                 <Button
                   variant="ghost"
                   size="sm"

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import uuid
 from collections.abc import Mapping
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -10,7 +11,11 @@ import pytest
 from app.api.deps import WorkspaceContext
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.modules.imports.csv_parsing import decode_csv_bytes, iter_csv_rows, parse_csv_preview
+from app.modules.imports.csv_parsing import (
+    decode_csv_bytes,
+    iter_csv_rows,
+    parse_csv_preview,
+)
 from app.modules.imports.mapping import validate_mapping
 from app.modules.imports.service import ImportService
 from app.modules.leads.fields import PROFILE_FIELD_NAMES
@@ -446,3 +451,45 @@ def test_preview_rejects_a_file_from_another_workspace() -> None:
     with pytest.raises(AppError) as info:
         _preview(b"email\na@x.com\n", workspace_in_key=uuid.uuid4())
     assert info.value.status_code == 404
+
+
+class _UploadStorage:
+    def upload_object(self, key: str, *, content_type: str, data: bytes) -> Any:
+        return SimpleNamespace(key=key, version="1", digest=hashlib.sha256(data).hexdigest())
+
+
+@pytest.mark.parametrize(
+    ("filename", "content_type", "accepted"),
+    [
+        ("leads.csv", "text/csv", True),
+        ("LEADS.CSV", "application/vnd.ms-excel", True),  # Windows with Excel
+        ("leads.csv", None, True),
+        ("leads.txt", "text/plain", False),
+        ("leads.xls", "application/vnd.ms-excel", False),
+        ("leads.csv", "application/pdf", False),
+        ("leads", "text/csv", False),
+        (None, "text/csv", False),
+    ],
+)
+def test_upload_accepts_only_csv_files(
+    filename: str | None, content_type: str | None, accepted: bool
+) -> None:
+    """SCRUM-94: the server checks the name too; the browser's check can be skipped."""
+    service = _bare_service()
+    service.storage = _UploadStorage()  # type: ignore[assignment]
+
+    def upload() -> Any:
+        return service.create_upload(
+            WorkspaceContext(workspace_id=_WS, user_id=uuid.uuid4(), role_code="OWNER"),
+            content_type=content_type,
+            filename=filename,
+            data=b"email\na@x.com\n",
+        )
+
+    if accepted:
+        assert upload().detected_total_rows == 1
+        return
+    with pytest.raises(AppError) as info:
+        upload()
+    assert info.value.status_code == 415
+    assert "Only CSV files" in info.value.message

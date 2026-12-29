@@ -267,11 +267,13 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
     refetchInterval: (query) => (query.state.status === "error" ? 60000 : 30000),
   });
 
-  const { data: recentNotifications, isLoading: loadingNotifications } = useQuery({
+  const { data: recent, isLoading: loadingNotifications } = useQuery({
     queryKey: ["workspace", activeWorkspaceId, "notifications", "recent"],
     queryFn: () => listNotifications(activeWorkspaceId!, { limit: 5 }),
     enabled: Boolean(activeWorkspaceId && notificationsOpen),
   });
+
+  const recentNotifications = recent?.items;
 
   const markNotificationReadMutation = useMutation({
     mutationFn: (id: string) => markNotificationRead(activeWorkspaceId!, id),
@@ -616,14 +618,24 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
                           key={n.id}
                           className={cn(
                             "p-3.5 transition-colors hover:bg-slate-50",
-                            n.is_read ? "bg-white" : "bg-brand-50/40",
+                            n.read_at ? "bg-white" : "bg-brand-50/40",
                           )}
                         >
                           <div className="flex items-start justify-between gap-2">
-                            <h4 className="truncate text-[13px] font-semibold text-slate-900">
-                              {n.title}
+                            <h4 className="line-clamp-3 min-w-0 break-words text-[13px] font-semibold text-slate-900">
+                              {n.resource_link ? (
+                                <Link
+                                  href={n.resource_link}
+                                  onClick={() => setOpenMenu(null)}
+                                  className="hover:text-brand-700"
+                                >
+                                  {n.summary ?? "Notification"}
+                                </Link>
+                              ) : (
+                                (n.summary ?? "Notification")
+                              )}
                             </h4>
-                            {!n.is_read && (
+                            {!n.read_at && (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -637,9 +649,6 @@ function AppShellInner({ children }: { children: React.ReactNode }) {
                               </button>
                             )}
                           </div>
-                          <p className="mt-1 line-clamp-2 text-xs text-slate-600">
-                            {n.body}
-                          </p>
                           <p className="mt-1.5 text-[11px] text-slate-400">
                             {new Date(n.created_at).toLocaleDateString(
                               undefined,

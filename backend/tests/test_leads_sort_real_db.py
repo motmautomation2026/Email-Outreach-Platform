@@ -258,3 +258,33 @@ def test_api_accepts_known_sorts_and_rejects_unknown_ones(session_factory, world
     finally:
         app.dependency_overrides.clear()
         session.close()
+
+
+def test_page_numbers_match_the_cursor_and_count_the_filter(session_factory, world) -> None:
+    """SCRUM-100: page + total, in the same order and scope as the cursor."""
+    w, list_id = world
+    session, ctx = api(session_factory, w)
+    app.dependency_overrides[get_db] = lambda: session
+    app.dependency_overrides[get_workspace_context] = lambda: ctx
+    try:
+        client = TestClient(app)
+        base = f"/api/v1/workspaces/{w.ws}/leads"
+
+        def get(**params):
+            return client.get(base, params={"limit": 4, "status": "ALL", "sort": "name_asc", **params})
+
+        pages = [get(page=n).json() for n in (1, 2, 3, 4, 5)]
+        assert {p["total"] for p in pages} == {15}  # the other tenant's lead is not counted
+        assert [len(p["items"]) for p in pages] == [4, 4, 4, 3, 0]
+        by_cursor = [str(i.id) for p in list_pages(session_factory, w, limit=4, sort="name_asc") for i in p]
+        assert [i["id"] for p in pages for i in p["items"]] == by_cursor
+
+        assert get(page=1, status="ACTIVE").json()["total"] == 14
+        assert get(page=1, q="same").json()["total"] == 3
+        assert get(page=1, list_id=str(list_id)).json()["total"] == 2
+        assert get().json()["total"] is None
+        assert get(page=0).status_code == 422
+        assert get(page=2, cursor="x").status_code == 422
+    finally:
+        app.dependency_overrides.clear()
+        session.close()

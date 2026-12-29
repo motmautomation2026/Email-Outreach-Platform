@@ -18,11 +18,8 @@ export default function NotificationSettingsPage() {
 
   const [emailEnabled, setEmailEnabled] = useState(true);
   const [inAppEnabled, setInAppEnabled] = useState(true);
-  const [categories, setCategories] = useState<Record<string, boolean>>({
-    safety: true,
-    campaign: true,
-    team: true,
-  });
+  // Keyed like the server's categories; ones this page does not show are kept.
+  const [categories, setCategories] = useState<Record<string, boolean>>({});
 
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -34,13 +31,9 @@ export default function NotificationSettingsPage() {
 
   useEffect(() => {
     if (prefs) {
-      setEmailEnabled(prefs.email_notifications_enabled);
-      setInAppEnabled(prefs.in_app_notifications_enabled);
-      setCategories({
-        safety: prefs.category_preferences?.safety ?? true,
-        campaign: prefs.category_preferences?.campaign ?? true,
-        team: prefs.category_preferences?.team ?? true,
-      });
+      setEmailEnabled(prefs.email_enabled);
+      setInAppEnabled(prefs.in_app_enabled);
+      setCategories(prefs.categories);
     }
   }, [prefs]);
 
@@ -63,16 +56,16 @@ export default function NotificationSettingsPage() {
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     saveMutation.mutate({
-      email_notifications_enabled: emailEnabled,
-      in_app_notifications_enabled: inAppEnabled,
-      category_preferences: categories,
+      email_enabled: emailEnabled,
+      in_app_enabled: inAppEnabled,
+      categories,
     });
   }
 
   function toggleCategory(cat: string) {
     setCategories((prev) => ({
       ...prev,
-      [cat]: !prev[cat],
+      [cat]: !(prev[cat] ?? true),
     }));
   }
 
@@ -191,8 +184,9 @@ export default function NotificationSettingsPage() {
               </div>
               <input
                 type="checkbox"
-                checked={categories.safety ?? true}
-                onChange={() => toggleCategory("safety")}
+                aria-label="Safety & Compliance Alerts"
+                checked={categories.deliverability ?? true}
+                onChange={() => toggleCategory("deliverability")}
                 className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500 cursor-pointer"
               />
             </div>
@@ -209,8 +203,9 @@ export default function NotificationSettingsPage() {
               </div>
               <input
                 type="checkbox"
-                checked={categories.campaign ?? true}
-                onChange={() => toggleCategory("campaign")}
+                aria-label="Campaign Lifecycle"
+                checked={categories.campaign_status ?? true}
+                onChange={() => toggleCategory("campaign_status")}
                 className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500 cursor-pointer"
               />
             </div>
@@ -227,6 +222,7 @@ export default function NotificationSettingsPage() {
               </div>
               <input
                 type="checkbox"
+                aria-label="Team & Workspace Updates"
                 checked={categories.team ?? true}
                 onChange={() => toggleCategory("team")}
                 className="h-4 w-4 rounded border-slate-300 text-brand-600 focus:ring-brand-500 cursor-pointer"

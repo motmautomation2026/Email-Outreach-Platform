@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.modules.campaigns.next_send import CampaignNextSend
 from app.modules.safety.bounce_stats import CampaignBounceStats
 from app.modules.safety.holds_service import CampaignBounceHold
 
@@ -142,6 +143,7 @@ class CampaignDetailOut(BaseModel):
     # Filled in when the campaign is read, not on the answer to a command.
     bounce_stats: CampaignBounceStats | None = None
     bounce_hold: CampaignBounceHold | None = None
+    next_send: CampaignNextSend | None = None
     # Only set on the response to a pause command: messages that were already
     # QUEUED/SENDING/UNKNOWN_OUTCOME and cannot be recalled.
     outstanding_attempts: int | None = None

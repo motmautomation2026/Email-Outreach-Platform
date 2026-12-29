@@ -15,6 +15,7 @@ from app.core.permissions import has_permission
 from app.db.read_together import read_together
 from app.modules.campaigns.cc_recipients import checked_copies
 from app.modules.campaigns.leads_sheet import campaign_list_stats
+from app.modules.campaigns.next_send import campaign_next_send
 from app.modules.campaigns.repository import CampaignRepository
 from app.modules.campaigns.schemas import (
     CampaignCountsOut,
@@ -132,13 +133,14 @@ class CampaignService:
         self, context: WorkspaceContext, campaign_id: UUID
     ) -> CampaignDetailOut:
         ids = [campaign_id]
-        row, stats, holds = read_together(
+        row, stats, holds, next_send = read_together(
             self.session,
             lambda: self.repo.get_campaign(
                 workspace_id=context.workspace_id, campaign_id=campaign_id
             ),
             lambda: campaign_bounce_stats(self.session, context.workspace_id, ids),
             lambda: campaign_bounce_holds(self.session, context.workspace_id, ids),
+            lambda: campaign_next_send(self.session, context.workspace_id, campaign_id),
         )
         if row is None:
             raise AppError("not_found", "Campaign not found", status_code=404)
@@ -146,6 +148,7 @@ class CampaignService:
             update={
                 "bounce_stats": stats.get(row["id"]),
                 "bounce_hold": holds.get(row["id"]),
+                "next_send": next_send,
             }
         )
 

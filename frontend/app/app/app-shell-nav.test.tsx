@@ -22,7 +22,22 @@ vi.mock("@/lib/supabase/client", () => ({
 
 vi.mock("@/lib/notifications-api", () => ({
   getUnreadCount: vi.fn().mockResolvedValue({ unread_count: 0 }),
-  listNotifications: vi.fn().mockResolvedValue([]),
+  listNotifications: vi.fn().mockResolvedValue({
+    items: [
+      {
+        id: "n-1",
+        workspace_id: "ws-1",
+        recipient_user_id: "u-1",
+        type: "mailbox.bounce_hold",
+        summary: "Sending from sender@acme.test is on hold",
+        resource_link: "/app/mailboxes/mb-1",
+        read_at: null,
+        created_at: "2026-03-01T12:00:00Z",
+      },
+    ],
+    total: 1,
+    unread_count: 1,
+  }),
   markAllNotificationsRead: vi.fn(),
   markNotificationRead: vi.fn(),
 }));
@@ -83,6 +98,15 @@ describe("AppShell navigation", () => {
         "/app/team",
       ].sort(),
     );
+  });
+
+  it("lists the latest notifications under the bell", async () => {
+    const user = userEvent.setup();
+    renderShell();
+    await user.click(screen.getByRole("button", { name: /notifications/i }));
+    expect(
+      await screen.findByRole("link", { name: "Sending from sender@acme.test is on hold" }),
+    ).toHaveAttribute("href", "/app/mailboxes/mb-1");
   });
 
   it("marks the current section and only that section", () => {

@@ -11,13 +11,41 @@ vi.mock("@/lib/workspace-context", () => ({
   useWorkspace,
 }));
 
-const mockNotificationsApi = vi.hoisted(() => ({
-  listNotifications: vi.fn(),
-  markAllNotificationsRead: vi.fn(),
-  markNotificationRead: vi.fn(),
+// The HTTP layer is mocked, not lib/notifications-api: SCRUM-185 was the page and
+// the API disagreeing about the response, which a mocked client cannot show.
+const { apiRequest } = vi.hoisted(() => ({ apiRequest: vi.fn() }));
+vi.mock("@/lib/api-client", async (original) => ({
+  ...(await original<typeof import("@/lib/api-client")>()),
+  apiRequest,
 }));
 
-vi.mock("@/lib/notifications-api", () => mockNotificationsApi);
+// As returned by GET /workspaces/{id}/notifications (NotificationListOut).
+const LIST = {
+  items: [
+    {
+      id: "notif-1",
+      workspace_id: "ws-1",
+      recipient_user_id: "u-1",
+      type: "mailbox.reconnect_required",
+      summary: "Reconnect sender@acme.test",
+      resource_link: "/app/mailboxes/mb-1",
+      read_at: null,
+      created_at: "2026-03-01T12:00:00Z",
+    },
+    {
+      id: "notif-2",
+      workspace_id: "ws-1",
+      recipient_user_id: "u-1",
+      type: "campaign.planning_failed",
+      summary: null,
+      resource_link: null,
+      read_at: "2026-03-01T12:30:00Z",
+      created_at: "2026-03-01T12:00:00Z",
+    },
+  ],
+  total: 2,
+  unread_count: 1,
+};
 
 import NotificationsPage from "@/app/app/notifications/page";
 
@@ -40,60 +68,35 @@ describe("NotificationsPage", () => {
       activeWorkspaceId: "ws-1",
     });
 
-    mockNotificationsApi.listNotifications.mockResolvedValue([
-      {
-        id: "notif-1",
-        workspace_id: "ws-1",
-        user_id: "u-1",
-        category: "safety",
-        title: "Complaint threshold alert",
-        body: "Your mailbox exceeded complaint rate threshold.",
-        data: {},
-        is_read: false,
-        read_at: null,
-        created_at: "2026-03-01T12:00:00Z",
-      },
-      {
-        id: "notif-2",
-        workspace_id: "ws-1",
-        user_id: "u-1",
-        category: "campaign",
-        title: "Campaign Sending Completed",
-        body: "Spring Outreach finished reaching 500 leads.",
-        data: {},
-        is_read: true,
-        read_at: "2026-03-01T12:30:00Z",
-        created_at: "2026-03-01T12:00:00Z",
-      },
-    ]);
-
-    mockNotificationsApi.markAllNotificationsRead.mockResolvedValue({
-      marked_count: 1,
-    });
+    apiRequest.mockImplementation(async (path: string, init?: { method?: string }) => ({
+      data: init?.method === "POST" ? { marked_read: 1 } : LIST,
+    }));
   });
 
   afterEach(() => {
     vi.clearAllMocks();
   });
 
-  it("renders notifications list and shows unread badge", async () => {
+  it("renders the API's notifications with their link and the unread count", async () => {
     renderPage();
 
-    expect(await screen.findByText("Complaint threshold alert")).toBeInTheDocument();
-    expect(screen.getByText("Campaign Sending Completed")).toBeInTheDocument();
+    expect(await screen.findByText("Reconnect sender@acme.test")).toBeInTheDocument();
+    expect(screen.getByText("Notification")).toBeInTheDocument(); // no summary
+    expect(screen.getByRole("link", { name: /view details/i })).toHaveAttribute(
+      "href",
+      "/app/mailboxes/mb-1",
+    );
     expect(screen.getByText("1")).toBeInTheDocument(); // Unread tab count
   });
 
-  it("calls mark all read when button is clicked", async () => {
+  it.each([
+    [/mark all as read/i, "/api/v1/workspaces/ws-1/notifications/mark-all-read"],
+    [/^read$/i, "/api/v1/workspaces/ws-1/notifications/notif-1/read"],
+  ])("posts when %s is clicked", async (name, path) => {
     renderPage();
-
-    const markAllBtn = await screen.findByRole("button", {
-      name: /mark all as read/i,
-    });
-    await user.click(markAllBtn);
-
-    await waitFor(() => {
-      expect(mockNotificationsApi.markAllNotificationsRead).toHaveBeenCalledWith("ws-1");
-    });
+    await user.click(await screen.findByRole("button", { name }));
+    await waitFor(() =>
+      expect(apiRequest).toHaveBeenCalledWith(path, expect.objectContaining({ method: "POST" })),
+    );
   });
 });

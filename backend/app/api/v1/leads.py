@@ -40,6 +40,7 @@ def list_leads(
     status_filter: str = Query("ACTIVE", alias="status"),
     list_id: UUID | None = None,
     sort: LeadSort | None = Query(default=None),
+    page: int | None = Query(default=None, ge=1, le=1_000_000),
     context: WorkspaceContext = Depends(get_workspace_context),
     db: Session = Depends(get_db),
 ) -> LeadPage:
@@ -51,6 +52,7 @@ def list_leads(
         status=status_filter,
         list_id=list_id,
         sort=sort,
+        page=page,
     )
 
 

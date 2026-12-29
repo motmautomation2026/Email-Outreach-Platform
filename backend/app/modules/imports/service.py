@@ -50,6 +50,7 @@ from app.schemas.imports import (
 
 PreviewStatus = Literal["READY", "DUPLICATE", "REJECTED"]
 
+# Browsers send .csv files as any of these (Windows with Excel: ms-excel).
 _ALLOWED_CONTENT_TYPES = {"text/csv", "application/vnd.ms-excel", "application/csv", "text/plain"}
 
 
@@ -165,11 +166,16 @@ class ImportService:
                 f"File exceeds the maximum size of {self.settings.import_max_file_bytes} bytes",
                 status_code=413,
             )
-        if content_type is not None and content_type.split(";")[0].strip().lower() not in (
-            _ALLOWED_CONTENT_TYPES
-        ):
+        is_csv = (filename or "").strip().lower().endswith(".csv") and (
+            content_type is None
+            or content_type.split(";")[0].strip().lower() in _ALLOWED_CONTENT_TYPES
+        )
+        if not is_csv:
             raise AppError(
-                "unsupported_file_type", "File must be a CSV file", status_code=415
+                "unsupported_file_type",
+                "Only CSV files (.csv) are supported. In Excel or Google Sheets, save or "
+                "download the sheet as CSV and upload that file.",
+                status_code=415,
             )
 
         text = decode_csv_bytes(data)

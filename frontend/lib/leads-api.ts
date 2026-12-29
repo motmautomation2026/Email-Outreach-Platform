@@ -58,6 +58,7 @@ export async function listLeads(
   params: {
     limit?: number;
     cursor?: string | null;
+    page?: number;
     q?: string | null;
     status?: LeadStatus | "ALL";
     list_id?: string | null;
@@ -67,6 +68,7 @@ export async function listLeads(
   const path = appendSearch(workspacePath(workspaceId, "/leads"), {
     limit: params.limit?.toString(),
     cursor: params.cursor ?? undefined,
+    page: params.page?.toString(),
     q: params.q ?? undefined,
     status: params.status,
     list_id: params.list_id ?? undefined,

@@ -10,6 +10,11 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, get_db
 from app.core.auth import AuthenticatedPrincipal
 from app.core.errors import AppError
+from app.modules.notifications.schemas import (
+    NotificationPreferencesIn,
+    NotificationPreferencesOut,
+)
+from app.modules.notifications.service import NotificationService
 from app.schemas.profile import ProfileOut, ProfileUpdateIn
 
 router = APIRouter()
@@ -108,3 +113,24 @@ def update_my_preferences(
         {"id": str(principal.user_id), "prefs": json.dumps(current)},
     )
     return current
+
+
+@router.get(
+    "/me/notifications/preferences", response_model=NotificationPreferencesOut
+)
+def get_my_notification_preferences(
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> NotificationPreferencesOut:
+    return NotificationService(db).get_user_preferences(principal.user_id)
+
+
+@router.patch(
+    "/me/notifications/preferences", response_model=NotificationPreferencesOut
+)
+def update_my_notification_preferences(
+    payload: NotificationPreferencesIn,
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> NotificationPreferencesOut:
+    return NotificationService(db).update_user_preferences(principal.user_id, payload)

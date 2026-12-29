@@ -22,7 +22,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
-import { CursorPagination } from "@/components/ui/pagination";
+import { NumberedPagination } from "@/components/ui/pagination";
 import { PageHeader } from "@/components/ui/page-header";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { DropdownMenu } from "@/components/ui/dropdown-menu";
@@ -52,7 +52,7 @@ import { useSelection } from "@/lib/use-selection";
 import { useWorkspace } from "@/lib/workspace-context";
 import type { LeadBulkDeleteResult, LeadListItem } from "@/types/domain";
 
-const PAGE_SIZE = 25;
+const PAGE_SIZES = [25, 50, 100] as const; // the server's maximum is 100
 // Newest first; left out of the URL like the other defaults.
 const DEFAULT_SORT: LeadSort = "created_desc";
 
@@ -113,7 +113,8 @@ export function LeadsPageClient() {
   const [createFromSelectionOpen, setCreateFromSelectionOpen] = useState(false);
 
   const debouncedSearch = useDebouncedValue(searchText, 350);
-  const cursor = params.get("cursor");
+  const page = Math.max(1, Math.floor(Number(params.get("page"))) || 1);
+  const pageSize = PAGE_SIZES.find((n) => String(n) === params.get("size")) ?? PAGE_SIZES[0];
   const status = (params.get("status") as "ACTIVE" | "ARCHIVED" | "ALL" | null) ?? "ACTIVE";
   const listId = params.get("list_id");
   const sort = LEAD_SORTS.find((value) => value === params.get("sort")) ?? DEFAULT_SORT;
@@ -132,7 +133,7 @@ export function LeadsPageClient() {
     const next = new URLSearchParams(params.toString());
     if (debouncedSearch) next.set("q", debouncedSearch);
     else next.delete("q");
-    next.delete("cursor");
+    next.delete("page");
     const href = `${pathname}?${next.toString()}`;
     if ((params.get("q") ?? "") !== debouncedSearch) {
       router.replace(href.endsWith("?") ? pathname : href);
@@ -144,12 +145,12 @@ export function LeadsPageClient() {
       "workspace",
       activeWorkspaceId,
       "leads",
-      { cursor, q: params.get("q"), status, listId, sort },
+      { page, pageSize, q: params.get("q"), status, listId, sort },
     ],
     queryFn: () =>
       listLeads(activeWorkspaceId!, {
-        limit: PAGE_SIZE,
-        cursor,
+        limit: pageSize,
+        page,
         q: params.get("q"),
         status,
         list_id: listId,
@@ -165,6 +166,10 @@ export function LeadsPageClient() {
   });
 
   const leads = leadsQuery.data?.items ?? [];
+  const total = leadsQuery.data?.total ?? leads.length;
+  // Past the end (the last page's leads were deleted, or an old link).
+  const lastPage = Math.max(1, Math.ceil(total / pageSize));
+  const pastEnd = leadsQuery.isSuccess && total > 0 && page > lastPage;
   const activeSelected = leads.filter(
     (lead) => selection.selected.has(lead.id) && !lead.archived_at,
   );
@@ -177,7 +182,7 @@ export function LeadsPageClient() {
     (lead) => selection.selected.has(lead.id) && !lead.erased_at,
   );
   const pageFullySelected = leads.length > 0 && selection.count === leads.length;
-  const morePages = Boolean(cursor || leadsQuery.data?.next_cursor);
+  const morePages = total > leads.length;
   const deleteFilter = { q: params.get("q"), status, list_id: listId };
   const deleteTarget = matchAll
     ? { filter: deleteFilter }
@@ -189,7 +194,7 @@ export function LeadsPageClient() {
   useEffect(() => {
     clearSelection();
     setMatchAll(false);
-  }, [status, cursor, listId, paramsKey, clearSelection]);
+  }, [status, listId, paramsKey, clearSelection]);
 
   const clearAll = () => {
     selection.clear();
@@ -278,7 +283,7 @@ export function LeadsPageClient() {
     const next = new URLSearchParams(params.toString());
     if (value) next.set(key, value);
     else next.delete(key);
-    next.delete("cursor");
+    if (key !== "page") next.delete("page");
     const query = next.toString();
     router.push(query ? `${pathname}?${query}` : pathname);
   }
@@ -294,12 +299,14 @@ export function LeadsPageClient() {
     updateParam("sort", next === DEFAULT_SORT ? "" : next);
   }
 
-  function goToCursor(nextCursor: string | null) {
-    const next = new URLSearchParams(params.toString());
-    if (nextCursor) next.set("cursor", nextCursor);
-    else next.delete("cursor");
-    router.push(`${pathname}?${next.toString()}`);
-  }
+  const goToPage = (n: number) => updateParam("page", n > 1 ? String(n) : "");
+
+  useEffect(() => {
+    if (!pastEnd) return;
+    const next = new URLSearchParams(paramsKey);
+    next.set("page", String(lastPage));
+    router.replace(`${pathname}?${next.toString()}`);
+  }, [pastEnd, lastPage, paramsKey, pathname, router]);
 
   return (
     <main className="space-y-6">
@@ -449,7 +456,7 @@ export function LeadsPageClient() {
       ) : null}
 
       <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-card">
-        {leadsQuery.isLoading ? (
+        {leadsQuery.isLoading || pastEnd ? (
           <div className="flex h-40 items-center justify-center">
             <Loader2 className="h-5 w-5 animate-spin text-slate-400" />
           </div>
@@ -498,6 +505,9 @@ export function LeadsPageClient() {
                         />
                       </th>
                     ) : null}
+                    <th className="w-12 px-2 py-3">
+                      <span className="sr-only">Actions</span>
+                    </th>
                     <SortHeader field="name" sort={sort} onSort={changeSort}>
                       Lead
                     </SortHeader>
@@ -513,9 +523,6 @@ export function LeadsPageClient() {
                     <SortHeader field="created" sort={sort} onSort={changeSort}>
                       Created
                     </SortHeader>
-                    <th className="w-12 px-4 py-3">
-                      <span className="sr-only">Actions</span>
-                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -532,6 +539,19 @@ export function LeadsPageClient() {
                           />
                         </td>
                       ) : null}
+                      <td className="w-12 px-2 py-3">
+                        <DropdownMenu
+                          align="start"
+                          label={`Actions for ${lead.email}`}
+                          items={[
+                            { label: "View", href: `/app/leads/${lead.id}` },
+                            // An erased lead is a permanent empty record (the API refuses edits).
+                            ...(mayManage && !lead.erased_at
+                              ? [{ label: "Edit", onSelect: () => setEditLead(lead) }]
+                              : []),
+                          ]}
+                        />
+                      </td>
                       <td className="px-4 py-3 font-medium text-slate-900">
                         {/* One non-wrapping line: the name truncates, the badge keeps its place. */}
                         <div data-testid="lead-name-cell" className="flex max-w-xs items-center gap-2">
@@ -578,29 +598,18 @@ export function LeadsPageClient() {
                       <td className="px-4 py-3 text-slate-700">
                         {formatDate(lead.created_at)}
                       </td>
-                      <td className="w-12 px-4 py-3 text-right">
-                        <DropdownMenu
-                          label={`Actions for ${lead.email}`}
-                          items={[
-                            { label: "View", href: `/app/leads/${lead.id}` },
-                            // An erased lead is a permanent empty record (the API refuses edits).
-                            ...(mayManage && !lead.erased_at
-                              ? [{ label: "Edit", onSelect: () => setEditLead(lead) }]
-                              : []),
-                          ]}
-                        />
-                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-            <CursorPagination
-              summary={`Showing ${leads.length} lead${leads.length === 1 ? "" : "s"}`}
-              canGoFirst={Boolean(cursor)}
-              canGoNext={Boolean(leadsQuery.data?.next_cursor)}
-              onFirst={() => goToCursor(null)}
-              onNext={() => goToCursor(leadsQuery.data?.next_cursor ?? null)}
+            <NumberedPagination
+              page={page}
+              pageSize={pageSize}
+              pageSizes={PAGE_SIZES}
+              total={total}
+              onPage={goToPage}
+              onPageSize={(size) => updateParam("size", size === PAGE_SIZES[0] ? "" : String(size))}
             />
           </>
         )}

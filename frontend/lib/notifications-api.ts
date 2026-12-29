@@ -1,6 +1,6 @@
 import { apiRequest } from "@/lib/api-client";
 import type {
-  NotificationItem,
+  NotificationList,
   NotificationPreferences,
 } from "@/types/domain";
 
@@ -30,7 +30,7 @@ export async function listNotifications(
       offset: params.offset?.toString(),
     },
   );
-  return (await apiRequest<NotificationItem[]>(path)).data;
+  return (await apiRequest<NotificationList>(path)).data;
 }
 
 export async function getUnreadCount(workspaceId: string) {
@@ -45,19 +45,15 @@ export async function markNotificationRead(
   workspaceId: string,
   notificationId: string,
 ) {
-  return (
-    await apiRequest<NotificationItem>(
-      workspacePath(workspaceId, `/notifications/${notificationId}/read`),
-      {
-        method: "PATCH",
-      },
-    )
-  ).data;
+  await apiRequest<void>(
+    workspacePath(workspaceId, `/notifications/${notificationId}/read`),
+    { method: "POST" },
+  );
 }
 
 export async function markAllNotificationsRead(workspaceId: string) {
   return (
-    await apiRequest<{ marked_count: number }>(
+    await apiRequest<{ marked_read: number }>(
       workspacePath(workspaceId, "/notifications/mark-all-read"),
       {
         method: "POST",
@@ -73,7 +69,7 @@ export async function getNotificationPreferences() {
 }
 
 export async function updateNotificationPreferences(
-  payload: Partial<NotificationPreferences>,
+  payload: NotificationPreferences,
 ) {
   return (
     await apiRequest<NotificationPreferences>(

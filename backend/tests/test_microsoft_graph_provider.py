@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+from urllib.parse import parse_qs, urlsplit
+
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from app.core.errors import AppError
+from app.main import app
 from app.modules.mailboxes.providers.base import (
     ErrorCategory,
     OutboundMessageEnvelope,
@@ -85,6 +89,68 @@ def test_exchange_code_failure_raises_provider_error() -> None:
     with pytest.raises(AppError) as exc_info:
         provider.exchange_code(code="bad-code", redirect_uri="http://localhost/cb")
     assert exc_info.value.code == "provider_error"
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (401, {"error": "invalid_client", "error_codes": [7000215]}, "CLIENT_SECRET"),
+        (401, {"error": "invalid_client", "error_codes": [7000222]}, "CLIENT_SECRET"),
+        (400, {"error": "invalid_request", "error_codes": [50011]}, "redirect"),
+        (400, {"error": "invalid_grant", "error_codes": [70008]}, "connect again"),
+        (400, {"error": "invalid_grant", "error_codes": [99]}, "AADSTS99"),
+        (400, {"error": "invalid_scope"}, "invalid_scope"),
+        (503, None, "HTTP 503"),
+    ],
+)
+def test_exchange_code_says_why_microsoft_refused(
+    status, body, expected, caplog
+) -> None:
+    """SCRUM-76: the page and the log name the cause, never Microsoft's own text."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if body is None:
+            return httpx.Response(status, text="<html>busy</html>")
+        return httpx.Response(
+            status, json={**body, "error_description": "tenant 'private-tenant'"}
+        )
+
+    provider = MicrosoftGraphProvider(
+        client_id="id",
+        client_secret="the-secret",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    with caplog.at_level("WARNING"), pytest.raises(AppError) as exc_info:
+        provider.exchange_code(code="the-code", redirect_uri="http://localhost/cb")
+
+    assert expected in exc_info.value.message
+    assert "token exchange refused" in caplog.text
+    for private in ("private-tenant", "the-secret", "the-code"):
+        assert private not in exc_info.value.message + caplog.text
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ({"code": "a+b&c", "state": "s=1"}, {"code": ["a+b&c"], "state": ["s=1"]}),
+        (
+            {"error": "access_denied", "error_description": "AADSTS65004: declined"},
+            {"error": ["access_denied (AADSTS65004)"]},
+        ),
+        ({"state": "s"}, {"error": ["missing_callback_params"]}),
+    ],
+)
+def test_browser_callback_returns_to_the_page_that_shows_the_result(
+    query, expected
+) -> None:
+    resp = TestClient(app).get(
+        "/api/v1/mailboxes/connect/microsoft/callback",
+        params=query,
+        follow_redirects=False,
+    )
+    target = urlsplit(resp.headers["location"])
+    assert target.path == "/app/mailboxes/connect/microsoft"
+    assert parse_qs(target.query) == expected
 
 
 def test_get_identity_uses_mail_field() -> None:

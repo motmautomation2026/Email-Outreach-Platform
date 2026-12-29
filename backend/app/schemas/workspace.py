@@ -52,3 +52,4 @@ class MembershipOut(BaseModel):
     version: int
     joined_at: datetime
     revoked_at: datetime | None
+    email: str | None = None  # filled in by migration 0061

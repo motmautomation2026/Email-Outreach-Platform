@@ -472,6 +472,7 @@ describe("LeadsPageClient", () => {
       listLeads.mockResolvedValue({
         items: [lead("l1", "a@x.test"), lead("l2", "b@x.test")],
         next_cursor: "next",
+        total: 120,
       });
       bulkDeleteLeads.mockResolvedValue({
         dry_run: true, matched: 120, in_active_campaigns: 0, deleted: 0, skipped: 0, skipped_reasons: {},
@@ -585,6 +586,59 @@ describe("LeadsPageClient", () => {
     });
   });
 
+  describe("pages", () => {
+    function mockPage(count: number, total: number) {
+      mockWorkspace("MEMBER");
+      listLeadLists.mockResolvedValue({ items: [], next_cursor: null });
+      listLeads.mockResolvedValue({
+        items: Array.from({ length: count }, (_, i) => ({
+          id: `l${i}`, email: `l${i}@x.test`, first_name: "Ada", last_name: null,
+          company: null, title: null, ...emptyProfile, list_count: 0,
+          created_at: "2026-01-01T00:00:00Z",
+        })),
+        next_cursor: null,
+        total,
+      });
+    }
+
+    it("shows the range and total and moves between pages, keeping filters", async () => {
+      nav.search = "q=acme&page=3&size=50";
+      mockPage(50, 480);
+      const user = userEvent.setup();
+      renderWithClient(<LeadsPageClient />);
+
+      expect(await screen.findByText("101–150 of 480")).toBeInTheDocument();
+      expect(listLeads).toHaveBeenCalledWith("ws-1", expect.objectContaining({ page: 3, limit: 50 }));
+      expect(screen.getByRole("button", { name: "Page 3" })).toHaveAttribute("aria-current", "page");
+      await user.click(screen.getByRole("button", { name: "Next" }));
+      expect(push).toHaveBeenLastCalledWith("/app/leads?q=acme&page=4&size=50");
+      await user.click(screen.getByRole("button", { name: "Page 10" }));
+      expect(push).toHaveBeenLastCalledWith("/app/leads?q=acme&page=10&size=50");
+      await user.click(screen.getByRole("button", { name: "Page 1" }));
+      expect(push).toHaveBeenLastCalledWith("/app/leads?q=acme&size=50");
+      // Another size, sort or filter starts at the first page again.
+      await user.selectOptions(screen.getByLabelText("Rows per page"), "100");
+      expect(push).toHaveBeenLastCalledWith("/app/leads?q=acme&size=100");
+      await user.click(screen.getByRole("button", { name: /^Email/ }));
+      expect(push).toHaveBeenLastCalledWith("/app/leads?q=acme&size=50&sort=email_asc");
+    });
+
+    it("goes to the last page when the requested one no longer exists", async () => {
+      nav.search = "page=9";
+      mockPage(0, 30);
+      renderWithClient(<LeadsPageClient />);
+      await waitFor(() => expect(replace).toHaveBeenCalledWith("/app/leads?page=2"));
+      expect(screen.queryByText("No leads yet")).not.toBeInTheDocument();
+    });
+
+    it("puts the row menu next to the checkbox, not at the far right", async () => {
+      mockPage(1, 1);
+      renderWithClient(<LeadsPageClient />);
+      const cells = within((await screen.findByText("l0@x.test")).closest("tr")!).getAllByRole("cell");
+      expect(within(cells[1]).getByRole("button", { name: "Actions for l0@x.test" })).toBeInTheDocument();
+    });
+  });
+
   describe("column sorting", () => {
     function mockOneLead() {
       mockWorkspace("VIEWER");
@@ -634,8 +688,8 @@ describe("LeadsPageClient", () => {
       expect(push).toHaveBeenLastCalledWith("/app/leads?sort=created_asc");
     });
 
-    it("reads the sort from the URL, toggles it and drops the cursor", async () => {
-      nav.search = "status=ARCHIVED&sort=company_asc&cursor=abc";
+    it("reads the sort from the URL, toggles it and returns to page 1", async () => {
+      nav.search = "status=ARCHIVED&sort=company_asc&page=1";
       mockOneLead();
       const user = userEvent.setup();
       renderWithClient(<LeadsPageClient />);
@@ -643,7 +697,7 @@ describe("LeadsPageClient", () => {
       await screen.findByText("ada@example.com");
       expect(listLeads).toHaveBeenCalledWith(
         "ws-1",
-        expect.objectContaining({ sort: "company_asc", cursor: "abc", status: "ARCHIVED" }),
+        expect.objectContaining({ sort: "company_asc", page: 1, status: "ARCHIVED" }),
       );
       expect(header("Company")).toHaveAttribute("aria-sort", "ascending");
       expect(header("Company")).toHaveTextContent("▲");

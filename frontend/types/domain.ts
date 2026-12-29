@@ -112,6 +112,8 @@ export type LeadListItem = Lead & {
 export type LeadPage = {
   items: LeadListItem[];
   next_cursor: string | null;
+  // Every match; only counted when a page number is requested.
+  total?: number | null;
 };
 
 export type LeadList = {
@@ -642,6 +644,8 @@ export type CampaignDetail = {
   // Only when the campaign is read, not on the response to a change.
   bounce_stats?: CampaignBounceStats | null;
   bounce_hold?: CampaignBounceHold | null;
+  // When it sends next and why not sooner; null unless scheduled or running.
+  next_send?: CampaignNextSend | null;
   // CC/BCC on every email (ADR-0027); absent from older servers = none.
   email_cc?: string[];
   email_bcc?: string[];
@@ -1188,23 +1192,42 @@ export type VerifiedInvitation = {
   expires_at: string;
 };
 
+// Mirrors backend/app/modules/notifications/schemas.py.
+export type CampaignNextSend = {
+  reason:
+    | "CAMPAIGN_START"
+    | "PLANNED"
+    | "OUTSIDE_WINDOW"
+    | "DAILY_LIMIT"
+    | "MAILBOX_COOLDOWN"
+    | "DUE_NOW"
+    | "PREPARING"
+    | "MAILBOX_UNAVAILABLE"
+    | "NOTHING_WAITING";
+  at: string | null;
+};
+
 export type NotificationItem = {
   id: string;
   workspace_id: string;
-  user_id: string;
-  category: string;
-  title: string;
-  body: string;
-  data: Record<string, unknown>;
-  is_read: boolean;
+  recipient_user_id: string;
+  type: string;
+  summary: string | null;
+  resource_link: string | null;
   read_at: string | null;
   created_at: string;
 };
 
+export type NotificationList = {
+  items: NotificationItem[];
+  total: number;
+  unread_count: number;
+};
+
 export type NotificationPreferences = {
-  email_notifications_enabled: boolean;
-  in_app_notifications_enabled: boolean;
-  category_preferences: Record<string, boolean>;
+  email_enabled: boolean;
+  in_app_enabled: boolean;
+  categories: Record<string, boolean>;
 };
 
 export type DimensionUsage = {

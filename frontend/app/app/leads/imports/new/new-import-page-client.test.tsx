@@ -85,6 +85,20 @@ describe("NewImportPageClient", () => {
     createImport.mockResolvedValue({ id: "import-1" });
   }
 
+  it("refuses a file that is not a CSV before uploading it", async () => {
+    arrange();
+    const user = userEvent.setup({ applyAccept: false }); // "All files" in the picker
+    renderPage();
+    const input = screen.getByLabelText(/upload a file/i);
+    await user.upload(input, new File(["x"], "leads.xlsx"));
+    expect(screen.getByText(/only CSV files \(\.csv\) are supported/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /upload & next/i })).toBeDisabled();
+    await user.upload(input, new File(["x"], "LEADS.CSV"));
+    expect(screen.queryByText(/only CSV files/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /upload & next/i })).toBeEnabled();
+    expect(uploadImportFile).not.toHaveBeenCalled();
+  });
+
   it("auto-maps headers, offers every lead field, and sends the mapping as field -> header", async () => {
     arrange();
     const user = userEvent.setup();

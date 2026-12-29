@@ -12,7 +12,7 @@ import { AuthCard } from "@/app/auth/auth-card";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
+import { PasswordInput } from "@/components/ui/password-input";
 import { createClient } from "@/lib/supabase/client";
 
 const schema = z.object({
@@ -96,8 +96,7 @@ export default function ResetPasswordPage() {
       <form className="space-y-4" onSubmit={handleSubmit(onSubmit)} noValidate>
         {formError ? <Alert>{formError}</Alert> : null}
         <Field id="password" label="New password" error={errors.password?.message}>
-          <Input
-            type="password"
+          <PasswordInput
             autoComplete="new-password"
             disabled={isSubmitting}
             {...register("password")}

@@ -64,6 +64,61 @@ MICROSOFT_DEFAULT_SCOPES = [
 ]
 
 
+# What an administrator (or the person connecting) has to do for the sign-in errors
+# seen when a new deployment or an expired secret breaks the connection.
+_BAD_SECRET = (
+    "Microsoft rejected this app's client secret: it is wrong or has expired. An "
+    "administrator must create a new one in Azure and update MICROSOFT_CLIENT_SECRET."
+)
+_BAD_REDIRECT = (
+    "The redirect address is not registered for this app in Azure. An administrator "
+    "must add MICROSOFT_REDIRECT_URI to the app's Web redirect URIs."
+)
+_CODE_EXPIRED = (
+    "The Microsoft sign-in expired or was already used. Please connect again."
+)
+_TOKEN_ERRORS = {
+    7000215: _BAD_SECRET,
+    7000222: _BAD_SECRET,
+    50011: _BAD_REDIRECT,
+    500112: _BAD_REDIRECT,
+    54005: _CODE_EXPIRED,
+    70008: _CODE_EXPIRED,
+    700016: (
+        "Microsoft does not know this app. An administrator must check "
+        "MICROSOFT_CLIENT_ID and the app's supported account types."
+    ),
+    65001: (
+        "The requested permissions were not approved. Connect again and accept them, "
+        "or ask your Microsoft 365 administrator to grant consent."
+    ),
+}
+
+
+def _token_error(resp: httpx.Response) -> tuple[str, str]:
+    """(code to show and log, message) for a refused token request. Microsoft's
+    error_description is left out: it names the tenant and the app."""
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        body = {}
+    codes = [c for c in body.get("error_codes") or [] if isinstance(c, int)]
+    error = body.get("error")
+    label = (
+        f"AADSTS{codes[0]}"
+        if codes
+        else error if isinstance(error, str) else f"HTTP {resp.status_code}"
+    )
+    message = next(
+        (_TOKEN_ERRORS[c] for c in codes if c in _TOKEN_ERRORS),
+        "Microsoft refused the connection. Please try again; if it keeps failing, "
+        "give this code to your administrator.",
+    )
+    return label, message
+
+
 class _GraphRateLimited(Exception):
     def __init__(self, retry_after: float) -> None:
         super().__init__("graph rate limited")
@@ -218,12 +273,11 @@ class MicrosoftGraphProvider(EmailProvider):
             ) from exc
 
         if resp.status_code != 200:
-            classified = self.classify_error(
-                resp.status_code, resp.json() if resp.content else {}
-            )
+            label, message = _token_error(resp)
+            logger.warning("Microsoft sign-in token exchange refused: %s", label)
             raise AppError(
                 "provider_error",
-                classified.safe_message,
+                f"{message} ({label})",
                 status_code=400 if resp.status_code < 500 else 502,
             )
 
@@ -324,6 +378,11 @@ class MicrosoftGraphProvider(EmailProvider):
         if resp.status_code != 200:
             classified = self.classify_error(
                 resp.status_code, resp.json() if resp.content else {}
+            )
+            logger.warning(
+                "Microsoft Graph /me refused: HTTP %s %s",
+                resp.status_code,
+                classified.provider_code,
             )
             raise AppError(
                 "provider_error",
