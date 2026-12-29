@@ -369,8 +369,8 @@ class CampaignActivityService:
             found = self.session.execute(
                 text(
                     "SELECT EXISTS (SELECT 1 FROM public.messages m "
-                    "WHERE m.workspace_id = :ws AND m.campaign_id = :cid) "
-                    "AS any_email, "
+                    "WHERE m.workspace_id = :ws AND m.campaign_id = :cid "
+                    "AND m.status = 'SENT') AS any_sent, "
                     f"{CAMPAIGN_TIMEZONE} AS timezone {CAMPAIGN_FROM}"
                 ),
                 ids,
@@ -428,7 +428,7 @@ class CampaignActivityService:
             )
             return self.session.execute(sql, params).all()
 
-        (any_email, timezone), rows, count_rows = read_together(
+        (any_sent, timezone), rows, count_rows = read_together(
             self.session, head, page, counts_by_kind
         )
 
@@ -453,7 +453,7 @@ class CampaignActivityService:
             next_cursor=next_cursor,
             has_more=has_more,
             counts_by_type=counts,
-            has_emails=any_email,
+            has_sent_emails=any_sent,
             timezone=timezone,
         )
 

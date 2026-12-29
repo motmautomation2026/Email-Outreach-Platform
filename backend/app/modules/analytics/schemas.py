@@ -174,9 +174,9 @@ class CampaignActivityPage(BaseModel):
     timezone: str = Field(
         description="The date filters are whole days in this timezone"
     )
-    has_emails: bool = Field(
+    has_sent_emails: bool = Field(
         default=False,
-        description="The campaign has emails, sent or not yet, whatever the filters",
+        description="The campaign has sent an email, whatever the filters",
     )
     click_tracking_supported: bool = False
     delivery_confirmation_supported: bool = False

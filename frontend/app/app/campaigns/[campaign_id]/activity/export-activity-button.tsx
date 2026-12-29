@@ -16,12 +16,12 @@ const FORMATS: { value: ActivityExportFormat; title: string; text: string }[] = 
   {
     value: "per_step",
     title: "One row per lead per step",
-    text: "Every email with its status, times, opens, replies and bounces.",
+    text: "Every sent email with its status, times, opens, replies and bounces.",
   },
   {
     value: "per_lead",
     title: "One row per lead",
-    text: "A summary: the status of each step side by side.",
+    text: "A summary: the status of each sent step side by side.",
   },
 ];
 
@@ -37,7 +37,7 @@ export function ExportActivityButton({
   campaignId: string;
   filters: CampaignActivityFilters;
   filtered: boolean;
-  nothingToExport: boolean;
+  nothingToExport: string | null; // why
   disabled: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -58,13 +58,13 @@ export function ExportActivityButton({
   return (
     <>
       {/* The title is on the wrapper: a disabled button gets no pointer events. */}
-      <span title={nothingToExport ? "Nothing to export" : undefined}>
+      <span title={nothingToExport ?? undefined}>
         <Button
           type="button"
           variant="outline"
           size="sm"
           onClick={() => setOpen(true)}
-          disabled={disabled || nothingToExport}
+          disabled={disabled || nothingToExport !== null}
           loading={exporting.isPending}
         >
           {exporting.isPending ? null : <Download className="h-4 w-4" aria-hidden="true" />}
@@ -95,8 +95,8 @@ export function ExportActivityButton({
         <div className="space-y-4 p-4 text-sm text-slate-600">
           <p>
             {filtered
-              ? "Only what matches the current filters."
-              : "All emails of this campaign, scheduled ones included."}
+              ? "Only sent emails that match the current filters."
+              : "All sent emails of this campaign."}
           </p>
           <fieldset className="space-y-2">
             <legend className="sr-only">Format</legend>

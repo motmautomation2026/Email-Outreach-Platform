@@ -70,7 +70,7 @@ function page(overrides: Partial<CampaignActivityPage> = {}): CampaignActivityPa
       FAILED: 1,
     },
     timezone: "Asia/Kolkata",
-    has_emails: true,
+    has_sent_emails: true,
     click_tracking_supported: false,
     delivery_confirmation_supported: false,
     ...overrides,
@@ -226,7 +226,7 @@ describe("CampaignActivityClient", () => {
     await screen.findByText("ada@example.test");
     await userEvent.click(screen.getByRole("button", { name: "Export CSV" }));
     expect(screen.getByText(/Opens are approximate/)).toBeInTheDocument();
-    expect(screen.getByText(/matches the current filters/)).toBeInTheDocument();
+    expect(screen.getByText(/sent emails that match the current filters/)).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /One row per lead per step/ })).toBeChecked();
 
     const download = screen.getByRole("button", { name: "Download CSV" });
@@ -259,21 +259,35 @@ describe("CampaignActivityClient", () => {
     expect(saveFile).not.toHaveBeenCalled();
   });
 
-  it("offers an export while emails are only scheduled, not when there is nothing", async () => {
-    setup(page({ items: [] }));
-    await screen.findByText("No activity yet");
+  it("offers an export only when a sent email would be in it", async () => {
+    setup(page());
+    await screen.findByText("ada@example.test");
     expect(screen.getByRole("button", { name: "Export CSV" })).toBeEnabled();
     cleanup();
 
-    setup(page({ items: [], has_emails: false }));
+    setup(page({ items: [], has_sent_emails: false }));
     await screen.findByText("No activity yet");
     expect(screen.getByRole("button", { name: "Export CSV" })).toBeDisabled();
-    expect(screen.getByTitle("Nothing to export")).toBeInTheDocument();
+    expect(screen.getByTitle("No sent emails to export yet")).toBeInTheDocument();
     cleanup();
 
     searchParamsMock = new URLSearchParams("q=zed");
-    setup(page({ items: [] }));
+    const none = { SENT: 0, OPENED: 0, BOUNCED: 0, REPLIED: 0, UNSUBSCRIBED: 0, COMPLAINED: 0 };
+    setup(page({ items: [], counts_by_type: { ...none, FAILED: 0 } }));
     await screen.findByText("No matching activity");
+    expect(screen.getByRole("button", { name: "Export CSV" })).toBeDisabled();
+    expect(screen.getByTitle("No sent emails match the filters")).toBeInTheDocument();
+    cleanup();
+
+    // Failed emails are listed but never exported, with or without the type filter.
+    setup(page({ items: [item({ type: "FAILED" })], counts_by_type: { ...none, FAILED: 1 } }));
+    await screen.findByText("ada@example.test");
+    expect(screen.getByRole("button", { name: "Export CSV" })).toBeDisabled();
+    cleanup();
+
+    searchParamsMock = new URLSearchParams("type=FAILED");
+    setup(page({ items: [item({ type: "FAILED" })] }));
+    await screen.findByText("ada@example.test");
     expect(screen.getByRole("button", { name: "Export CSV" })).toBeDisabled();
   });
 

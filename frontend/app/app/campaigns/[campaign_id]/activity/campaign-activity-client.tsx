@@ -249,6 +249,11 @@ export function CampaignActivityClient() {
     ? Object.values(knownCounts).reduce((sum, n) => sum + n, 0)
     : null;
 
+  // What the export would hold: sent emails only, so never a failed one.
+  let exportable = items.length;
+  if (type === "FAILED") exportable = 0;
+  else if (!type && knownCounts && total !== null) exportable = total - knownCounts.FAILED;
+
   const typeOptions: { value: TypeFilter; label: string }[] = [
     { value: "ALL", label: total === null ? "All" : `All ${formatNumber(total)}` },
     ...FEED_TYPES.map((value) => ({
@@ -282,7 +287,13 @@ export function CampaignActivityClient() {
             campaignId={campaignId}
             filters={{ type, status, startDate: from, endDate: to, q }}
             filtered={filtered}
-            nothingToExport={Boolean(data) && !(filtered ? items.length > 0 : data?.has_emails)}
+            nothingToExport={
+              data && !data.has_sent_emails
+                ? "No sent emails to export yet"
+                : data && filtered && exportable === 0
+                  ? "No sent emails match the filters"
+                  : null
+            }
             disabled={!data}
           />
           <Button

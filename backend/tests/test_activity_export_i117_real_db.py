@@ -53,9 +53,9 @@ MINUTE, HOUR, DAY = timedelta(minutes=1), timedelta(hours=1), timedelta(days=1)
 SENT = datetime(2026, 12, 20, 23, 45, tzinfo=UTC)
 PER_STEP_COLUMNS = [
     "Campaign", "Step", "Step Subject", "Lead Email", "First Name", "Last Name", "Company", "Job Title", "Phone",
-    "Sender Mailbox", "Status", "Scheduled At (IST)", "Sent At (IST)", "Opened", "First Opened At (IST)", "Open Count",
+    "Sender Mailbox", "Status", "Sent At (IST)", "Opened", "First Opened At (IST)", "Open Count",
     "Replied", "Replied At (IST)", "Reply Type", "Bounced", "Bounced At (IST)", "Bounce Type", "Bounce Reason",
-    "Unsubscribed", "Unsubscribed At (IST)", "Skipped/Failed Reason", "Lead Campaign Status",
+    "Unsubscribed", "Unsubscribed At (IST)", "Lead Campaign Status",
 ]  # fmt: skip
 
 
@@ -203,10 +203,10 @@ def test_one_row_per_lead_per_step(client, su) -> None:
         "Campaign": "Outbound", "Step": "Step 1", "Step Subject": "Quick idea", "Lead Email": "lead0@target0.test",
         "First Name": "Zoë", "Last Name": "Iyer, Jr", "Company": '₹upee "Co"', "Job Title": "'=HYPERLINK(1)", "Phone": "+91 98765 43210",
         "Sender Mailbox": "sender@acme.test", "Status": "Opened",
-        "Scheduled At (IST)": "2026-12-21 05:15", "Sent At (IST)": "2026-12-21 05:15",
+        "Sent At (IST)": "2026-12-21 05:15",
         "Opened": "Yes", "First Opened At (IST)": "2026-12-21 06:15", "Open Count": "1",
         "Replied": "No", "Replied At (IST)": "", "Reply Type": "", "Bounced": "No", "Bounced At (IST)": "", "Bounce Type": "",
-        "Bounce Reason": "", "Unsubscribed": "No", "Unsubscribed At (IST)": "", "Skipped/Failed Reason": "", "Lead Campaign Status": "Active",
+        "Bounce Reason": "", "Unsubscribed": "No", "Unsubscribed At (IST)": "", "Lead Campaign Status": "Active",
     }  # fmt: skip
     # The wait between the emails is not a step for the user.
     assert (two["Step"], two["Status"], two["Opened"], two["Open Count"]) == ("Step 2", "Sent", "No", "0")
@@ -234,25 +234,27 @@ def test_status_priority(client, su) -> None:
     assert rows[3]["Bounce Reason"] == "Temporary delivery problem"
 
 
-def test_unsent_emails(client, su) -> None:
+@pytest.mark.parametrize("fmt", ["per_step", "per_lead"])
+def test_only_sent_emails_are_exported(client, su, fmt) -> None:
     o = outreach(su, members=8)
-    other = o.new_mailbox("gone@acme.test")
-    outcomes = [("SCHEDULED", None), ("SCHEDULED", None), ("SKIPPED", "hard_bounce"), ("FAILED", "retry_deadline_exceeded"),
-                ("CANCELLED", "recipient_replied"), ("UNKNOWN_OUTCOME", None), ("FAILED", "some_new_code")]  # fmt: skip
-    for i, (status, reason) in enumerate(outcomes):
-        finish(o, o.email(o.enroll(i), SENT, status="SCHEDULED", mailbox=other if i == 1 else None), status, reason)
-    got = [(r["Status"], r["Skipped/Failed Reason"], r["Sent At (IST)"], r["Opened"]) for r in export(client, o)]
-    assert got == [
-        ("Scheduled", "", "", ""),
-        ("On hold", "Mailbox disconnected", "", ""),
-        ("Skipped", "Hard bounce earlier", "", ""),
-        ("Failed", "Deadline passed", "", ""),
-        ("Cancelled", "Lead replied", "", ""),
-        ("On hold", "Sending could not be confirmed", "", ""),
-        ("Failed", "Some new code", "", ""),
-    ]
-    o.set("UPDATE public.campaigns SET status='PAUSED' WHERE id=%s", o.campaign)
-    assert [r["Status"] for r in export(client, o)][:3] == ["Paused", "Paused", "Skipped"]
+    unsent = [("SCHEDULED", None), ("PLANNED", None), ("SKIPPED", "hard_bounce"), ("FAILED", "retry_deadline_exceeded"),
+              ("CANCELLED", "recipient_replied"), ("UNKNOWN_OUTCOME", None)]  # fmt: skip
+    for i, (status, reason) in enumerate(unsent):
+        finish(o, o.email(o.enroll(i), SENT, status="SCHEDULED"), status, reason)
+    assert export(client, o, format=fmt) == []
+    # Step 1 went out, step 2 did not.
+    e = o.enroll(6)
+    o.email(e, SENT)
+    finish(o, o.email(e, SENT + DAY, step=o.w.step2, status="SCHEDULED"), "FAILED", "retry_deadline_exceeded")
+    [row] = export(client, o, format=fmt)
+    assert row["Lead Email"] == "lead6@target6.test"
+    if fmt == "per_step":
+        assert (row["Step"], row["Status"]) == ("Step 1", "Sent")
+    else:
+        assert (row["Step 1 Status"], row["Step 2 Status"]) == ("Sent", "")
+    # A filter picks among sent emails: a failed one selects nothing.
+    assert export(client, o, format=fmt, type="FAILED") == []
+    assert len(export(client, o, format=fmt, type="SENT")) == 1
 
 
 def test_a_reply_belongs_to_the_step_it_answered(client, su) -> None:
@@ -280,20 +282,24 @@ def test_a_reply_belongs_to_the_step_it_answered(client, su) -> None:
 
 
 def test_an_unsubscribe_belongs_to_the_last_email_before_it(client, su) -> None:
-    o = outreach(su, members=2)
+    o = outreach(su, members=3)
     e = o.enroll(0)
     o.email(e, SENT)
     o.email(e, SENT + 3 * DAY, step=o.w.step2)
     o.unsubscribe(e, SENT + DAY)
-    never = o.enroll(1)  # unsubscribed through another campaign, before the first email
-    finish(o, o.email(never, SENT, status="SCHEDULED"), "SKIPPED", "unsubscribed")
-    o.unsubscribe(never, SENT)
+    early = o.enroll(1)  # recorded a moment before the first email was accepted
+    o.email(early, SENT)
+    o.unsubscribe(early, SENT - MINUTE)
+    unsent = o.enroll(2)  # through another campaign, before anything was sent
+    finish(o, o.email(unsent, SENT, status="SCHEDULED"), "SKIPPED", "unsubscribed")
+    o.unsubscribe(unsent, SENT)
     got = [(r["Step"], r["Status"], r["Unsubscribed"], r["Unsubscribed At (IST)"]) for r in export(client, o)]
     assert got == [
         ("Step 1", "Unsubscribed", "Yes", "2026-12-22 05:15"),
         ("Step 2", "Sent", "No", ""),
-        ("Step 1", "Unsubscribed", "Yes", "2026-12-21 05:15"),
+        ("Step 1", "Unsubscribed", "Yes", "2026-12-21 05:14"),
     ]
+    assert len(export(client, o, type="UNSUBSCRIBED")) == 2
 
 
 def test_a_deleted_lead_has_no_personal_data(client, su) -> None:
@@ -322,7 +328,7 @@ def test_one_row_per_lead(client, su) -> None:
     o.open(first, SENT + HOUR)
     o.answer(second, a, SENT + 4 * DAY)
     o.bounce(o.email(b, SENT), SENT + MINUTE)
-    o.email(c, SENT, status="SCHEDULED")
+    o.email(c, SENT, status="SCHEDULED")  # nothing sent: no row
     o.set("UPDATE public.campaign_enrollments SET state='STOPPED', stop_reason='REPLIED', next_step_id=NULL WHERE id=%s", a)
     rows = export(client, o, format="per_lead")
     assert list(rows[0]) == [
@@ -333,7 +339,6 @@ def test_one_row_per_lead(client, su) -> None:
     assert got == [
         ("lead0@target0.test", "Opened", "Replied", "Yes", "No", "No", "Stopped: replied"),
         ("lead1@target1.test", "Bounced", "", "No", "Yes", "No", "Active"),
-        ("lead2@target2.test", "Scheduled", "", "No", "No", "No", "Active"),
     ]
 
 
@@ -351,7 +356,7 @@ def test_the_activity_filters_apply(client, su) -> None:
     def who(**filters) -> list[tuple[str, str]]:
         return [(r["Lead Email"][:5], r["Step"]) for r in export(client, o, **filters)]
 
-    assert len(who()) == 5
+    assert len(who()) == 4
     assert who(type="BOUNCED") == [("lead1", "Step 1")]
     assert who(type="REPLIED") == [("lead0", "Step 1")]
     assert who(type="UNSUBSCRIBED") == [("lead2", "Step 1")]
@@ -482,18 +487,18 @@ def test_step_n_is_the_nth_email_everywhere(client, session_factory, su) -> None
 def test_the_page_knows_whether_there_is_something_to_export(session_factory, su) -> None:
     o = outreach(su, members=1)
 
-    def has_emails() -> bool:
+    def has_sent_emails() -> bool:
         with session_factory() as session:
             as_api(session, o.w)
             context = WorkspaceContext(workspace_id=o.ws, user_id=o.w.member, role_code="MEMBER")
             page = CampaignActivityService(session).get_activity(context, o.campaign)
-            assert page.items == []
-            return page.has_emails
+            return page.has_sent_emails
 
     e = o.enroll(0)
-    assert has_emails() is False
     o.email(e, SENT, status="SCHEDULED")
-    assert has_emails() is True
+    assert has_sent_emails() is False
+    o.email(e, SENT, step=o.w.step2)
+    assert has_sent_emails() is True
 
 
 # ----------------------------------------------------------------------- size

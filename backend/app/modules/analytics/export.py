@@ -1,7 +1,8 @@
 """CSV export of Campaign -> Activity (I-117).
 
-One row per email of the campaign, or one per lead. Replied, bounced, opened and
-unsubscribed mean what they mean everywhere else (metrics.py, docs/product/METRICS.md).
+One row per sent email of the campaign, or one per lead that got one. Replied, bounced,
+opened and unsubscribed mean what they mean everywhere else (metrics.py,
+docs/product/METRICS.md).
 """
 
 from __future__ import annotations
@@ -28,7 +29,6 @@ from app.core.errors import AppError
 from app.modules.analytics.activity import (
     CAMPAIGN_FROM,
     CAMPAIGN_TIMEZONE,
-    FAILURE_LABELS,
     FEED_SQL,
     feed_filters,
 )
@@ -60,26 +60,6 @@ _LEAD_COLUMNS = (
     "Job Title",
     "Phone",
 )
-_WAITING = ("PLANNED", "SCHEDULED", "RETRY_SCHEDULED", "QUEUED", "SENDING")
-_REASONS = {
-    "hard_bounce": "Hard bounce earlier",
-    "bounce_recipient_unclear": "Bounce earlier, recipient unclear",
-    "recipient_replied": "Lead replied",
-    "unsubscribed": "Lead unsubscribed",
-    "complaint": "Lead reported spam",
-    "suppressed": "On the do-not-contact list",
-    "erased": "Lead deleted",
-    "removed_from_campaign": "Lead removed from the campaign",
-    "enrollment_not_active": "Lead's sequence had stopped",
-    "invalid_recipient": "Invalid email address",
-    "retry_deadline_exceeded": "Deadline passed",
-    "retry_budget_exhausted": "Gave up after several tries",
-    "mailbox_disconnected": "Mailbox disconnected",
-    "mailbox_restricted": "Mailbox restricted",
-    "attachment_missing": "Attachment missing",
-    "personalization_failed": "Personalized email could not be written",
-    **{code.lower(): label for code, label in FAILURE_LABELS.items()},
-}
 _LEAD_STATES = {"ACTIVE": "Active", "COMPLETED": "Finished", "FAILED": "Failed"}
 _STOP_REASONS = {
     "REPLIED": "Stopped: replied",
@@ -92,7 +72,7 @@ _STOP_REASONS = {
 }
 
 _CAMPAIGN_SQL = f"""
-    SELECT c.name, c.status, {CAMPAIGN_TIMEZONE} AS timezone,
+    SELECT c.name, {CAMPAIGN_TIMEZONE} AS timezone,
            (SELECT count(*) FROM public.sequence_steps st
             WHERE st.workspace_id = c.workspace_id AND st.kind = 'EMAIL'
               AND st.sequence_id =
@@ -102,7 +82,7 @@ _CAMPAIGN_SQL = f"""
 """
 
 # An unsubscribe or complaint names the lead, not an email: it belongs to the last email
-# sent before it, or to the lead's first one when none was.
+# sent before it, or to the lead's first sent one when none was.
 _ROWS_SQL = f"""
     WITH steps AS MATERIALIZED (
         SELECT st.id, st.email_subject, {EMAIL_STEP_NUMBER} AS number
@@ -125,7 +105,7 @@ _ROWS_SQL = f"""
             SELECT m.id
             FROM public.messages m
             WHERE m.workspace_id = :ws AND m.enrollment_id = e.id
-              AND m.purpose = 'CAMPAIGN'
+              AND m.purpose = 'CAMPAIGN' AND m.status = 'SENT'
             ORDER BY CASE WHEN m.accepted_at <= ro.occurred_at
                      THEN m.accepted_at END DESC NULLS LAST, m.created_at, m.id
             LIMIT 1
@@ -137,14 +117,9 @@ _ROWS_SQL = f"""
         FROM outcomes WHERE kind = 'UNSUBSCRIBED' GROUP BY message_id
     )
     {{matching}}
-    SELECT m.enrollment_id, st.number AS step, m.status, m.terminal_reason, m.due_at,
-           m.accepted_at, COALESCE(m.content_subject, st.email_subject) AS subject,
+    SELECT m.enrollment_id, st.number AS step, m.accepted_at,
+           COALESCE(m.content_subject, st.email_subject) AS subject,
            COALESCE(m.frozen_sender_address, mb.original_address) AS sender,
-           CASE WHEN mb.connection_state <> 'CONNECTED' THEN 'Mailbox disconnected'
-                WHEN mb.pending_safety_count > 0 THEN 'Mailbox on safety hold'
-                WHEN mb.policy_state <> 'ENABLED' THEN 'Mailbox restricted'
-                WHEN mb.health_state = 'DEGRADED' OR mb.circuit_state = 'OPEN'
-                THEN 'Mailbox has sending problems' END AS mailbox_problem,
            e.frozen_destination AS email, e.state AS lead_state, e.stop_reason,
            (l.erased_at IS NOT NULL OR e.frozen_destination LIKE :erased) AS erased,
            l.first_name, l.last_name, l.company, l.title, l.phone,
@@ -152,11 +127,7 @@ _ROWS_SQL = f"""
            b.first_occurred_at AS bounced_at, b.bounce_type, b.bounce_code,
            b.detail AS bounce_detail,
            r.message_id IS NOT NULL AS answered, r.replied_at, r.out_of_office,
-           u.unsubscribed_at,
-           CASE WHEN m.status = 'FAILED' THEN (
-               SELECT a.error_category FROM public.message_attempts a
-               WHERE a.workspace_id = m.workspace_id AND a.message_id = m.id
-               ORDER BY a.ordinal DESC LIMIT 1) END AS error_category
+           u.unsubscribed_at
     FROM public.messages m
     JOIN public.campaign_enrollments e
       ON e.workspace_id = m.workspace_id AND e.id = m.enrollment_id
@@ -172,6 +143,7 @@ _ROWS_SQL = f"""
     LEFT JOIN replies r ON r.message_id = m.id
     LEFT JOIN unsubscribes u ON u.message_id = m.id
     WHERE m.workspace_id = :ws AND m.campaign_id = :cid AND m.purpose = 'CAMPAIGN'
+      AND m.status = 'SENT'
       {{only}}
     ORDER BY erased, lower(e.frozen_destination), e.id, st.number
 """
@@ -188,10 +160,10 @@ _MATCHING = f"""
 """
 _ONLY = {
     ActivityExportFormat.PER_STEP: "AND m.id IN (SELECT message_id FROM matching)",
-    # Every step of a lead that matches: a summary of some of them would mislead.
+    # Every sent step of a lead with a match: a summary of some of them would mislead.
     ActivityExportFormat.PER_LEAD: """AND m.enrollment_id IN (
           SELECT mm.enrollment_id FROM public.messages mm
-          WHERE mm.workspace_id = :ws
+          WHERE mm.workspace_id = :ws AND mm.status = 'SENT'
             AND mm.id IN (SELECT message_id FROM matching))""",
 }
 
@@ -245,49 +217,22 @@ class ActivityExport:
 @dataclass(frozen=True)
 class _Campaign:
     name: str
-    status: str
     zone: ZoneInfo
     opens_tracked: bool
 
     def time(self, value: datetime | None) -> str:
         return value.astimezone(self.zone).strftime("%Y-%m-%d %H:%M") if value else ""
 
-    def state(self, row: Mapping[str, Any]) -> tuple[str, str]:
-        """(status, reason) of one email. What the lead did wins over what we did."""
-        status, reason = row["status"], ""
-        if status in _WAITING:
-            if self.status == "PAUSED":
-                label = "Paused"
-            elif self.status == "ERROR":
-                label, reason = "On hold", "The campaign has a problem"
-            elif self.status == "ARCHIVED":
-                label, reason = "Cancelled", "The campaign is archived"
-            elif row["mailbox_problem"]:
-                label, reason = "On hold", row["mailbox_problem"]
-            else:
-                label = "Scheduled"
-        elif status == "UNKNOWN_OUTCOME":
-            label, reason = "On hold", "Sending could not be confirmed"
-        else:
-            label, reason = status.capitalize(), _reason(row)
-        if row["replied_at"]:
-            label = "Replied"
-        elif row["bounce_type"] == "HARD":
-            label = "Bounced"
-        elif row["unsubscribed_at"]:
-            label = "Unsubscribed"
-        elif row["opened_at"]:
-            label = "Opened"
-        return label, reason
 
-
-def _reason(row: Mapping[str, Any]) -> str:
-    code = (row["terminal_reason"] or "").split(":")[0]
-    reason = _REASONS.get(code) or code.replace("_", " ").capitalize()
-    cause = FAILURE_LABELS.get(row["error_category"] or "")
-    if code.startswith("retry_") and cause:
-        reason += f": {cause[0].lower()}{cause[1:]}"
-    return reason
+def _status(row: Mapping[str, Any]) -> str:
+    """Of a sent email: the most important thing that happened to it."""
+    if row["replied_at"]:
+        return "Replied"
+    if row["bounce_type"] == "HARD":
+        return "Bounced"
+    if row["unsubscribed_at"]:
+        return "Unsubscribed"
+    return "Opened" if row["opened_at"] else "Sent"
 
 
 def _lead(row: Mapping[str, Any]) -> list[Any]:
@@ -306,8 +251,8 @@ def _lead_state(row: Mapping[str, Any]) -> str:
     )
 
 
-def _yes(happened: Any, applies: bool = True) -> str:
-    return "Yes" if happened else "No" if applies else ""
+def _yes(happened: Any) -> str:
+    return "Yes" if happened else "No"
 
 
 def _per_step(campaign: _Campaign, rows: Iterable[Any]) -> Iterator[list[Any]]:
@@ -319,7 +264,6 @@ def _per_step(campaign: _Campaign, rows: Iterable[Any]) -> Iterator[list[Any]]:
         *_LEAD_COLUMNS,
         "Sender Mailbox",
         "Status",
-        f"Scheduled At ({label})",
         f"Sent At ({label})",
         "Opened",
         f"First Opened At ({label})",
@@ -333,35 +277,31 @@ def _per_step(campaign: _Campaign, rows: Iterable[Any]) -> Iterator[list[Any]]:
         "Bounce Reason",
         "Unsubscribed",
         f"Unsubscribed At ({label})",
-        "Skipped/Failed Reason",
         "Lead Campaign Status",
     ]
     for row in rows:
-        status, reason = campaign.state(row)
-        sent = row["status"] == "SENT"
+        opened = row["opened_at"]
         bounced = row["bounce_type"] == "HARD"
         reply_type = ""
         if row["replied_at"]:
             reply_type = "Human"
         elif row["answered"]:
             reply_type = "Out of office" if row["out_of_office"] else "Automatic"
-        tracked = sent and campaign.opens_tracked
         yield [
             campaign.name,
             f"Step {row['step']}",
             None if row["erased"] else row["subject"],
             *_lead(row),
             row["sender"],
-            status,
-            campaign.time(row["due_at"]),
+            _status(row),
             campaign.time(row["accepted_at"]),
-            _yes(row["opened_at"], tracked),
-            campaign.time(row["opened_at"]),
-            row["open_count"] or (0 if tracked else None),
-            _yes(row["replied_at"], sent),
+            _yes(opened) if opened or campaign.opens_tracked else None,
+            campaign.time(opened),
+            row["open_count"] or (0 if campaign.opens_tracked else None),
+            _yes(row["replied_at"]),
             campaign.time(row["replied_at"]),
             reply_type,
-            _yes(bounced, sent),
+            _yes(bounced),
             campaign.time(row["bounced_at"] if bounced else None),
             (row["bounce_type"] or "").capitalize(),
             describe_bounce(
@@ -369,9 +309,8 @@ def _per_step(campaign: _Campaign, rows: Iterable[Any]) -> Iterator[list[Any]]:
             )
             if row["bounce_type"]
             else "",
-            _yes(row["unsubscribed_at"], sent),
+            _yes(row["unsubscribed_at"]),
             campaign.time(row["unsubscribed_at"]),
-            reason,
             _lead_state(row),
         ]
 
@@ -391,7 +330,7 @@ def _per_lead(
     ]
     for _, emails in groupby(rows, key=lambda row: row["enrollment_id"]):
         lead = list(emails)
-        status = {row["step"]: campaign.state(row)[0] for row in lead}
+        status = {row["step"]: _status(row) for row in lead}
         yield [
             campaign.name,
             *_lead(lead[0]),
@@ -429,7 +368,6 @@ class CampaignActivityExportService:
             raise AppError("not_found", "Campaign not found", status_code=404)
         campaign = _Campaign(
             name=found["name"],
-            status=found["status"],
             zone=ZoneInfo(workspace_timezone(found["timezone"])),
             opens_tracked=open_tracking_ready(Settings.current()),
         )
