@@ -270,6 +270,7 @@ def _preflight_with_only_the_sequence_check() -> Any:
         "_check_copies",
         "_check_recipient_caps",
         "_check_audience",
+        "_check_empty_variables",
         "_check_settings",
         "_check_resume_window",
         "_check_compliance",

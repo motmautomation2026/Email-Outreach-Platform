@@ -1,9 +1,18 @@
 import type { Tone } from "@/components/ui/status-badge";
-import type { ImportKind, ImportOutcomeCount } from "@/types/domain";
+import type { ExistingLeads, ImportKind, ImportOutcomeCount } from "@/types/domain";
+
+// What the preview says will happen to a lead that already exists.
+const EXISTING: Record<ExistingLeads, string> = {
+  fill: "only its empty fields are filled",
+  overwrite: "its values are replaced by the ones in the file",
+  skip: "it is kept unchanged",
+};
 
 type Outcome = { label: string; tone: Tone; detail: string; phrase: string };
 
 const ORDER = ["READY", "ACCEPTED", "DUPLICATE", "REJECTED"];
+
+const UPDATED_REASON = "updated_existing";
 
 // One wording for an import row's status + reason code, shared by the preview
 // and the results page. Reason codes come from the import worker; a code may
@@ -13,16 +22,19 @@ export function describeOutcome(
   status: string,
   reason: string | null,
   kind: ImportKind,
+  existingLeads: ExistingLeads = "fill",
 ): Outcome {
   const leads = kind === "LEADS";
   const [code, detail = ""] = reason ? splitOnce(reason) : [null, ""];
-  const dropped = droppedValues(code, detail);
+  // An updated row may carry its own dropped cells: updated_existing:<reason>.
+  const dropped =
+    code === UPDATED_REASON ? droppedValues(...splitOnce(detail)) : droppedValues(code, detail);
   if (status === "READY") {
     return {
       label: "Ready",
       tone: "brand",
       detail: leads
-        ? "Will be imported. If a lead with this email already exists, it is kept unchanged." +
+        ? `Will be imported. If a lead with this email already exists, ${EXISTING[existingLeads]}.` +
           (dropped ? ` Note: ${dropped}.` : "")
         : "Will be added to suppressions.",
       phrase: "ready",
@@ -33,7 +45,7 @@ export function describeOutcome(
       label: leads ? "Imported" : "Suppressed",
       tone: "success",
       detail: (leads ? "New lead created" : "Suppression added") + (dropped ? `; ${dropped}` : ""),
-      phrase: leads ? "imported" : "suppressed",
+      phrase: leads ? "created" : "suppressed",
     };
   }
   if (status === "DUPLICATE") {
@@ -45,14 +57,24 @@ export function describeOutcome(
         phrase: "duplicate in file",
       };
     }
+    if (code === UPDATED_REASON) {
+      return {
+        label: "Updated",
+        tone: "success",
+        detail:
+          "This lead already existed. Its values were updated from the file" +
+          (dropped ? `; ${dropped}.` : "."),
+        phrase: "updated",
+      };
+    }
     if (code === "already_exists") {
       return {
         label: leads ? "Already exists" : "Already suppressed",
         tone: "neutral",
         detail: leads
-          ? "A lead with this email already exists. It was not changed."
+          ? "A lead with this email already exists. Nothing in this row changed it."
           : "This address is already suppressed.",
-        phrase: leads ? "already existed" : "already suppressed",
+        phrase: leads ? "unchanged (already existed)" : "already suppressed",
       };
     }
     // Rows recorded before duplicate reasons existed.
@@ -95,11 +117,18 @@ function splitOnce(reason: string): [string, string] {
   return at === -1 ? [reason, ""] : [reason.slice(0, at), reason.slice(at + 1)];
 }
 
+// Rows that changed a lead which already existed.
+export function updatedCount(summary: ImportOutcomeCount[]) {
+  return summary
+    .filter((item) => item.reason === UPDATED_REASON)
+    .reduce((sum, item) => sum + item.count, 0);
+}
+
 function plural(count: number, word: string) {
   return `${count} ${word}${count === 1 ? "" : "s"}`;
 }
 
-// "3 rows: 1 imported, 1 duplicate in file, 1 invalid email · 2 blank lines skipped"
+// "3 rows: 1 created, 1 duplicate in file, 1 invalid email · 2 blank lines skipped"
 export function summarizeOutcomes(
   summary: ImportOutcomeCount[],
   kind: ImportKind,

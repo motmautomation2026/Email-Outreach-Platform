@@ -22,6 +22,7 @@ from app.modules.campaigns.cc_recipients import (
     effective_cc_bcc,
     max_recipients_per_email,
 )
+from app.modules.campaigns.empty_variables import empty_variable_issues
 from app.modules.campaigns.mailbox_service import CampaignMailboxService
 from app.modules.campaigns.repository import CampaignRepository
 from app.modules.campaigns.scheduling import project_into_window
@@ -97,6 +98,7 @@ class PreflightService:
             lambda e, w: self._check_copies(context, campaign(), e, w),
             lambda e, w: self._check_recipient_caps(context, campaign(), e),
             lambda e, w: self._check_audience(context, campaign_id, e, w),
+            lambda e, w: self._check_empty_variables(context, campaign_id, w),
             lambda e, w: self._check_settings(campaign(), e),
             lambda e, w: self._check_compliance(context, e),
         ]
@@ -135,6 +137,8 @@ class PreflightService:
         if campaign["current_settings_id"] is not None:
             self._check_resume_window(context, campaign, errors)
         self._check_compliance(context, errors)
+        # Leads added or edited while paused may leave a variable blank.
+        self._check_empty_variables(context, campaign_id, warnings)
         if self.repo.count_unfinished_supplement_jobs(
             workspace_id=context.workspace_id, campaign_id=campaign_id
         ):
@@ -712,6 +716,16 @@ class PreflightService:
                     field_path="audience",
                 )
             )
+
+    def _check_empty_variables(
+        self,
+        context: WorkspaceContext,
+        campaign_id: UUID,
+        warnings: list[PreflightIssue],
+    ) -> None:
+        warnings.extend(
+            empty_variable_issues(self.session, context.workspace_id, campaign_id)
+        )
 
     def _check_settings(
         self, campaign: RowMapping, errors: list[PreflightIssue]

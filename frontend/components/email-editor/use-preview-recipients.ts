@@ -32,7 +32,7 @@ export function usePreviewRecipients({ workspaceId, campaignId, enabled, index }
     initialPageParam: null as number | null,
     getNextPageParam: (last) => last.next_cursor ?? undefined,
     enabled,
-    // Audience snapshots are fixed once captured; no need to refetch on focus.
+    // Opening the preview again loads the leads' current values; focus need not.
     refetchOnWindowFocus: false,
   });
 

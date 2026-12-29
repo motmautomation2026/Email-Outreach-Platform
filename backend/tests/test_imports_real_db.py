@@ -55,7 +55,9 @@ def _service(session) -> ImportService:
     return ImportService(session, settings=Settings.current(), storage=object())  # type: ignore[arg-type]
 
 
-def run_import(su, session_factory, w: World, kind: str, csv_text: str, *, batch_size: int):
+def run_import(
+    su, session_factory, w: World, kind: str, csv_text: str, *, batch_size: int, columns=None, existing=None, updated=None
+):
     settings = Settings.current()
     csv_text = decode_csv_bytes(csv_text.encode("utf-8"))  # as the worker reads the stored file
     total = parse_csv_preview(csv_text, settings=settings).total_rows
@@ -65,7 +67,10 @@ def run_import(su, session_factory, w: World, kind: str, csv_text: str, *, batch
         su, "import_jobs", id=job_id, workspace_id=w.ws, initiator_id=w.owner,
         storage_object_key=f"workspace/{w.ws}/imports/{job_id}.csv", storage_object_version="1",
         storage_object_digest="f" * 64, import_kind=kind,
-        mapping={"columns": {"email": "email", **({"first_name": "first_name"} if kind == "LEADS" else {})}},
+        mapping={
+            "columns": columns or {"email": "email", **({"first_name": "first_name"} if kind == "LEADS" else {})},
+            **({"existing_leads": existing} if existing else {}),
+        },
         status="PENDING", total_rows=total,
     )
     su.execute("SET session_replication_role = origin")
@@ -81,6 +86,8 @@ def run_import(su, session_factory, w: World, kind: str, csv_text: str, *, batch
                 workspace_id=w.ws, import_id=job_id, job=job, batch=batch, lease_owner="t"
             )
             session.commit()
+            if updated is not None:
+                updated.extend(service.updated_lead_ids)
         if finished:
             return job_id
     raise AssertionError("import never finished")
@@ -150,3 +157,73 @@ def test_every_row_has_one_result_with_a_reason_across_batches(su, session_facto
         ("ACCEPTED", None),
         ("DUPLICATE", "duplicate_in_file"),
     ]
+
+
+# ---------------------------------------------------------------------------
+# I-118: a re-import updates the leads that already exist
+# ---------------------------------------------------------------------------
+
+_NAMES = {"email": "email", "first_name": "First name", "company": "Company", "phone": "Phone", "experience_years": "Years"}
+_HEADER = "email,First name,Company,Phone,Years\n"
+
+
+def lead(su, w: World, email: str) -> tuple:
+    return su.execute(
+        "SELECT first_name, company, phone, experience_years, contact_revision FROM public.leads "
+        "WHERE workspace_id=%s AND canonical_address=%s",
+        [w.ws, email],
+    ).fetchone()
+
+
+def reasons(session_factory, w: World, job_id) -> list:
+    return [(r.status, r.validation_reason) for r in read_results(session_factory, w, job_id)[1].items]
+
+
+def test_reimport_fills_only_empty_fields_and_counts_updates(su, session_factory) -> None:
+    w = seed_world(su, running=False, enroll_first=False, members=0)
+    # The incident: imported without a first-name mapping, then again with it.
+    run_import(
+        su, session_factory, w, "LEADS", _HEADER + "a@x.com,Asha,Keep Ltd,,\nb@x.com,Ravi,,,\n", batch_size=10,
+        columns={"email": "email", "company": "Company"},
+    )
+    assert lead(su, w, "a@x.com")[:2] == (None, "Keep Ltd")
+
+    again = _HEADER + "a@x.com,Asha,Other Ltd,,7\nb@x.com,Ravi,,not a phone,\na@x.com,Second,,,\nnew@x.com,New,,,\n"
+    updated: list = []
+    job_id = run_import(
+        su, session_factory, w, "LEADS", again, batch_size=2, columns=_NAMES, existing="fill", updated=updated
+    )
+    assert reasons(session_factory, w, job_id) == [
+        ("DUPLICATE", "updated_existing"),
+        ("DUPLICATE", "updated_existing:phone_invalid_left_blank"),
+        ("DUPLICATE", "duplicate_in_file"),
+        ("ACCEPTED", None),
+    ]
+    assert lead(su, w, "a@x.com")[:4] == ("Asha", "Keep Ltd", None, 7)  # filled, never overwritten
+    assert lead(su, w, "b@x.com")[0] == "Ravi"
+    assert len(updated) == 2
+    summary = {(s.status, s.reason): s.count for s in read_results(session_factory, w, job_id)[1].summary}
+    assert summary[("DUPLICATE", "updated_existing")] == 2
+
+    # The same file once more changes nothing and says so.
+    revision = lead(su, w, "a@x.com")[4]
+    same = run_import(su, session_factory, w, "LEADS", again, batch_size=10, columns=_NAMES, existing="fill")
+    assert reasons(session_factory, w, same)[0] == ("DUPLICATE", "already_exists")
+    assert lead(su, w, "a@x.com")[4] == revision
+
+
+def test_overwrite_replaces_values_but_a_blank_cell_never_clears_one(su, session_factory) -> None:
+    w = seed_world(su, running=False, enroll_first=False, members=0)
+    run_import(su, session_factory, w, "LEADS", _HEADER + "a@x.com,Old,Keep Ltd,,3\n", batch_size=10, columns=_NAMES)
+    job_id = run_import(
+        su, session_factory, w, "LEADS", _HEADER + "a@x.com,New,,,\n", batch_size=10, columns=_NAMES, existing="overwrite"
+    )
+    assert reasons(session_factory, w, job_id) == [("DUPLICATE", "updated_existing")]
+    assert lead(su, w, "a@x.com")[:4] == ("New", "Keep Ltd", None, 3)
+
+
+def test_an_import_never_updates_another_workspaces_lead(su, session_factory) -> None:
+    mine, other = (seed_world(su, running=False, enroll_first=False, members=0) for _ in range(2))
+    run_import(su, session_factory, other, "LEADS", _HEADER + "a@x.com,,,,\n", batch_size=10, columns=_NAMES)
+    run_import(su, session_factory, mine, "LEADS", _HEADER + "a@x.com,Asha,,,\n", batch_size=10, columns=_NAMES, existing="overwrite")
+    assert lead(su, other, "a@x.com")[0] is None

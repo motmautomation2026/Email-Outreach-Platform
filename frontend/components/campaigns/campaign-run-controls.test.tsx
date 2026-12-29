@@ -159,6 +159,30 @@ describe("CampaignRunControls", () => {
     expect(toast).not.toHaveBeenCalled();
   });
 
+  it("asks before resuming with blank variables, and resumes only when accepted", async () => {
+    const user = userEvent.setup();
+    const message = "152 of 152 leads have no first name.";
+    api.resumeCampaign
+      .mockRejectedValueOnce(new ApiError(message, 409, "empty_variables_unconfirmed", "req-1"))
+      .mockResolvedValueOnce(campaign("RUNNING"));
+    renderControls("PAUSED");
+
+    await user.click(screen.getByRole("button", { name: "Resume campaign" }));
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", { name: "Resume campaign" }),
+    );
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(api.resumeCampaign).toHaveBeenLastCalledWith("ws-1", "camp-1", { expected_version: 7 });
+
+    await user.click(await screen.findByRole("button", { name: "Resume anyway" }));
+    await waitFor(() =>
+      expect(api.resumeCampaign).toHaveBeenLastCalledWith("ws-1", "camp-1", {
+        expected_version: 7,
+        confirm_empty_variables: true,
+      }),
+    );
+  });
+
   it("shows the server's message when pausing fails", async () => {
     const user = userEvent.setup();
     api.pauseCampaign.mockRejectedValue(

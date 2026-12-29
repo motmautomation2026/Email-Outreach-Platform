@@ -377,7 +377,7 @@ Initiator FK, immutable storage object key/version/digest, import kind LEADS/SUP
 
 ### import_row_results (T)
 
-Composite PK `(workspace_id,import_id,row_number)`; import FK, ACCEPTED/DUPLICATE/REJECTED status, lead/suppression FK as appropriate, safe validation reason and minimal redacted error artifact reference. Check positive row and result shape. Import/row PK handles resume and error paging. T-service, T-read authorized result. Row result and entity/list mutation commit together; replay never overwrites unrelated existing lead fields. Purge raw row/error details under retention while keeping summary/idempotency until replay impossible.
+Composite PK `(workspace_id,import_id,row_number)`; import FK, ACCEPTED/DUPLICATE/REJECTED status, lead/suppression FK as appropriate, safe validation reason and minimal redacted error artifact reference. Check positive row and result shape. Import/row PK handles resume and error paging. T-service, T-read authorized result. Row result and entity/list mutation commit together; a row that matches an existing lead writes only the mapped fields it gives a value for, and replaces an existing value only when the import was started with overwrite (I-118). Purge raw row/error details under retention while keeping summary/idempotency until replay impossible.
 
 ### notifications (T)
 

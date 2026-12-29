@@ -251,9 +251,7 @@ class TemplateService:
                 fallback = m.group(2)
                 # Same lookup the renderer uses, so aliases and custom.* /
                 # custom_fields.* resolve here exactly as they will when sent.
-                if fallback is None and not resolve_variable_value(
-                    var_name, None, render_context
-                ):
+                if not resolve_variable_value(var_name, fallback, render_context):
                     missing.add(var_name)
 
         # The send path's renderer and footer/pixel step; only the per-message

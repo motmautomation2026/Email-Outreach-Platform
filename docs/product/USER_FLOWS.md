@@ -863,7 +863,8 @@ preview and the results page, and the counts add up to the row count:
 
 ```text
 Imported            new lead (or suppression) created
-Already exists      matched an existing lead; it is not changed
+Updated             matched an existing lead and filled or replaced its values
+Already exists      matched an existing lead; nothing in the row changed it
 Duplicate in file   same email as an earlier row in the file
 Missing email       email cell empty
 Invalid email       not a valid address
@@ -872,8 +873,13 @@ Invalid value       e.g. a name over 200 characters (rejects that row only)
 
 Blank or whitespace-only lines are not rows: they are not numbered and are only
 reported as "blank lines skipped". The preview checks the file only, so a row it
-shows as ready can still end as "already exists". Import never updates an existing
-lead, and a suppressed address is still imported (suppression is enforced at send time).
+shows as ready can still end as "already exists". A suppressed address is still imported (suppression is
+enforced at send time).
+
+A row that matches an existing lead (I-118) fills the lead's empty fields. The import
+screen offers "Update existing leads: fill empty fields" (on) and "Overwrite existing
+values" (off); with both off the lead is left alone. An empty cell never clears a value.
+Emails that are not sent yet take the new values (ADR-0026 section 8).
 
 ## Retry Behavior
 

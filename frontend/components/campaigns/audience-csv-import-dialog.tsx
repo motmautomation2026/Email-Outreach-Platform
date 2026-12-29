@@ -19,7 +19,8 @@ import {
   selectAudience,
   selectSupplement,
 } from "@/lib/campaigns-api";
-import { getImport } from "@/lib/imports-api";
+import { updatedCount } from "@/lib/import-outcomes";
+import { getImport, listImportRowResults } from "@/lib/imports-api";
 import { createLeadList } from "@/lib/leads-api";
 import type { CampaignAudience, CampaignSupplement, ImportJob } from "@/types/domain";
 
@@ -229,9 +230,18 @@ export function AudienceCsvImportDialog({
       leadsSaved = true;
       // Only linked when there are skipped rows to explain.
       setImportId(finished.rejected_rows > 0 ? finished.id : null);
+      // How many of the leads that already existed were updated from the file.
+      const updated =
+        finished.duplicate_rows > 0
+          ? await listImportRowResults(workspaceId, finished.id, { limit: 1 })
+              .then((results) => updatedCount(results.summary))
+              .catch(() => 0) // only a detail of the message
+          : 0;
       const imported =
         `Imported ${finished.accepted_rows} new lead${finished.accepted_rows === 1 ? "" : "s"}` +
-        (finished.duplicate_rows > 0 ? ` (${finished.duplicate_rows} already existed)` : "") +
+        (finished.duplicate_rows > 0
+          ? ` (${finished.duplicate_rows} already existed${updated > 0 ? `, ${updated} updated` : ""})`
+          : "") +
         (finished.rejected_rows > 0
           ? `, ${finished.rejected_rows} row${finished.rejected_rows === 1 ? "" : "s"} skipped`
           : "") +

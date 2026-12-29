@@ -606,7 +606,11 @@ export async function abandonAudience(
 export async function activateCampaign(
   workspaceId: string,
   campaignId: string,
-  payload: { expected_version: number; start_at?: string | null },
+  payload: {
+    expected_version: number;
+    start_at?: string | null;
+    confirm_empty_variables?: boolean;
+  },
 ) {
   const path = workspacePath(workspaceId, `/campaigns/${campaignId}/activate`);
   return (
@@ -635,7 +639,11 @@ export async function pauseCampaign(
 export async function resumeCampaign(
   workspaceId: string,
   campaignId: string,
-  payload: { expected_version: number; include_completed?: boolean },
+  payload: {
+    expected_version: number;
+    include_completed?: boolean;
+    confirm_empty_variables?: boolean;
+  },
 ) {
   const path = workspacePath(workspaceId, `/campaigns/${campaignId}/resume`);
   return (
@@ -711,6 +719,12 @@ export async function updateCampaignLead(
 }
 
 /** Remove leads from a launched campaign: unsent emails are cancelled, leads are kept. */
+// Queued: the worker updates the unsent emails in the background.
+export async function refreshCampaignLeadData(workspaceId: string, campaignId: string) {
+  const path = workspacePath(workspaceId, `/campaigns/${campaignId}/leads/refresh`);
+  return (await apiRequest<{ queued: boolean }>(path, { method: "POST" })).data;
+}
+
 export async function removeCampaignLeads(
   workspaceId: string,
   campaignId: string,

@@ -17,9 +17,10 @@ from app.core.errors import AppError
 from app.core.permissions import has_permission
 from app.db.read_together import read_together
 from app.modules.analytics.metrics import ALL_TIME, read_counts
-from app.modules.campaigns.schemas import CampaignListStats
+from app.modules.campaigns.schemas import CampaignListStats, PreflightIssue
 from app.modules.leads.fields import PROFILE_FIELD_NAMES
 from app.modules.leads.service import LeadService
+from app.modules.personalization.version import CAMPAIGN_TYPE_STANDARD
 from app.modules.templates.variables import (
     VARIABLE_ALIASES,
     parse_and_validate_variables,
@@ -117,6 +118,10 @@ class CampaignLeadsSheetOut(BaseModel):
     editable: bool
     read_only_reason: str | None
     can_remove: bool
+    # "Refresh lead data" is offered (I-118).
+    can_refresh: bool = False
+    # Variables that are blank for leads still to be emailed.
+    empty_variables: list[PreflightIssue] = []
     columns: list[SheetColumn]
     sources: list[SheetSource]
     counts: SheetCounts
@@ -143,6 +148,10 @@ class CampaignLeadsRemoveIn(BaseModel):
     lead_ids: list[UUID] = Field(min_length=1, max_length=MAX_REMOVE)
 
 
+class CampaignLeadsRefreshOut(BaseModel):
+    queued: bool = True
+
+
 class CampaignLeadsRemoveOut(BaseModel):
     requested: int
     removing: int
@@ -165,7 +174,8 @@ auds AS (
     FROM campaign_audiences a JOIN c
       ON a.workspace_id = c.workspace_id AND a.campaign_id = c.id
     WHERE a.id = c.base_audience_id
-       OR (a.kind = 'SUPPLEMENT' AND a.status = 'READY'
+       -- to_jsonb: resuming reads this too, and must work before 0043 adds kind.
+       OR (pg_catalog.to_jsonb(a) ->> 'kind' = 'SUPPLEMENT' AND a.status = 'READY'
            AND c.activation_id IS NOT NULL
            AND EXISTS (SELECT 1 FROM campaign_planning_jobs j
                        WHERE j.workspace_id = a.workspace_id
@@ -437,16 +447,22 @@ class CampaignLeadsSheetService:
             """
         )
 
+        # Imported here: empty_variables reads this module's row query.
+        from app.modules.campaigns.empty_variables import empty_variable_issues
+
         def campaign_and_columns() -> tuple[Any, list[SheetColumn]]:
             row = self._campaign(context, campaign_id)
             return row, self._sequence_columns(context.workspace_id, row)
 
-        (campaign, columns), by_status, page, sources = read_together(
+        (campaign, columns), by_status, page, sources, empty = read_together(
             self.session,
             campaign_and_columns,
             lambda: self.session.execute(counts_sql, base_params).mappings().all(),
             lambda: self.session.execute(text(page_sql), params).mappings().all(),
             lambda: self.session.execute(sources_sql, base_params).mappings().all(),
+            lambda: empty_variable_issues(
+                self.session, context.workspace_id, campaign_id
+            ),
         )
         counts = SheetCounts()
         for row in by_status:
@@ -456,6 +472,12 @@ class CampaignLeadsSheetService:
         editable = campaign["status"] in EDITABLE_STATUSES and has_permission(
             context.role_code, "contacts.manage"
         )
+        live = campaign["activation_id"] is not None and campaign["status"] in (
+            "RUNNING",
+            "PAUSED",
+            "SCHEDULED",
+        )
+        may_execute = has_permission(context.role_code, "campaigns.execute")
         return CampaignLeadsSheetOut(
             campaign_status=campaign["status"],
             editable=editable,
@@ -466,9 +488,11 @@ class CampaignLeadsSheetService:
                 if campaign["status"] not in EDITABLE_STATUSES
                 else "You don't have permission to edit leads"
             ),
-            can_remove=campaign["activation_id"] is not None
-            and campaign["status"] in ("RUNNING", "PAUSED", "SCHEDULED")
-            and has_permission(context.role_code, "campaigns.execute"),
+            can_remove=live and may_execute,
+            can_refresh=live
+            and may_execute
+            and campaign["campaign_type"] == CAMPAIGN_TYPE_STANDARD,
+            empty_variables=empty,
             columns=columns,
             sources=[SheetSource(id=s["id"], name=s["name"]) for s in sources],
             counts=counts,
@@ -510,6 +534,51 @@ class CampaignLeadsSheetService:
         # the update; that edit still reaches follow-ups planned later. Lock the
         # campaign row if this ever matters.
         return LeadService(self.session).update_lead(context, lead_id, payload)
+
+    # --------------------------------------------------------------- refresh
+
+    def refresh_lead_data(
+        self, context: WorkspaceContext, campaign_id: UUID
+    ) -> CampaignLeadsRefreshOut:
+        """Queue "Refresh lead data" (I-118): the worker brings the emails that are
+        not sent yet up to date with the leads. Safe to repeat."""
+        campaign = self._campaign(context, campaign_id)
+        if campaign["activation_id"] is None or campaign["status"] not in (
+            "RUNNING",
+            "PAUSED",
+            "SCHEDULED",
+        ):
+            raise AppError(
+                "campaign_not_active",
+                "Lead data can be refreshed only in a launched, unfinished campaign.",
+                status_code=409,
+            )
+        if campaign["campaign_type"] != CAMPAIGN_TYPE_STANDARD:
+            raise AppError(
+                "campaign_type_unsupported",
+                "Personalized campaigns keep the lead data they were launched with.",
+                status_code=409,
+            )
+        record_user_audit(
+            self.session,
+            context,
+            action="campaign.lead_data_refresh_requested",
+            target_type="campaign",
+            target_id=campaign_id,
+        )
+        self.session.commit()
+        from app.services.task_dispatch import get_task_producer
+
+        get_task_producer().send_task(
+            "campaigns.refresh_lead_data",
+            kwargs={
+                "workspace_id": str(context.workspace_id),
+                "campaign_id": str(campaign_id),
+                "trigger": "manual",
+            },
+            queue="campaigns",
+        )
+        return CampaignLeadsRefreshOut()
 
     # ---------------------------------------------------------------- remove
 
@@ -598,7 +667,7 @@ class CampaignLeadsSheetService:
         row = (
             self.session.execute(
                 text(
-                    "SELECT id, status, activation_id,"
+                    "SELECT id, status, activation_id, campaign_type,"
                     " COALESCE(activated_sequence_id, draft_sequence_id) AS sequence_id"
                     " FROM campaigns WHERE workspace_id = :ws AND id = :cid"
                 ),

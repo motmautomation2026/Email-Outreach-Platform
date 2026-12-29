@@ -66,6 +66,21 @@ def strip_style_blocks(text: str) -> str:
     return "".join(pieces)
 
 
+def variables_without_fallback(*texts: str | None) -> set[str]:
+    """Lead variables used at least once without a fallback, by canonical name
+    ("company", "custom.<key>"): the ones a lead with no value leaves blank."""
+    names: set[str] = set()
+    for raw in texts:
+        for m in _PLACEHOLDER_RE.finditer(strip_style_blocks(raw or "")):
+            name = m.group(1).strip()
+            if m.group(2) or name == UNSUBSCRIBE_VARIABLE:
+                continue
+            if name.startswith("custom_fields."):
+                name = "custom." + name[len("custom_fields.") :]
+            names.add(VARIABLE_ALIASES.get(name, name))
+    return names
+
+
 def is_valid_variable_name(name: str) -> bool:
     """Check if variable name is a known standard field or valid custom field."""
     if name in STANDARD_VARIABLES:

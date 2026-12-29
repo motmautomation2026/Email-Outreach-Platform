@@ -25,6 +25,7 @@ import { ApiError } from "@/lib/api-client";
 import { leadDeletePhrase, summarizeLeadDelete } from "@/lib/bulk-summary";
 import {
   getCampaignLeadsSheet,
+  refreshCampaignLeadData,
   removeCampaignLeads,
   updateCampaignLead,
 } from "@/lib/campaigns-api";
@@ -492,6 +493,14 @@ export function CampaignLeadsSheet({
       toast(errorMessage(error), "error");
     },
   });
+  const refreshDataMutation = useMutation({
+    mutationFn: () => refreshCampaignLeadData(workspaceId, campaignId),
+    onSuccess: () =>
+      toast(
+        "Refreshing lead data. Emails that are not sent yet will use the current values; sent emails stay as they are.",
+      ),
+    onError: (error) => toast(errorMessage(error), "error"),
+  });
   const deletePreviewMutation = useMutation({
     mutationFn: () =>
       bulkDeleteLeads(workspaceId, { ids: selectedIds }, { dryRun: true }),
@@ -558,6 +567,18 @@ export function CampaignLeadsSheet({
             Every lead, what will happen to it, and its values in the emails.
           </p>
         </div>
+        {sheet?.can_refresh ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            loading={refreshDataMutation.isPending}
+            title="Use the leads' current values in every email that is not sent yet"
+            onClick={() => refreshDataMutation.mutate()}
+          >
+            Refresh lead data
+          </Button>
+        ) : null}
       </div>
 
       <SegmentedControl<View>
@@ -585,6 +606,15 @@ export function CampaignLeadsSheet({
           </span>
         </Alert>
       ) : null}
+
+      {(sheet?.empty_variables ?? []).map((issue) => (
+        <Alert
+          key={issue.message}
+          variant={issue.requires_confirmation ? "error" : "warning"}
+        >
+          {issue.message}
+        </Alert>
+      ))}
 
       {sheet && !sheet.editable && sheet.read_only_reason ? (
         <Alert variant="info">{sheet.read_only_reason}</Alert>

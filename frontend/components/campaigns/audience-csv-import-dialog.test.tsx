@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({
   getCommittedAudience: vi.fn(),
   selectAudience: vi.fn(),
   getImport: vi.fn(),
+  listImportRowResults: vi.fn(),
   createLeadList: vi.fn(),
   selectSupplement: vi.fn(),
   listSupplements: vi.fn(),
@@ -23,7 +24,10 @@ vi.mock("@/lib/campaigns-api", () => ({
   listSupplements: api.listSupplements,
   enrollSupplement: api.enrollSupplement,
 }));
-vi.mock("@/lib/imports-api", () => ({ getImport: api.getImport }));
+vi.mock("@/lib/imports-api", () => ({
+  getImport: api.getImport,
+  listImportRowResults: api.listImportRowResults,
+}));
 vi.mock("@/lib/leads-api", () => ({ createLeadList: api.createLeadList }));
 
 // The wizard itself is covered by its own tests; here it just finishes an import.
@@ -70,6 +74,9 @@ const READY_AUDIENCE = {
 
 function arrange() {
   api.createLeadList.mockResolvedValue({ id: "new-list" });
+  api.listImportRowResults.mockResolvedValue({
+    summary: [{ status: "DUPLICATE", reason: "updated_existing", count: 1 }],
+  });
   api.getCommittedAudience.mockResolvedValue({
     id: "audience-1",
     status: "READY",
@@ -105,6 +112,7 @@ describe("AudienceCsvImportDialog", () => {
     await userEvent.setup().click(screen.getByRole("button", { name: "finish import" }));
 
     await screen.findByText(/campaign audience now has 5 eligible leads/i);
+    expect(screen.getByText(/1 already existed, 1 updated/)).toBeTruthy();
     expect(api.createLeadList).toHaveBeenCalledWith(
       "ws-1",
       expect.stringContaining("Spring outreach - CSV import"),
@@ -186,7 +194,7 @@ describe("AudienceCsvImportDialog", () => {
         .setup({ advanceTimers: vi.advanceTimersByTime })
         .click(screen.getByRole("button", { name: "finish import" }));
 
-      expect(await screen.findByText(/Imported 2 new leads \(1 already existed\), 1 row skipped/)).toBeTruthy();
+      expect(await screen.findByText(/Imported 2 new leads \(1 already existed, 1 updated\), 1 row skipped/)).toBeTruthy();
       expect(screen.getByText("1 lead added to the campaign.")).toBeTruthy();
       expect(screen.getByText(/Not added: 1 already in this campaign/)).toBeTruthy();
       expect(screen.getByText(/1 deleted, archived or unsubscribed after they were checked/)).toBeTruthy();

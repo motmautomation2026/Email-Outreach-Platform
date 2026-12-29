@@ -73,7 +73,7 @@ describe("ImportDetailPageClient", () => {
     renderPage();
 
     expect(await screen.findByTestId("import-results-summary")).toHaveTextContent(
-      "4 rows: 1 imported, 1 already existed, 1 duplicate in file, 1 invalid email · 2 blank lines skipped",
+      "4 rows: 1 created, 1 unchanged (already existed), 1 duplicate in file, 1 invalid email · 2 blank lines skipped",
     );
     const rows = within(screen.getByRole("table")).getAllByRole("row").slice(1);
     expect(rows).toHaveLength(4);
@@ -81,8 +81,33 @@ describe("ImportDetailPageClient", () => {
     expect(rows[0]).toHaveTextContent("New lead created");
     expect(rows[1]).toHaveTextContent("Duplicate in file");
     expect(rows[2]).toHaveTextContent("Already exists");
-    expect(rows[2]).toHaveTextContent(/it was not changed/i);
+    expect(rows[2]).toHaveTextContent(/nothing in this row changed it/i);
     expect(rows[3]).toHaveTextContent("Invalid email");
+  });
+
+  it("reports created, updated and unchanged leads", async () => {
+    getImport.mockResolvedValue(job({ accepted_rows: 1, duplicate_rows: 151, rejected_rows: 0 }));
+    listImportRowResults.mockResolvedValue({
+      items: [
+        { row_number: 1, status: "DUPLICATE", lead_id: "l-1", suppression_id: null, validation_reason: "updated_existing:phone_invalid_left_blank" },
+      ],
+      next_cursor: null,
+      summary: [
+        { status: "ACCEPTED", reason: null, count: 1 },
+        { status: "DUPLICATE", reason: "updated_existing", count: 149 },
+        { status: "DUPLICATE", reason: "already_exists", count: 2 },
+      ],
+    });
+    renderPage();
+
+    expect(await screen.findByTestId("import-results-summary")).toHaveTextContent(
+      "152 rows: 1 created, 149 updated, 2 unchanged (already existed)",
+    );
+    expect(screen.getByText("Created / Updated").nextSibling).toHaveTextContent("1 / 149");
+    expect(screen.getByText("Unchanged duplicates / Rejected").nextSibling).toHaveTextContent("2 / 0");
+    const row = within(screen.getByRole("table")).getAllByRole("row")[1];
+    expect(row).toHaveTextContent("Updated");
+    expect(row).toHaveTextContent("phone number not valid, left blank");
   });
 
   it("explains rows recorded before duplicate reasons existed, and other reasons", async () => {
@@ -104,7 +129,7 @@ describe("ImportDetailPageClient", () => {
     renderPage();
 
     expect(await screen.findByTestId("import-results-summary")).toHaveTextContent(
-      "3 rows: 1 imported, 1 duplicate, 1 invalid value",
+      "3 rows: 1 created, 1 duplicate, 1 invalid value",
     );
     const rows = within(screen.getByRole("table")).getAllByRole("row").slice(1);
     expect(rows[0]).toHaveTextContent(/already exists or appears earlier/i);

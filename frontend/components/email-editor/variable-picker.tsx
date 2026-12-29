@@ -67,6 +67,11 @@ export function VariablePicker({ onInsert, label = "Insert variable", disabled, 
                 placeholder="e.g. there"
                 className="mt-1 h-8 w-full rounded-md border border-slate-200 px-2 text-sm"
               />
+              <span className="mt-1 block font-normal text-slate-500">
+                Used when a lead has no value: {"{{first_name|there}}"} turns
+                &ldquo;Dear {"{{first_name}}"},&rdquo; into &ldquo;Dear there,&rdquo;. Without
+                one the variable is left blank, and you are warned before launch.
+              </span>
             </label>
             {TEMPLATE_VARIABLE_GROUPS.map((group) => (
               <div key={group.label}>

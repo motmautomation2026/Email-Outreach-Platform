@@ -68,6 +68,7 @@ def _process(
         row_number=1,
         row=dict(row),
         seen_ids=set() if seen_ids is None else seen_ids,
+        existing_leads="skip",  # fill and overwrite: test_imports_real_db.py
     )
     return outcome, repo
 

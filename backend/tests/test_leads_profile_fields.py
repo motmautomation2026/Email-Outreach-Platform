@@ -5,6 +5,7 @@ import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -269,6 +270,10 @@ def _service() -> tuple[LeadService, _RecordingRepo]:
     service = LeadService.__new__(LeadService)
     repo = _RecordingRepo()
     service.repo = repo  # type: ignore[assignment]
+    # No live campaign uses the lead, so no refresh is queued (I-118).
+    service.session = SimpleNamespace(
+        execute=lambda *_a, **_k: SimpleNamespace(first=lambda: None)
+    )  # type: ignore[assignment]
     return service, repo
 
 

@@ -137,7 +137,7 @@ class TestTemplateRendering:
             context_data=context,
         )
         assert subj == "Hello "
-        assert body == "<p>Hello !</p>"
+        assert body == "<p>Hello!</p>"  # no gap before punctuation (I-118)
 
     def test_html_escaping_in_rendered_body(self) -> None:
         context = {

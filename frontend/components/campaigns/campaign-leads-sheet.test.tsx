@@ -7,6 +7,7 @@ const api = vi.hoisted(() => ({
   getCampaignLeadsSheet: vi.fn(),
   updateCampaignLead: vi.fn(),
   removeCampaignLeads: vi.fn(),
+  refreshCampaignLeadData: vi.fn(),
 }));
 vi.mock("@/lib/campaigns-api", () => api);
 
@@ -93,6 +94,28 @@ describe("CampaignLeadsSheet", () => {
       expected_version: 3,
     });
     expect(await screen.findByText("NewCo")).toBeInTheDocument();
+  });
+
+  it("shows which variables are blank and refreshes lead data on request", async () => {
+    const user = userEvent.setup();
+    const message = "152 of 152 leads have no first name.";
+    api.getCampaignLeadsSheet.mockResolvedValue(
+      sheet({
+        can_refresh: true,
+        empty_variables: [
+          { code: "variable_empty", message, field_path: "audience", requires_confirmation: true },
+        ],
+      }),
+    );
+    api.refreshCampaignLeadData.mockResolvedValue({ queued: true });
+    renderSheet();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    await user.click(screen.getByRole("button", { name: "Refresh lead data" }));
+    expect(api.refreshCampaignLeadData).toHaveBeenCalledWith("ws-1", "camp-1");
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(expect.stringMatching(/not sent yet will use the current/)),
+    );
   });
 
   it("edits a custom field by sending the whole custom_fields object", async () => {

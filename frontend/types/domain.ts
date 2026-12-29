@@ -153,6 +153,9 @@ export type ImportStatus =
   | "COMPLETED"
   | "COMPLETED_WITH_ERRORS"
   | "FAILED";
+// What a row does to a lead that already exists: fill its empty fields, also replace
+// its values, or leave it alone.
+export type ExistingLeads = "fill" | "overwrite" | "skip";
 export type ImportRowStatus = "ACCEPTED" | "DUPLICATE" | "REJECTED";
 
 export type ImportJob = {
@@ -160,7 +163,12 @@ export type ImportJob = {
   workspace_id: string;
   initiator_id: string;
   import_kind: ImportKind;
-  mapping: { blank_lines_skipped?: number; source_filename?: string; [key: string]: unknown };
+  mapping: {
+    blank_lines_skipped?: number;
+    source_filename?: string;
+    existing_leads?: ExistingLeads;
+    [key: string]: unknown;
+  };
   list_id: string | null;
   status: ImportStatus;
   total_rows: number | null;
@@ -235,6 +243,7 @@ export type ImportCreateIn = {
     source_filename?: string | null;
   };
   list_id?: string | null;
+  existing_leads?: ExistingLeads;
 };
 
 // --- Suppression ---
@@ -855,6 +864,8 @@ export type PreflightIssue = {
   code: string;
   message: string;
   field_path: string | null;
+  // The user must confirm this warning before launching or resuming.
+  requires_confirmation?: boolean;
 };
 
 export type PreflightResult = {
@@ -1314,6 +1325,9 @@ export type CampaignLeadsSheet = {
   editable: boolean;
   read_only_reason: string | null;
   can_remove: boolean;
+  can_refresh?: boolean;
+  // Variables that are blank for leads still to be emailed.
+  empty_variables?: PreflightIssue[];
   columns: { key: string; label: string }[];
   sources: { id: string; name: string }[];
   counts: {

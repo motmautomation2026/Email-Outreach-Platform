@@ -36,6 +36,7 @@ from app.modules.leads.normalization import (
 )
 from app.modules.leads.pagination import decode_cursor, encode_cursor, normalize_limit
 from app.schemas.imports import (
+    ExistingLeads,
     ImportCreateIn,
     ImportJobOut,
     ImportJobPage,
@@ -149,6 +150,8 @@ class ImportService:
         self.repo = ImportRepository(session)
         self.settings = settings or Settings.current()
         self.storage = storage or SupabaseStorageClient(self.settings)
+        # Existing leads the last batch changed: their unsent emails need a refresh.
+        self.updated_lead_ids: list[UUID] = []
 
     # -- API-facing: upload / confirm / read -------------------------------
 
@@ -223,6 +226,8 @@ class ImportService:
             # Kept with the job so the results page can account for every line.
             "blank_lines_skipped": preview.blank_lines_skipped,
         }
+        if payload.import_kind == "LEADS":
+            mapping_json["existing_leads"] = payload.existing_leads
         if source_filename is not None:
             mapping_json["source_filename"] = source_filename
 
@@ -433,6 +438,9 @@ class ImportService:
         Returns True once the job has reached a terminal state.
         """
         mapping_columns: dict[str, str] = dict(job["mapping"].get("columns", {}))
+        # Absent on a job confirmed before I-118: that job promised "not changed".
+        existing_leads: ExistingLeads = job["mapping"].get("existing_leads", "skip")
+        self.updated_lead_ids = []
         accepted = duplicate = rejected = 0
         last_row_number = job["row_cursor"]
         seen_ids: set[UUID] = set()
@@ -452,6 +460,7 @@ class ImportService:
                 row_number=row_number,
                 row=row,
                 seen_ids=seen_ids,
+                existing_leads=existing_leads,
             )
             if outcome == "ACCEPTED":
                 accepted += 1
@@ -505,6 +514,7 @@ class ImportService:
         row_number: int,
         row: dict[str, str],
         seen_ids: set[UUID],
+        existing_leads: ExistingLeads,
     ) -> str:
         """Write exactly one import_row_results row for this CSV row.
 
@@ -561,9 +571,25 @@ class ImportService:
                     actor_id=initiator_id,
                 )
             status, reason = _record_outcome(lead_id, was_new, seen_ids)
-            # An existing lead is never updated by import, so dropped values only
-            # matter (and are only reported) when this row created the lead.
-            warning = dropped if dropped and was_new else reason
+            # A repeated email in the file is counted once, so only its first row
+            # may change the lead.
+            updated = (
+                reason == "already_exists"
+                and existing_leads != "skip"
+                and self.repo.update_existing_lead(
+                    workspace_id=workspace_id,
+                    lead_id=lead_id,
+                    values={**names, **profile},
+                    overwrite=existing_leads == "overwrite",
+                )
+            )
+            if updated:
+                self.updated_lead_ids.append(lead_id)
+                reason = "updated_existing"
+            # Dropped values only matter when this row created or changed the lead.
+            warning = reason
+            if dropped and (was_new or updated):
+                warning = f"{reason}:{dropped}" if reason else dropped
             self.repo.insert_row_result(
                 workspace_id=workspace_id,
                 import_id=import_id,

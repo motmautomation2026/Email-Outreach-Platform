@@ -14,6 +14,7 @@ from app.core.errors import AppError
 from app.db.context import set_transaction_context
 from app.db.session import SessionLocal
 from app.modules.campaigns.cc_recipients import recipients_for_message
+from app.modules.campaigns.lead_refresh import REFRESH_TASK, LeadRefreshService
 from app.modules.campaigns.mailbox_assignment import assign_mailbox_for_recipient
 from app.modules.campaigns.message_rendering import render_step_content
 from app.modules.campaigns.pacing import DuePlanner, MailboxPacing, pacing_from_policies
@@ -1396,4 +1397,103 @@ def remove_leads(
         len(lead_ids),
         counts["enrollments_stopped"],
         counts["messages_skipped"],
+    )
+
+
+@celery_app.task(name=REFRESH_TASK, queue="campaigns", bind=True, max_retries=None)
+def refresh_lead_data(
+    self: Any,
+    workspace_id: str,
+    campaign_id: str | None = None,
+    lead_ids: list[str] | None = None,
+    trigger: str = "manual",
+    after_enrollment_id: str | None = None,
+    leads_refreshed: int = 0,
+    emails_updated: int = 0,
+    transient_attempt: int = 0,
+) -> None:
+    """Bring unsent emails up to date with their leads (I-118, ADR-0026 §8): one
+    bounded chunk of a campaign, for all its leads or only `lead_ids`. Without a
+    campaign, one task per live campaign of those leads. Idempotent. The totals travel
+    with the re-queues, so a run writes one audit event, and none if nothing changed."""
+    ws_uuid = UUID(workspace_id)
+    kwargs: dict[str, Any] = {
+        "workspace_id": workspace_id,
+        "campaign_id": campaign_id,
+        "lead_ids": lead_ids,
+        "trigger": trigger,
+        "after_enrollment_id": after_enrollment_id,
+        "leads_refreshed": leads_refreshed,
+        "emails_updated": emails_updated,
+    }
+    with SessionLocal() as session:
+        set_transaction_context(session, workspace_id=ws_uuid)
+        repo = CampaignWorkerRepository(session)
+        try:
+            if campaign_id is None:
+                live = repo.live_campaigns_of_leads(
+                    workspace_id=ws_uuid, lead_ids=lead_ids or []
+                )
+                session.rollback()
+                for found in live:
+                    celery_app.send_task(
+                        REFRESH_TASK,
+                        kwargs={
+                            "workspace_id": workspace_id,
+                            "campaign_id": found,
+                            "lead_ids": lead_ids,
+                            "trigger": trigger,
+                        },
+                        queue="campaigns",
+                    )
+                return
+            campaign_uuid = UUID(campaign_id)
+            summary = LeadRefreshService(repo).refresh_batch(
+                workspace_id=ws_uuid,
+                campaign_id=campaign_uuid,
+                limit=BATCH_SIZE,
+                lead_ids=lead_ids,
+                after_id=UUID(after_enrollment_id) if after_enrollment_id else None,
+            )
+            leads_refreshed += summary.leads_refreshed
+            emails_updated += summary.emails_updated
+            finished = summary.fetched < BATCH_SIZE
+            if finished and (leads_refreshed or emails_updated):
+                repo.record_lead_refresh(
+                    workspace_id=ws_uuid,
+                    campaign_id=campaign_uuid,
+                    trigger=trigger,
+                    leads_refreshed=leads_refreshed,
+                    emails_updated=emails_updated,
+                )
+            session.commit()
+        except Exception as exc:
+            session.rollback()
+            if should_retry(exc, transient_attempt):
+                raise self.retry(
+                    kwargs={**kwargs, "transient_attempt": transient_attempt + 1},
+                    countdown=retry_countdown(transient_attempt),
+                    max_retries=self.request.retries + 1,
+                ) from exc
+            raise
+    if not finished:
+        raise self.retry(
+            kwargs={
+                **kwargs,
+                "after_enrollment_id": str(summary.last_id),
+                "leads_refreshed": leads_refreshed,
+                "emails_updated": emails_updated,
+            },
+            countdown=1,
+            max_retries=self.request.retries + 1,
+        )
+    # Counts only: never recipient data or content.
+    logger.info(
+        "CAMPAIGN_LEAD_DATA_REFRESHED workspace=%s campaign=%s trigger=%s leads=%d "
+        "emails=%d",
+        workspace_id,
+        campaign_id,
+        trigger,
+        leads_refreshed,
+        emails_updated,
     )

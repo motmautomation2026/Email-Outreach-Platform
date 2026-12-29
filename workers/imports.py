@@ -22,6 +22,25 @@ BATCH_SIZE = 500
 _WORKER_ROLE = "app_worker_general"
 
 
+def _refresh_unsent_emails(workspace_id: str, lead_ids: list[UUID]) -> None:
+    """The leads are saved: a lost publish must not fail the import. "Refresh lead
+    data" on the campaign, or a resume, does the same work later."""
+    if not lead_ids:
+        return
+    try:
+        celery_app.send_task(
+            "campaigns.refresh_lead_data",
+            kwargs={
+                "workspace_id": workspace_id,
+                "lead_ids": [str(i) for i in lead_ids],
+                "trigger": "lead_change",
+            },
+            queue="campaigns",
+        )
+    except Exception:
+        logger.exception("LEAD_REFRESH_DISPATCH_FAILED leads=%d", len(lead_ids))
+
+
 @celery_app.task(name="imports.process_chunk", queue="imports", bind=True, max_retries=3)
 def process_chunk(self: Any, workspace_id: str, import_id: str) -> None:
     """One bounded chunk of a CSV import, claimed via a lease so a duplicate or
@@ -81,6 +100,7 @@ def process_chunk(self: Any, workspace_id: str, import_id: str) -> None:
                 lease_owner=lease_owner,
             )
             session.commit()
+            _refresh_unsent_emails(workspace_id, service.updated_lead_ids)
 
             if not finished:
                 logger.info(

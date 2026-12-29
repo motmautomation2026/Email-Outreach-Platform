@@ -182,7 +182,11 @@ class StepTestSendService:
                 raise AppError(
                     "not_found", "Prospect not found in this campaign", status_code=404
                 )
-            variables = dict(member["frozen_variables"] or {})
+            [variables] = self.repo.preview_variables(
+                workspace_id=context.workspace_id,
+                campaign_type=campaign["campaign_type"],
+                members=[member],
+            )
         else:
             variables = dict(DEFAULT_SAMPLE_DATA)
 

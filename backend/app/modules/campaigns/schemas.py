@@ -291,8 +291,8 @@ class PreviewRecipientOut(BaseModel):
     first_name: str | None = None
     last_name: str | None = None
     company: str | None = None
-    # Exactly what the message will render with (the captured snapshot), so the
-    # preview never disagrees with what is sent.
+    # What the lead's next email renders with, so the preview never disagrees with
+    # what is sent.
     variables: dict[str, Any]
 
 
@@ -497,6 +497,8 @@ class PreflightIssue(BaseModel):
     code: str
     message: str
     field_path: str | None = None
+    # A warning the user must confirm before launching or resuming (I-118).
+    requires_confirmation: bool = False
 
 
 class PreflightResult(BaseModel):
@@ -527,6 +529,9 @@ class CampaignReviewOut(BaseModel):
 class ActivateIn(BaseModel):
     expected_version: int = Field(ge=1)
     start_at: datetime | None = None
+    # The user accepts emails with blank variables (PreflightIssue
+    # .requires_confirmation).
+    confirm_empty_variables: bool = False
 
 
 class PauseIn(BaseModel):
@@ -539,6 +544,7 @@ class ResumeIn(BaseModel):
     # campaign was paused (ADR-0020). Off unless the user asks: a finished lead is never
     # contacted again by surprise.
     include_completed: bool = False
+    confirm_empty_variables: bool = False  # as in ActivateIn
 
 
 class PlanningJobStatusOut(BaseModel):

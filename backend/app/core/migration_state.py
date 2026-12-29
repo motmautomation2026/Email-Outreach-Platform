@@ -454,6 +454,13 @@ MIGRATIONS: tuple[Migration, ...] = (
         "the dashboard cannot show or warn about last sync times, and the inbox "
         "cannot show its sync status",
     ),
+    Migration(
+        62,
+        "lead data refresh",
+        (function_mentions("app_guard_message_snapshot()", "app.lead_refresh"),),
+        "WARN",
+        "changed lead data reaches unsent emails only after a pause and resume",
+    ),
 )
 
 # Functions whose owner matters (SECURITY DEFINER bodies run with their owner's rights).

@@ -66,6 +66,16 @@ Every 5 minutes the scheduler (read-only, as for lost-job recovery) lists planni
 - **Upload CSV on a paused campaign** reuses the import wizard and mapping, saves the file as a new lead list, then runs the same steps as "Add leads" from a list (ADR-0020 supplement: check, enroll, prepare). The result shows imported / already existed / skipped rows (with a link to the import for the reasons) and added / not added with reasons. A draft keeps the existing import-into-audience flow.
 - **Planning banner reason.** The stored reason is the most recently failed job's (`ORDER BY updated_at DESC`), not the oldest. After Retry the old reason is hidden ("Retrying… the previous error is cleared"); the banner returns when nothing failed or a different reason is reported. Known limit: if the same error recurs, the banner stays on "Retrying…" until the page is reloaded (there is no per-failure timestamp in the API).
 
+### 8. Changed lead data reaches unsent emails, and empty variables are caught (I-118)
+
+A campaign was launched with 152 leads without a first name; re-importing the names changed nothing and nine emails went out as "Dear ,".
+
+- **Import updates existing leads**: a row that matches a lead fills its empty fields by default (`existing_leads`: `fill`, `overwrite` or `skip`, stored with the job). An empty cell never clears a value. Jobs confirmed before this change keep the "not changed" they were promised.
+- **Refresh lead data** (`POST /campaigns/{id}/leads/refresh`, `campaigns.execute`; `campaigns.refresh_lead_data`), also queued after a lead edit or an import that updated leads: each ACTIVE enrollment of a SCHEDULED, RUNNING or PAUSED standard campaign takes the lead's current values, and its emails that are unclaimed and were never offered to a provider are rendered again. Send times, generation, campaign status, sent and claimed emails do not change. Erased leads are skipped; the enrollment is locked, so a concurrent erasure redacts last. One `campaign.lead_data_refreshed` audit event per run that changed something, plus `campaign.lead_data_refresh_requested` with the user for the button. Personalized campaigns keep the captured values, as in section 6.
+- **Migration 0062** adds this as a second, equally narrow way into the re-render exemption of `app_guard_message_snapshot`. Without it the values are refreshed and the emails follow at the next resume.
+- **Empty variables**: preflight, resume and the leads sheet count the leads for whom a variable used without a fallback is empty, among leads that still get an email using it. From 50% the launch or resume is refused (`empty_variables_unconfirmed`) until it is repeated with `confirm_empty_variables`. If it is accepted, the space before punctuation is closed ("Dear," never "Dear ,").
+- **Preview** (and test emails) use the lead's current values, which is what the next email renders with.
+
 ## Alternatives considered
 
 - **Clamp `processed_count` to `total_count`**: hides the next unit mismatch instead of fixing it.

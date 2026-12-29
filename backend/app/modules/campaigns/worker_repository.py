@@ -11,6 +11,7 @@ from sqlalchemy import RowMapping, text
 from sqlalchemy.orm import Session
 
 from app.modules.campaigns.cc_recipients import max_recipients_per_email
+from app.modules.campaigns.lead_refresh import LIVE_CAMPAIGNS_OF_LEADS_SQL
 from app.modules.leads.fields import PROFILE_FIELD_NAMES
 from app.modules.templates.rendering import build_lead_render_context
 
@@ -19,6 +20,48 @@ logger = logging.getLogger(__name__)
 # The enrollment snapshot CHECK allows 16384 bytes before 0022 and 32768 after;
 # a refresh stays under the lower one so it never depends on 0022.
 SNAPSHOT_REFRESH_MAX_BYTES = 16384
+
+# A message that is not sent yet, with everything ReconcileService needs to render it
+# again. Callers add their own filter, order, limit and row lock.
+_UNSENT_MESSAGE_SQL = """
+    SELECT m.id, m.status, m.due_at, m.anchor_at, m.next_retry_at,
+           m.mailbox_id, m.step_id, m.schedule_generation,
+           m.enrollment_id,
+           m.content_digest, m.renderer_version, m.rfc_message_id,
+           m.dispatch_origin, m.content_subject,
+           m.content_body_html, m.cc_addresses, m.bcc_addresses,
+           m.frozen_destination,
+           m.frozen_sender_address AS sender_address,
+           e.frozen_variables,
+           ss.email_subject, ss.email_body_html, ss.email_preheader,
+           ss.email_editor_mode,
+           ss.email_same_thread,
+           c.email_cc AS campaign_cc, c.email_bcc AS campaign_bcc,
+           ss.email_cc_mode, ss.email_cc AS step_cc,
+           ss.email_bcc AS step_bcc,
+           pm.cc_addresses AS parent_cc,
+           EXISTS (
+               SELECT 1 FROM message_attempts a
+               WHERE a.workspace_id = m.workspace_id
+                 AND a.message_id = m.id
+                 AND a.evidence_state IN
+                     ('PREPARED', 'ACCEPTED', 'UNKNOWN')
+           ) AS has_live_attempt
+    FROM messages m
+    JOIN campaign_enrollments e
+      ON e.workspace_id = m.workspace_id AND e.id = m.enrollment_id
+    JOIN sequence_steps ss
+      ON ss.workspace_id = m.workspace_id AND ss.id = m.step_id
+    JOIN campaigns c
+      ON c.workspace_id = m.workspace_id AND c.id = m.campaign_id
+    LEFT JOIN messages pm
+      ON pm.workspace_id = m.workspace_id
+     AND pm.id = m.reply_to_message_id
+    WHERE m.workspace_id = :workspace_id
+      AND m.campaign_id = :campaign_id
+      AND m.purpose = 'CAMPAIGN'
+      AND m.status IN ('SCHEDULED', 'RETRY_SCHEDULED')
+"""
 
 
 def _safe_set_role(session: Session, role_name: str) -> None:
@@ -738,6 +781,7 @@ class CampaignWorkerRepository:
                     WHERE e.workspace_id = :workspace_id
                       AND e.id = ANY(CAST(:ids AS uuid[]))
                       AND l.contact_revision > am.contact_revision
+                      AND l.erased_at IS NULL
                     """  # noqa: S608 -- profile_columns are fixed column names
                 ),
                 {
@@ -777,6 +821,194 @@ class CampaignWorkerRepository:
             )
             refreshed[str(row["enrollment_id"])] = fresh
         return refreshed
+
+    def lead_refresh_type(self, *, workspace_id: UUID, campaign_id: UUID) -> str | None:
+        """The campaign's type while its unsent emails may still be refreshed
+        (I-118): activated and not finished or archived. Else None."""
+        _safe_set_role(self.session, "app_worker_general")
+        return self.session.execute(
+            text(
+                """
+                SELECT campaign_type FROM campaigns
+                WHERE workspace_id = :workspace_id AND id = :campaign_id
+                  AND status IN ('SCHEDULED', 'RUNNING', 'PAUSED')
+                  AND activation_id IS NOT NULL
+                """
+            ),
+            {"workspace_id": str(workspace_id), "campaign_id": str(campaign_id)},
+        ).scalar()
+
+    def lead_refresh_guard_ready(self) -> bool:
+        """Whether migration 0062 lets a lead refresh rewrite an unsent email."""
+        return bool(
+            self.session.execute(
+                text(
+                    "SELECT pg_catalog.strpos(p.prosrc, 'app.lead_refresh') > 0"
+                    " FROM pg_catalog.pg_proc p WHERE p.oid ="
+                    " pg_catalog.to_regprocedure('public.app_guard_message_snapshot()')"
+                )
+            ).scalar()
+        )
+
+    def live_campaigns_of_leads(
+        self, *, workspace_id: UUID, lead_ids: Sequence[str]
+    ) -> list[str]:
+        _safe_set_role(self.session, "app_worker_general")
+        return [
+            str(r)
+            for r in self.session.execute(
+                text(LIVE_CAMPAIGNS_OF_LEADS_SQL),
+                {"workspace_id": str(workspace_id), "lead_ids": list(lead_ids)},
+            ).scalars()
+        ]
+
+    def lock_enrollments_for_lead_refresh(
+        self,
+        *,
+        workspace_id: UUID,
+        campaign_id: UUID,
+        lead_ids: Sequence[str] | None,
+        after_id: UUID | None,
+        limit: int,
+    ) -> list[str]:
+        """The next ACTIVE enrollments of leads that are not erased. Locked, so an
+        erasure running at the same time either finished (the enrollment is no longer
+        ACTIVE) or waits and redacts what the refresh wrote."""
+        _safe_set_role(self.session, "app_worker_general")
+        return [
+            str(r)
+            for r in self.session.execute(
+                text(
+                    """
+                    SELECT e.id
+                    FROM campaign_enrollments e
+                    JOIN leads l
+                      ON l.workspace_id = e.workspace_id AND l.id = e.lead_id
+                    WHERE e.workspace_id = :workspace_id
+                      AND e.campaign_id = :campaign_id
+                      AND e.state = 'ACTIVE' AND l.erased_at IS NULL
+                      AND (CAST(:lead_ids AS uuid[]) IS NULL
+                           OR e.lead_id = ANY(CAST(:lead_ids AS uuid[])))
+                      AND (CAST(:after_id AS uuid) IS NULL
+                           OR e.id > CAST(:after_id AS uuid))
+                    ORDER BY e.id
+                    LIMIT :limit
+                    FOR UPDATE OF e
+                    """
+                ),
+                {
+                    "workspace_id": str(workspace_id),
+                    "campaign_id": str(campaign_id),
+                    "lead_ids": list(lead_ids) if lead_ids is not None else None,
+                    "after_id": str(after_id) if after_id else None,
+                    "limit": limit,
+                },
+            ).scalars()
+        ]
+
+    def fetch_unsent_messages(
+        self, *, workspace_id: UUID, campaign_id: UUID, enrollment_ids: Sequence[str]
+    ) -> list[RowMapping]:
+        """The rendered, unclaimed emails of these enrollments. SKIP LOCKED: a row
+        another worker holds is being claimed, or is rendered by that worker."""
+        _safe_set_role(self.session, "app_worker_general")
+        return list(
+            self.session.execute(
+                text(
+                    _UNSENT_MESSAGE_SQL
+                    + """
+                      AND m.enrollment_id = ANY(CAST(:enrollment_ids AS uuid[]))
+                    ORDER BY m.id
+                    FOR UPDATE OF m SKIP LOCKED
+                    """
+                ),
+                {
+                    "workspace_id": str(workspace_id),
+                    "campaign_id": str(campaign_id),
+                    "enrollment_ids": list(enrollment_ids),
+                },
+            )
+            .mappings()
+            .all()
+        )
+
+    def rewrite_unsent_content(
+        self,
+        *,
+        workspace_id: UUID,
+        message_id: UUID,
+        expected_status: str,
+        content: tuple[str, str, str, Sequence[str], Sequence[str]],
+    ) -> bool:
+        """Replace the content of an email that is not sent yet, and nothing else.
+        The database re-checks every condition (app_guard_message_snapshot, 0062)."""
+        _safe_set_role(self.session, "app_worker_general")
+        self.session.execute(
+            text("SELECT pg_catalog.set_config('app.lead_refresh', 'on', true)")
+        )
+        row = self.session.execute(
+            text(
+                """
+                UPDATE messages
+                SET content_subject = :subject, content_body_html = :body,
+                    content_digest = :digest,
+                    cc_addresses = :cc, bcc_addresses = :bcc
+                WHERE workspace_id = :workspace_id AND id = :message_id
+                  AND status = :expected_status
+                RETURNING id
+                """
+            ),
+            {
+                "workspace_id": str(workspace_id),
+                "message_id": str(message_id),
+                "expected_status": expected_status,
+                "subject": content[0],
+                "body": content[1],
+                "digest": content[2],
+                "cc": list(content[3]),
+                "bcc": list(content[4]),
+            },
+        ).first()
+        self.session.execute(
+            text("SELECT pg_catalog.set_config('app.lead_refresh', 'off', true)")
+        )
+        return row is not None
+
+    def record_lead_refresh(
+        self,
+        *,
+        workspace_id: UUID,
+        campaign_id: UUID,
+        trigger: str,
+        leads_refreshed: int,
+        emails_updated: int,
+    ) -> None:
+        _safe_set_role(self.session, "app_worker_general")
+        self.session.execute(
+            text(
+                """
+                INSERT INTO audit_events
+                    (id, workspace_id, actor_kind, actor_id, action, target_type,
+                     target_id, after_state)
+                VALUES
+                    (:id, :workspace_id, 'SYSTEM', NULL,
+                     'campaign.lead_data_refreshed', 'campaign', :campaign_id,
+                     CAST(:after_state AS jsonb))
+                """
+            ),
+            {
+                "id": str(uuid.uuid4()),
+                "workspace_id": str(workspace_id),
+                "campaign_id": str(campaign_id),
+                "after_state": json.dumps(
+                    {
+                        "trigger": trigger,
+                        "leads_refreshed": leads_refreshed,
+                        "emails_updated": emails_updated,
+                    }
+                ),
+            },
+        )
 
     def remove_leads_from_campaign(
         self, *, workspace_id: UUID, campaign_id: UUID, lead_ids: Sequence[str]
@@ -1478,44 +1710,8 @@ class CampaignWorkerRepository:
         rows = (
             self.session.execute(
                 text(
-                    """
-                    SELECT m.id, m.status, m.due_at, m.anchor_at, m.next_retry_at,
-                           m.mailbox_id, m.step_id, m.schedule_generation,
-                           m.enrollment_id,
-                           m.content_digest, m.renderer_version, m.rfc_message_id,
-                           m.dispatch_origin, m.content_subject,
-                           m.content_body_html, m.cc_addresses, m.bcc_addresses,
-                           m.frozen_destination,
-                           m.frozen_sender_address AS sender_address,
-                           e.frozen_variables,
-                           ss.email_subject, ss.email_body_html, ss.email_preheader,
-                           ss.email_editor_mode,
-                           ss.email_same_thread,
-                           c.email_cc AS campaign_cc, c.email_bcc AS campaign_bcc,
-                           ss.email_cc_mode, ss.email_cc AS step_cc,
-                           ss.email_bcc AS step_bcc,
-                           pm.cc_addresses AS parent_cc,
-                           EXISTS (
-                               SELECT 1 FROM message_attempts a
-                               WHERE a.workspace_id = m.workspace_id
-                                 AND a.message_id = m.id
-                                 AND a.evidence_state IN
-                                     ('PREPARED', 'ACCEPTED', 'UNKNOWN')
-                           ) AS has_live_attempt
-                    FROM messages m
-                    JOIN campaign_enrollments e
-                      ON e.workspace_id = m.workspace_id AND e.id = m.enrollment_id
-                    JOIN sequence_steps ss
-                      ON ss.workspace_id = m.workspace_id AND ss.id = m.step_id
-                    JOIN campaigns c
-                      ON c.workspace_id = m.workspace_id AND c.id = m.campaign_id
-                    LEFT JOIN messages pm
-                      ON pm.workspace_id = m.workspace_id
-                     AND pm.id = m.reply_to_message_id
-                    WHERE m.workspace_id = :workspace_id
-                      AND m.campaign_id = :campaign_id
-                      AND m.purpose = 'CAMPAIGN'
-                      AND m.status IN ('SCHEDULED', 'RETRY_SCHEDULED')
+                    _UNSENT_MESSAGE_SQL
+                    + """
                       AND m.schedule_generation < :generation
                       AND (CAST(:after_id AS uuid) IS NULL
                            OR (m.due_at, m.id) >

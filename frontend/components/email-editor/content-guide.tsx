@@ -42,7 +42,7 @@ export function ContentGuide({ preview, stepNumber }: Props) {
                 key={name}
                 className={`rounded border px-2 py-0.5 font-mono text-xs ${
                   missing.includes(name)
-                    ? "border-amber-200 bg-amber-50 text-amber-800"
+                    ? "border-red-200 bg-red-50 text-red-700"
                     : "border-slate-200 bg-slate-50 text-slate-700"
                 }`}
               >
@@ -52,7 +52,7 @@ export function ContentGuide({ preview, stepNumber }: Props) {
           </ul>
         )}
         {missing.length > 0 ? (
-          <p className="mt-2 flex items-start gap-2 text-amber-800">
+          <p className="mt-2 flex items-start gap-2 text-red-700">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <span>
               The selected prospect has no value for {missing.map((m) => `{{${m}}}`).join(", ")}{" "}

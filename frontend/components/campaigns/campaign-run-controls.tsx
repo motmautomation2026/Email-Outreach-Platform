@@ -45,6 +45,9 @@ export function CampaignRunControls({ campaign }: Props) {
   const [pending, setPending] = useState<"pause" | "resume" | null>(null);
   const [problems, setProblems] = useState<string[]>([]);
   const [failure, setFailure] = useState<string | null>(null);
+  // The server's warning that a variable is blank for half of the leads or more; the
+  // person must accept it before the campaign resumes (I-118).
+  const [emptyWarning, setEmptyWarning] = useState<string | null>(null);
   // Opt-in (ADR-0020): give leads that already finished the sequence the emails added
   // while paused. Off every time the dialog opens: nobody is contacted again by surprise.
   const [includeCompleted, setIncludeCompleted] = useState(false);
@@ -81,11 +84,12 @@ export function CampaignRunControls({ campaign }: Props) {
   });
 
   const resumeMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: (confirmEmpty: boolean) => {
       if (!activeWorkspaceId) throw new Error("No active workspace");
       return resumeCampaign(activeWorkspaceId, campaign.id, {
         expected_version: campaign.version,
         ...(includeCompleted ? { include_completed: true } : {}),
+        ...(confirmEmpty ? { confirm_empty_variables: true } : {}),
       });
     },
     onSuccess: () => {
@@ -95,6 +99,10 @@ export function CampaignRunControls({ campaign }: Props) {
       refresh();
     },
     onError: (err) => {
+      if (err instanceof ApiError && err.code === "empty_variables_unconfirmed") {
+        setEmptyWarning(err.message);
+        return;
+      }
       const list = resumeProblems(err);
       setProblems(list);
       setFailure(list.length > 0 ? null : errorMessage(err));
@@ -201,9 +209,23 @@ export function CampaignRunControls({ campaign }: Props) {
         loading={busy}
         onCancel={() => setPending(null)}
         onConfirm={() => {
-          const mutation = pending === "pause" ? pauseMutation : resumeMutation;
-          mutation.mutate(undefined, { onSettled: () => setPending(null) });
+          const done = { onSettled: () => setPending(null) };
+          if (pending === "pause") pauseMutation.mutate(undefined, done);
+          else resumeMutation.mutate(false, done);
         }}
+      />
+
+      <ConfirmDialog
+        open={emptyWarning !== null}
+        title="Resume with blank variables?"
+        description={<span className="text-red-700">{emptyWarning}</span>}
+        confirmLabel="Resume anyway"
+        tone="danger"
+        loading={busy}
+        onCancel={() => setEmptyWarning(null)}
+        onConfirm={() =>
+          resumeMutation.mutate(true, { onSettled: () => setEmptyWarning(null) })
+        }
       />
     </div>
   );

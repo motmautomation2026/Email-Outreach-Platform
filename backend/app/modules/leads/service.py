@@ -318,6 +318,13 @@ class LeadService:
             raise _map_integrity_error(exc) from exc
         if row is None:
             self._raise_not_found_or_stale(context.workspace_id, lead_id, "Lead")
+        if values.keys() - {"validation_status"}:
+            # Imported here: campaigns modules import this one.
+            from app.modules.campaigns.lead_refresh import refresh_after_lead_change
+
+            refresh_after_lead_change(
+                self.session, workspace_id=context.workspace_id, lead_id=lead_id
+            )
         return _lead_out(row)
 
     def archive_lead(

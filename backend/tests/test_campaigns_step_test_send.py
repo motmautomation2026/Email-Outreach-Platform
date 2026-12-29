@@ -127,6 +127,11 @@ def mailbox_repo(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return repo
 
 
+def _captured(*, members, **_kwargs):
+    """preview_variables for leads that did not change (real one: I-118 real-DB tests)."""
+    return [dict(m["frozen_variables"]) for m in members]
+
+
 def _service(
     *,
     campaign=True,
@@ -136,11 +141,14 @@ def _service(
 ) -> StepTestSendService:
     service = StepTestSendService(MagicMock())
     repo = MagicMock()
-    repo.get_campaign.return_value = {"id": CAMPAIGN_ID} if campaign else None
+    repo.get_campaign.return_value = (
+        {"id": CAMPAIGN_ID, "campaign_type": "STANDARD"} if campaign else None
+    )
     repo.get_step.return_value = _step() if step is None else step
     repo.list_campaign_mailboxes.return_value = [{"mailbox_id": m} for m in assigned]
     repo.get_accepted_audience_member.return_value = member
     repo.list_step_attachments.return_value = []
+    repo.preview_variables.side_effect = _captured
     service.repo = repo
     return service
 
@@ -381,6 +389,7 @@ class TestPreviewRecipients:
             "accepted": accepted,
             "excluded": 0,
         }
+        repo.preview_variables.side_effect = _captured
         service.repo = repo
         return service
 
@@ -393,7 +402,7 @@ class TestPreviewRecipients:
         }
 
     def test_returns_the_snapshot_the_message_will_render_with(self) -> None:
-        campaign = {"activated_audience_id": None, "draft_audience_id": uuid.uuid4()}
+        campaign = {"activated_audience_id": None, "draft_audience_id": uuid.uuid4(), "campaign_type": "STANDARD"}
         audience = {"id": uuid.uuid4(), "status": "READY"}
         service = self._service(
             campaign=campaign,
@@ -411,7 +420,7 @@ class TestPreviewRecipients:
         assert out.next_cursor is None
 
     def test_paginates_by_capture_ordinal(self) -> None:
-        campaign = {"activated_audience_id": None, "draft_audience_id": uuid.uuid4()}
+        campaign = {"activated_audience_id": None, "draft_audience_id": uuid.uuid4(), "campaign_type": "STANDARD"}
         audience = {"id": uuid.uuid4(), "status": "READY"}
         service = self._service(
             campaign=campaign,
@@ -432,6 +441,7 @@ class TestPreviewRecipients:
         campaign = {
             "activated_audience_id": activated,
             "draft_audience_id": uuid.uuid4(),
+            "campaign_type": "STANDARD",
         }
         service = self._service(
             campaign=campaign,

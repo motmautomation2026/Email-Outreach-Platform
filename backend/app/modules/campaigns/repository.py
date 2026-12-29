@@ -11,6 +11,8 @@ from sqlalchemy import RowMapping, text
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
+from app.modules.leads.fields import PROFILE_FIELD_NAMES
+from app.modules.personalization.version import CAMPAIGN_TYPE_STANDARD
 
 # Large enough that no sequence in practice has this many steps, small enough
 # to keep as a plain bigint. Used as a two-phase temporary offset so a bulk
@@ -2003,6 +2005,41 @@ class CampaignRepository:
             .first()
         )
         return row
+
+    def preview_variables(
+        self, *, workspace_id: UUID, campaign_type: str, members: Sequence[RowMapping]
+    ) -> list[dict[str, Any]]:
+        """The values each member's next email renders with, in the order given: the
+        lead as it is now (I-118). The captured snapshot for a personalized campaign,
+        which keeps it, and for an erased lead, whose snapshot is empty."""
+        # Imported here: the templates package imports this module.
+        from app.modules.templates.rendering import build_lead_render_context
+
+        current: dict[str, dict[str, Any]] = {}
+        if members and campaign_type == CAMPAIGN_TYPE_STANDARD:
+            columns = ", ".join(PROFILE_FIELD_NAMES)
+            current = {
+                str(row["id"]): build_lead_render_context(dict(row))
+                for row in self.session.execute(
+                    text(
+                        f"""
+                        SELECT id, first_name, last_name, company, title, {columns},
+                               custom_fields, original_address, canonical_address
+                        FROM leads
+                        WHERE workspace_id = :workspace_id
+                          AND id = ANY(CAST(:ids AS uuid[])) AND erased_at IS NULL
+                        """  # noqa: S608 -- fixed column names
+                    ),
+                    {
+                        "workspace_id": str(workspace_id),
+                        "ids": [str(m["lead_id"]) for m in members],
+                    },
+                ).mappings()
+            }
+        return [
+            current.get(str(m["lead_id"])) or dict(m["frozen_variables"] or {})
+            for m in members
+        ]
 
     # -------------------------------------------------------------------
     # Activation (app_api-permitted parts only -- ENROLL/RENDER planning

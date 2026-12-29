@@ -381,7 +381,7 @@ class SequenceService:
     ) -> PreviewRecipientsOut:
         """Prospects the sequence preview can render against: the campaign's
         activated audience, else its committed/latest READY one. Each item
-        carries the frozen variables the real message renders with."""
+        carries the values the lead's next email renders with."""
         campaign = self._require_campaign(context, campaign_id)
         audience_id = campaign["activated_audience_id"] or campaign["draft_audience_id"]
         audience = None
@@ -407,8 +407,15 @@ class SequenceService:
         )
         page = rows[:limit]
         items = []
-        for row in page:
-            variables = dict(row["frozen_variables"] or {})
+        for row, variables in zip(
+            page,
+            self.repo.preview_variables(
+                workspace_id=context.workspace_id,
+                campaign_type=campaign["campaign_type"],
+                members=page,
+            ),
+            strict=True,
+        ):
             items.append(
                 PreviewRecipientOut(
                     audience_member_id=row["id"],
@@ -778,7 +785,11 @@ class SequenceService:
                 raise AppError(
                     "not_found", "Prospect not found in this campaign", status_code=404
                 )
-            variables = dict(member["frozen_variables"] or {})
+            [variables] = self.repo.preview_variables(
+                workspace_id=context.workspace_id,
+                campaign_type=campaign["campaign_type"],
+                members=[member],
+            )
         else:
             variables = dict(DEFAULT_SAMPLE_DATA)
         mailboxes = self.repo.list_campaign_mailboxes(

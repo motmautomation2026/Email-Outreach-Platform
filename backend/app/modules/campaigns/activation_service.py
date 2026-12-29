@@ -17,6 +17,7 @@ from app.core.errors import AppError
 from app.core.metrics import MetricsRegistry
 from app.core.permissions import has_permission
 from app.db.read_together import read_together
+from app.modules.campaigns.empty_variables import require_confirmation
 from app.modules.campaigns.message_rendering import compute_sequence_content_digest
 from app.modules.campaigns.preflight import PreflightService
 from app.modules.campaigns.repository import CampaignRepository
@@ -119,6 +120,7 @@ class CampaignActivationService:
                 status_code=422,
                 details=preflight.model_dump(mode="json"),
             )
+        require_confirmation(preflight, payload.confirm_empty_variables)
 
         now = datetime.now(UTC)
         if payload.start_at is None or payload.start_at <= now:
@@ -336,6 +338,7 @@ class CampaignActivationService:
                 status_code=422,
                 details=preflight.model_dump(mode="json"),
             )
+        require_confirmation(preflight, payload.confirm_empty_variables)
 
         start_at = campaign["start_at"]
         now = self.repo.database_now()

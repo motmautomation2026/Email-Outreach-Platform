@@ -64,7 +64,9 @@ function IssueList({
               : "border-amber-200 bg-amber-50 text-amber-800"
           }`}
         >
-          <span>{issue.message}</span>
+          <span className={issue.requires_confirmation ? "font-medium text-red-700" : undefined}>
+            {issue.message}
+          </span>
           <Link
             href={`/app/campaigns/${campaignId}/${tabForIssue(issue)}`}
             className="shrink-0 whitespace-nowrap text-xs font-medium underline"
@@ -194,13 +196,20 @@ export default function CampaignReviewPage() {
         throw new Error("Not ready");
       return activateCampaign(activeWorkspaceId, campaignId, {
         expected_version: reviewQuery.data.campaign.version,
+        // Only for the warnings shown in the dialog; the server refuses a new one.
+        ...(reviewQuery.data.preflight.warnings.some((w) => w.requires_confirmation)
+          ? { confirm_empty_variables: true }
+          : {}),
       });
     },
     onSuccess: () => {
       setActionError(null);
       invalidateAll();
     },
-    onError: (err) => setActionError(errorMessage(err)),
+    onError: (err) => {
+      setActionError(errorMessage(err));
+      invalidateAll(); // the checks may have changed since this page loaded
+    },
   });
 
   if (reviewQuery.isLoading) {
@@ -214,6 +223,7 @@ export default function CampaignReviewPage() {
 
   const { campaign, sequence, mailboxes, settings, audience, preflight } =
     reviewQuery.data;
+  const blankVariables = preflight.warnings.filter((w) => w.requires_confirmation);
   const canStart = mayExecute && campaign.status === "DRAFT" && preflight.ready;
 
   return (
@@ -429,10 +439,19 @@ export default function CampaignReviewPage() {
         open={pendingAction !== null}
         title={`Activate "${campaign.name}"?`}
         description={
-          "This freezes the sequence, senders and audience and creates a durable message plan. No email is sent by this action, and configuration becomes restricted from editing." +
-          (isHyper ? " Each personalized email is written shortly before it is due to send." : "")
+          <>
+            {blankVariables.map((issue) => (
+              <span key={issue.message} className="mb-3 block font-medium text-red-700">
+                {issue.message}
+              </span>
+            ))}
+            This freezes the sequence, senders and audience and creates a durable message plan. No
+            email is sent by this action, and configuration becomes restricted from editing.
+            {isHyper ? " Each personalized email is written shortly before it is due to send." : ""}
+          </>
         }
-        confirmLabel="Activate campaign"
+        confirmLabel={blankVariables.length > 0 ? "Launch with blank variables" : "Activate campaign"}
+        tone={blankVariables.length > 0 ? "danger" : "default"}
         loading={activateMutation.isPending}
         onCancel={() => setPendingAction(null)}
         onConfirm={() => {

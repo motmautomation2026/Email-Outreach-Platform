@@ -251,6 +251,21 @@ the code; until it is applied the Email column stays empty. **Restart the backen
 it**: open connections may have prepared the old query and fail with `cached plan must not change
 result type`.
 
+**Refresh lead data (migration 0062, I-118).** Lets the planning worker rewrite the content of an
+unsent, unclaimed email when the lead's values change. Needs 0058, and 0056 for the refresh to have
+any effect. Alone it changes nothing. Apply it before the worker of this version; without it the
+worker logs `LEAD_REFRESH_RENDER_SKIPPED reason=migration_0062_missing` and changed values reach
+unsent emails at the next pause and resume. Deploy the worker before the backend (the backend queues
+a new task), then the frontend.
+
+To bring one campaign up to date by hand (dry run first; repeating `--apply` is safe):
+
+```bash
+run() { docker compose run --rm --no-deps -v "$PWD/backend/scripts/i118_refresh_lead_data.py:/tmp/i118.py:ro" worker-general python /tmp/i118.py "$@"; }
+run <campaign_id>            # dry run, changes nothing
+run <campaign_id> --apply
+```
+
 **Database whose `app_guard_*` functions are owned by `postgres` (production, 2026-10-09).** 0042
 and 0044 assert that the two frozen-sequence guards are owned by `app_integrity_guard` and roll
 back with `0042 postcondition failed: ... is not SECURITY DEFINER owned by app_integrity_guard`

@@ -17,6 +17,9 @@ ImportStatus = Literal[
     "FAILED",
 ]
 ImportRowStatus = Literal["ACCEPTED", "DUPLICATE", "REJECTED"]
+# What a row does to a lead that already exists (I-118): fill its empty fields,
+# also replace its values, or leave it alone. An empty cell never clears a value.
+ExistingLeads = Literal["fill", "overwrite", "skip"]
 
 # Lead fields a CSV column may be mapped onto. Deliberately excludes
 # workspace_id/id/created_at/version/status and every other internal or
@@ -54,6 +57,7 @@ class ImportCreateIn(BaseModel):
     import_kind: ImportKind
     mapping: ImportMappingIn
     list_id: UUID | None = None
+    existing_leads: ExistingLeads = "fill"
 
 
 class ImportJobOut(BaseModel):

@@ -25,6 +25,7 @@ from app.modules.campaigns.attachments import MAX_RAW_IMAGE_BYTES
 from app.modules.campaigns.audience_service import AudienceService
 from app.modules.campaigns.leads_sheet import (
     MAX_PAGE,
+    CampaignLeadsRefreshOut,
     CampaignLeadsRemoveIn,
     CampaignLeadsRemoveOut,
     CampaignLeadsSheetOut,
@@ -769,6 +770,19 @@ def update_campaign_lead(
     return CampaignLeadsSheetService(db).update_lead(
         context, campaign_id, lead_id, payload
     )
+
+
+@router.post(
+    "/campaigns/{campaign_id}/leads/refresh",
+    response_model=CampaignLeadsRefreshOut,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def refresh_campaign_lead_data(
+    campaign_id: UUID,
+    context: WorkspaceContext = Depends(require_permission("campaigns.execute")),
+    db: Session = Depends(get_db),
+) -> CampaignLeadsRefreshOut:
+    return CampaignLeadsSheetService(db).refresh_lead_data(context, campaign_id)
 
 
 @router.post(

@@ -12,7 +12,7 @@ import { ImportStatusBadge, StatusBadge } from "@/components/ui/status-badge";
 import { TypeToConfirmDialog } from "@/components/ui/type-to-confirm-dialog";
 import { ApiError } from "@/lib/api-client";
 import { IMPORT_CONFIRMATION, purgeImport } from "@/lib/erasure-api";
-import { describeOutcome, summarizeOutcomes } from "@/lib/import-outcomes";
+import { describeOutcome, summarizeOutcomes, updatedCount } from "@/lib/import-outcomes";
 import { getImport, listImportRowResults } from "@/lib/imports-api";
 import { canEraseData } from "@/lib/permissions";
 import { useWorkspace } from "@/lib/workspace-context";
@@ -82,6 +82,7 @@ export function ImportDetailPageClient({ importId }: { importId: string }) {
   }
 
   const job = importQuery.data;
+  const updated = updatedCount(resultsQuery.data?.summary ?? []);
   const isFinished = job ? job.status !== "PENDING" && job.status !== "PROCESSING" : false;
 
   return (
@@ -128,13 +129,20 @@ export function ImportDetailPageClient({ importId }: { importId: string }) {
               </dd>
             </div>
             <div>
-              <dt className="text-sm font-medium text-slate-500">Accepted</dt>
-              <dd className="mt-1 text-sm font-medium text-slate-900">{job.accepted_rows}</dd>
+              <dt className="text-sm font-medium text-slate-500">
+                {job.import_kind === "LEADS" ? "Created / Updated" : "Added"}
+              </dt>
+              <dd className="mt-1 text-sm font-medium text-slate-900">
+                {job.accepted_rows}
+                {job.import_kind === "LEADS" ? ` / ${updated}` : ""}
+              </dd>
             </div>
             <div>
-              <dt className="text-sm font-medium text-slate-500">Rejected / Duplicates</dt>
+              <dt className="text-sm font-medium text-slate-500">
+                Unchanged duplicates / Rejected
+              </dt>
               <dd className="mt-1 text-sm font-medium text-slate-900">
-                {job.rejected_rows} / {job.duplicate_rows}
+                {Math.max(job.duplicate_rows - updated, 0)} / {job.rejected_rows}
               </dd>
             </div>
           </dl>

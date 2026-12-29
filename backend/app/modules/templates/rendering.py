@@ -188,6 +188,26 @@ def inject_preheader(body_html: str, rendered_preheader: str) -> str:
     return element + body_html
 
 
+# An empty value is rendered as NUL first (no lead value or body can hold one), so
+# the gap it leaves before punctuation can be closed: "Dear ,", never sent (I-118).
+_EMPTY = "\x00"
+_EMPTY_GAP_RE = re.compile(
+    r"(?:[ \t\xa0]|&nbsp;)((?:<[^<>/][^<>]*>)*)\x00((?:</[^<>]*>)*)(?=[,.;:!?])"
+)
+_MAX_ADJACENT_EMPTY = 4
+
+
+def _close_empty_gaps(rendered: str) -> str:
+    if _EMPTY not in rendered:
+        return rendered
+    # "Dear {{first_name}} {{last_name}},": closing one gap exposes the one before it.
+    for _ in range(_MAX_ADJACENT_EMPTY):
+        rendered, closed = _EMPTY_GAP_RE.subn(r"\1\2", rendered)
+        if not closed:
+            break
+    return rendered.replace(_EMPTY, "")
+
+
 def render_template_content(
     *, subject: str, body_html: str, context_data: Mapping[str, Any]
 ) -> tuple[str, str]:
@@ -197,13 +217,14 @@ def render_template_content(
     In body_html, placeholders are replaced with HTML-escaped string values
     to ensure lead variables cannot inject arbitrary HTML tags into the email body.
     Empty paragraphs (the editor's blank lines) get a <br>, because mail clients
-    draw an empty <p> at zero height.
+    draw an empty <p> at zero height. A variable with no value and no fallback also
+    takes the space before it along when punctuation follows ("Dear," not "Dear ,").
     """
 
     def _replace_subject(m: re.Match[str]) -> str:
         var_name = m.group(1).strip()
         fallback = m.group(2)
-        return resolve_variable_value(var_name, fallback, context_data)
+        return resolve_variable_value(var_name, fallback, context_data) or _EMPTY
 
     def _replace_body(m: re.Match[str]) -> str:
         var_name = m.group(1).strip()
@@ -211,9 +232,11 @@ def render_template_content(
             return UNSUBSCRIBE_PLACEHOLDER  # filled per message at send time
         fallback = m.group(2)
         resolved = resolve_variable_value(var_name, fallback, context_data)
-        return html.escape(resolved, quote=True)
+        return html.escape(resolved, quote=True) or _EMPTY
 
-    rendered_subject = _PLACEHOLDER_RE.sub(_replace_subject, subject)
+    rendered_subject = _close_empty_gaps(
+        _PLACEHOLDER_RE.sub(_replace_subject, subject)
+    )
     # Before substitution, so a paragraph emptied by a missing value stays hidden.
     body_html = _EMPTY_PARAGRAPH_RE.sub(r"\1<br>\2", body_html)
     # <style> blocks are copied as they are; placeholders render elsewhere.
@@ -225,6 +248,6 @@ def render_template_content(
         pieces.append(body_html[start:end])
         last = end
     pieces.append(_PLACEHOLDER_RE.sub(_replace_body, body_html[last:]))
-    rendered_body = "".join(pieces)
+    rendered_body = _close_empty_gaps("".join(pieces))
 
     return rendered_subject, rendered_body

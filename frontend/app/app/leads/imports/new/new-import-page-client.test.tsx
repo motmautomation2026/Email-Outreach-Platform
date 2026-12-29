@@ -141,6 +141,7 @@ describe("NewImportPageClient", () => {
           source_filename: "leads.csv",
         },
         list_id: null,
+        existing_leads: "fill",
       }),
     );
     expect(push).toHaveBeenCalledWith("/app/leads/imports/import-1");
@@ -204,6 +205,39 @@ describe("NewImportPageClient", () => {
     expect(rows[2]).toHaveTextContent("Invalid email");
     expect(rows[2]).toHaveTextContent(/not a valid email address/i);
     expect(createImport).not.toHaveBeenCalled();
+  });
+
+  it("fills empty fields of existing leads by default, and overwrites or skips only when asked", async () => {
+    arrange();
+    createImport.mockRejectedValue(new Error("stay on this page"));
+    const user = userEvent.setup();
+    renderPage();
+    await uploadCsv(user);
+    await user.click(screen.getByRole("button", { name: /continue to confirm/i }));
+
+    const fill = await screen.findByRole("checkbox", {
+      name: "Update existing leads: fill empty fields",
+    });
+    const overwrite = screen.getByRole("checkbox", { name: "Overwrite existing values" });
+    expect(fill).toBeChecked();
+    expect(overwrite).not.toBeChecked();
+    expect(screen.getByText(/only its empty fields are filled/)).toBeInTheDocument();
+
+    const start = async () => {
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: /start import/i })).toBeEnabled(),
+      );
+      const calls = createImport.mock.calls.length;
+      await user.click(screen.getByRole("button", { name: /start import/i }));
+      await waitFor(() => expect(createImport).toHaveBeenCalledTimes(calls + 1));
+      return createImport.mock.calls[calls][1].existing_leads;
+    };
+    await user.click(overwrite);
+    expect(screen.getByText(/its values are replaced/)).toBeInTheDocument();
+    expect(await start()).toBe("overwrite");
+    await user.click(fill);
+    expect(overwrite).toBeDisabled();
+    expect(await start()).toBe("skip");
   });
 
   it("stays on mapping and shows the error when the preview fails", async () => {

@@ -12,6 +12,15 @@ from app.modules.leads.fields import PROFILE_FIELD_NAMES
 from app.modules.leads.repository import LeadRepository
 
 
+_UPDATABLE_LEAD_COLUMNS = (
+    "first_name",
+    "last_name",
+    "company",
+    "title",
+    *PROFILE_FIELD_NAMES,
+)
+
+
 class ImportRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
@@ -464,6 +473,48 @@ class ImportRepository:
         ).first()
         assert existing is not None  # ON CONFLICT proved a row exists
         return existing[0], False
+
+    def update_existing_lead(
+        self,
+        *,
+        workspace_id: UUID,
+        lead_id: UUID,
+        values: Mapping[str, Any],
+        overwrite: bool,
+    ) -> bool:
+        """Write the non-empty `values` to a lead: only where the lead has none, or
+        everywhere with `overwrite`. True when something changed, so an unchanged
+        lead keeps its version and contact_revision."""
+        given = {
+            name: value
+            for name, value in values.items()
+            if value is not None and name in _UPDATABLE_LEAD_COLUMNS
+        }
+        if not given:
+            return False
+        # Column names come from the fixed tuple above, never from input.
+        empty = {name: f"COALESCE(CAST({name} AS text), '') !~ '\\S'" for name in given}
+        changes = {
+            name: f"{name} IS DISTINCT FROM :{name}" if overwrite else empty[name]
+            for name in given
+        }
+        assignments = ", ".join(
+            f"{name} = CASE WHEN {changes[name]} THEN :{name} ELSE {name} END"
+            for name in given
+        )
+        row = self.session.execute(
+            text(
+                f"""
+                UPDATE leads SET {assignments}
+                WHERE workspace_id = :workspace_id AND id = :lead_id
+                  AND erased_at IS NULL
+                  AND ({" OR ".join(changes.values())})
+                RETURNING id
+                """  # noqa: S608
+            ),
+            {**given, "workspace_id": str(workspace_id), "lead_id": str(lead_id)},
+        ).first()
+        return row is not None
 
     def add_member_if_missing(
         self, *, workspace_id: UUID, list_id: UUID, lead_id: UUID, actor_id: UUID

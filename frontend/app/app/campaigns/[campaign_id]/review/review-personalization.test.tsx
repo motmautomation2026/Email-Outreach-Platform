@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ useParams: () => ({ campaign_id: "camp-1" }) }));
@@ -55,6 +56,39 @@ function renderPage() {
 const state = (status: string) => ({
   config: { objective: "Book demos with founders" },
   approval: { status, approved_at: null, approved_by: null },
+});
+
+describe("Review page: blank variables (I-118)", () => {
+  afterEach(() => vi.clearAllMocks());
+
+  it("warns with the count, and launches only through an explicit confirmation", async () => {
+    const user = userEvent.setup();
+    const message = "152 of 152 leads have no first name.";
+    campaignsApi.getReview.mockResolvedValue(
+      review(
+        { campaign_type: "STANDARD" },
+        {
+          ready: true,
+          warnings: [
+            { code: "variable_empty", message, field_path: "audience", requires_confirmation: true },
+          ],
+        },
+      ),
+    );
+    campaignsApi.activateCampaign.mockResolvedValue({});
+    renderPage();
+
+    expect(await screen.findByText(message)).toHaveClass("text-red-700");
+    await user.click(screen.getByRole("button", { name: "Start Campaign" }));
+    expect(campaignsApi.activateCampaign).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole("button", { name: "Launch with blank variables" }));
+    await waitFor(() =>
+      expect(campaignsApi.activateCampaign).toHaveBeenCalledWith("ws-1", "camp-1", {
+        expected_version: 2,
+        confirm_empty_variables: true,
+      }),
+    );
+  });
 });
 
 describe("Review page for a hyper-personalized campaign", () => {

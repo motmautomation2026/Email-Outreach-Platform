@@ -24,6 +24,7 @@ import { listLeadLists } from "@/lib/leads-api";
 import { useWorkspace } from "@/lib/workspace-context";
 import { saveFile } from "@/lib/save-file";
 import type {
+  ExistingLeads,
   ImportCreateIn,
   ImportJob,
   ImportKind,
@@ -70,6 +71,13 @@ export function NewImportPageClient({
   const [uploadResult, setUploadResult] = useState<ImportUploadOut | null>(null);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [preview, setPreview] = useState<ImportPreviewOut | null>(null);
+  const [updateExisting, setUpdateExisting] = useState(true);
+  const [overwriteExisting, setOverwriteExisting] = useState(false);
+  const existingLeads: ExistingLeads = !updateExisting
+    ? "skip"
+    : overwriteExisting
+      ? "overwrite"
+      : "fill";
   const [error, setError] = useState<string | null>(null);
   // Kept so retrying a failed start reuses the list instead of creating another.
   const createdTargetListId = useRef<string | null>(null);
@@ -118,6 +126,7 @@ export function NewImportPageClient({
         source_filename: file!.name,
       },
       list_id: targetListId,
+      ...(importKind === "LEADS" ? { existing_leads: existingLeads } : {}),
     };
   }
 
@@ -392,6 +401,37 @@ export function NewImportPageClient({
             </div>
           </dl>
 
+          {importKind === "LEADS" && (
+            <fieldset className="space-y-2 rounded-lg border border-slate-200 p-4 text-sm text-slate-700">
+              <legend className="px-1 font-medium text-slate-900">
+                Leads that already exist
+              </legend>
+              <label className="flex items-start gap-2">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300"
+                  checked={updateExisting}
+                  onChange={(e) => setUpdateExisting(e.target.checked)}
+                />
+                Update existing leads: fill empty fields
+              </label>
+              <label className="flex items-start gap-2">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300"
+                  checked={updateExisting && overwriteExisting}
+                  disabled={!updateExisting}
+                  onChange={(e) => setOverwriteExisting(e.target.checked)}
+                />
+                Overwrite existing values
+              </label>
+              <p className="text-xs text-slate-500">
+                An empty cell never clears a value. Emails that are not sent yet use the
+                new values; sent emails stay as they are.
+              </p>
+            </fieldset>
+          )}
+
           <div className="space-y-3">
             <p className="text-sm font-medium text-slate-900" data-testid="import-preview-summary">
               {summarizeOutcomes(preview.summary, importKind, preview.blank_lines_skipped)}
@@ -408,7 +448,12 @@ export function NewImportPageClient({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {preview.rows.map((row) => {
-                    const outcome = describeOutcome(row.status, row.reason, importKind);
+                    const outcome = describeOutcome(
+                      row.status,
+                      row.reason,
+                      importKind,
+                      existingLeads,
+                    );
                     return (
                       <tr key={row.row_number}>
                         <td className="px-3 py-2 font-medium text-slate-900">{row.row_number}</td>

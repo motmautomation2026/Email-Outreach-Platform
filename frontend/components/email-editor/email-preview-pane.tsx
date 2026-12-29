@@ -60,6 +60,7 @@ export function EmailPreviewPane({
   const [device, setDevice] = React.useState<"desktop" | "mobile">("desktop");
   const recipient = recipients[recipientIndex] ?? recipients[0];
   const data = preview.data;
+  const empty = data?.missing_variables ?? [];
   const body = data ? (mapBody ? mapBody(data.body_html) : data.body_html) : "";
   const counter =
     recipients.length > 0
@@ -159,6 +160,16 @@ export function EmailPreviewPane({
           {data?.preheader ? (
             <p className="text-xs text-slate-500">
               <span className="font-semibold">Pre-header:</span> {data.preheader}
+            </p>
+          ) : null}
+          {empty.length > 0 ? (
+            <p className="flex items-start gap-1.5 font-medium text-red-700" role="alert">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>
+                Empty for this prospect: {empty.map((name) => `{{${name}}}`).join(", ")}. The
+                email leaves it blank. Add the value to the lead, or a fallback like{" "}
+                {"{{first_name|there}}"}.
+              </span>
             </p>
           ) : null}
           <SegmentedControl
