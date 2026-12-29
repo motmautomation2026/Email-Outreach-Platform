@@ -69,6 +69,7 @@ function page(overrides: Partial<CampaignActivityPage> = {}): CampaignActivityPa
       COMPLAINED: 0,
       FAILED: 1,
     },
+    timezone: "Asia/Kolkata",
     has_emails: true,
     click_tracking_supported: false,
     delivery_confirmation_supported: false,
@@ -139,6 +140,11 @@ describe("CampaignActivityClient", () => {
     expect(screen.getByText(/Link clicks are not tracked/)).toBeInTheDocument();
     expect(screen.getByText(/do not confirm delivery/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Clicks/ })).not.toBeInTheDocument();
+  });
+
+  it("says in which timezone the dates are", async () => {
+    setup(page());
+    expect(await screen.findByText(/campaign's timezone \(Asia\/Kolkata\)/)).toBeInTheDocument();
   });
 
   it("shows the empty state when the campaign has no activity yet", async () => {

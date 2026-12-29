@@ -72,11 +72,11 @@ def get_campaign_activity(
     status: CampaignActivityStatus | None = Query(
         default=None, description="Only activity with this outcome status"
     ),
-    start_date: str | None = Query(
-        default=None, description="Window start in YYYY-MM-DD format"
+    start_date: date | None = Query(
+        default=None, description="First day, campaign timezone"
     ),
-    end_date: str | None = Query(
-        default=None, description="Window end in YYYY-MM-DD format"
+    end_date: date | None = Query(
+        default=None, description="Last day, campaign timezone, inclusive"
     ),
     q: str | None = Query(
         default=None,
@@ -111,8 +111,8 @@ def export_campaign_activity(
     format: ActivityExportFormat = Query(default=ActivityExportFormat.PER_STEP),
     type: CampaignActivityType | None = Query(default=None),
     status: CampaignActivityStatus | None = Query(default=None),
-    start_date: str | None = Query(default=None),
-    end_date: str | None = Query(default=None),
+    start_date: date | None = Query(default=None),
+    end_date: date | None = Query(default=None),
     q: str | None = Query(default=None, max_length=100),
     context: WorkspaceContext = Depends(require_permission("product.read")),
     db: Session = Depends(get_db),

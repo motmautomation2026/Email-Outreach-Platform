@@ -312,16 +312,15 @@ class PreflightService:
                     field_path=f"sequence.steps[{first_email.position}]",
                 )
             )
-        for step in sequence.steps:
-            if step.kind != "EMAIL":
-                continue
+        emails = (s for s in sequence.steps if s.kind == "EMAIL")
+        for number, step in enumerate(emails, start=1):
             field_path = f"sequence.steps[{step.position}]"
             # A follow-up in the same thread takes the previous email's subject.
             if not step.email_same_thread and not (step.email_subject or "").strip():
                 errors.append(
                     PreflightIssue(
                         code="sequence_step_missing_content",
-                        message=f"Email step at position {step.position} "
+                        message=f"Step {number} "
                         "has no subject.",
                         field_path=field_path,
                     )
@@ -330,7 +329,7 @@ class PreflightService:
                 errors.append(
                     PreflightIssue(
                         code="sequence_step_missing_body",
-                        message=f"Email step at position {step.position} "
+                        message=f"Step {number} "
                         "has an empty body.",
                         field_path=field_path,
                     )
@@ -342,7 +341,7 @@ class PreflightService:
                 errors.append(
                     PreflightIssue(
                         code="sequence_step_missing_image",
-                        message=f"Email step at position {step.position} uses an "
+                        message=f"Step {number} uses an "
                         "image that is no longer attached. Remove it or insert "
                         "the image again.",
                         field_path=field_path,
@@ -352,7 +351,7 @@ class PreflightService:
                 warnings.append(
                     PreflightIssue(
                         code="unsubscribe_link_not_visible",
-                        message=f"Email step at position {step.position} has "
+                        message=f"Step {number} has "
                         "{{unsubscribe_link}} where readers can't see it (hidden, "
                         "or only in an Outlook comment), and the automatic "
                         "unsubscribe link is left out when it is there. Show the "
@@ -370,7 +369,7 @@ class PreflightService:
                 errors.append(
                     PreflightIssue(
                         code="sequence_step_invalid_variable",
-                        message=f"Email step at position {step.position}: "
+                        message=f"Step {number}: "
                         f"{exc.message}",
                         field_path=field_path,
                     )
@@ -420,12 +419,12 @@ class PreflightService:
             )
 
         email_steps = [s for s in steps if s["kind"] == "EMAIL"]
-        for step in email_steps:
+        for number, step in enumerate(email_steps, start=1):
             if extract_cid_references(step["email_body_html"]):
                 errors.append(
                     PreflightIssue(
                         code="reference_inline_image_unsupported",
-                        message=f"Email step at position {step['position']} "
+                        message=f"Step {number} "
                         "contains an inline image, which personalized emails do "
                         "not support. Use an attachment instead.",
                         field_path=f"sequence.steps[{step['position']}]",

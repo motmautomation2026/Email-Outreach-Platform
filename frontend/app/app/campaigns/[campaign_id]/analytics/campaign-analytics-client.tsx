@@ -37,7 +37,7 @@ function Breakdown({ data }: { data: CampaignAnalytics }) {
               label: "Step",
               cell: (s) => (
                 <span className="block max-w-md">
-                  <span className="font-semibold text-slate-900">Email {data.steps.indexOf(s) + 1}</span>
+                  <span className="font-semibold text-slate-900">Step {s.position}</span>
                   {s.subject ? (
                     <span className="block truncate text-slate-500" title={s.subject}>
                       {s.subject}

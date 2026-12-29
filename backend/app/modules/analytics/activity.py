@@ -3,7 +3,7 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Mapping
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast
 from uuid import UUID
 
@@ -13,6 +13,11 @@ from sqlalchemy.orm import Session
 from app.api.deps import WorkspaceContext
 from app.core.errors import AppError
 from app.db.read_together import read_together
+from app.modules.analytics.metrics import (
+    DEFAULT_TIMEZONE,
+    local_midnight,
+    workspace_timezone,
+)
 from app.modules.analytics.schemas import (
     CampaignActivityItem,
     CampaignActivityPage,
@@ -20,6 +25,7 @@ from app.modules.analytics.schemas import (
     CampaignActivityType,
 )
 from app.modules.analytics.service import MAX_DATE_RANGE_DAYS
+from app.modules.campaigns.step_number import EMAIL_STEP_NUMBER
 
 DEFAULT_LIMIT = 25
 MAX_LIMIT = 100
@@ -29,13 +35,13 @@ _PREVIEW_CHARS = 300
 # scoped to the workspace and campaign; nothing here reads message bodies,
 # provider references or user agents. Columns are the same in every branch:
 #   row_key (unique, orders ties), kind, status, occurred_at, email, lead_id,
-#   message_id, subject, step_position, d1..d3 (raw detail facts), open_count.
+#   message_id, subject, step_id, d1..d3 (raw detail facts), open_count.
 FEED_SQL = """
     SELECT 'SENT:' || CAST(m.id AS TEXT) AS row_key, 'SENT' AS kind,
            'SUCCESS' AS status, m.accepted_at AS occurred_at,
            COALESCE(m.frozen_destination, ra.canonical_address) AS email,
            CAST(e.lead_id AS TEXT) AS lead_id, CAST(m.id AS TEXT) AS message_id,
-           m.content_subject AS subject, st.position AS step_position,
+           m.content_subject AS subject, m.step_id AS step_id,
            CASE WHEN EXISTS (
                     SELECT 1 FROM public.message_events oe
                     WHERE oe.workspace_id = m.workspace_id
@@ -58,8 +64,6 @@ FEED_SQL = """
       ON e.workspace_id = m.workspace_id AND e.id = m.enrollment_id
     LEFT JOIN public.recipient_addresses ra
       ON ra.workspace_id = m.workspace_id AND ra.id = m.address_id
-    LEFT JOIN public.sequence_steps st
-      ON st.workspace_id = m.workspace_id AND st.id = m.step_id
     WHERE m.workspace_id = :ws AND m.campaign_id = :cid
       AND m.status = 'SENT' AND m.accepted_at IS NOT NULL
 
@@ -68,7 +72,7 @@ FEED_SQL = """
     SELECT 'OPENED:' || CAST(me.id AS TEXT), 'OPENED', 'SUCCESS', me.qualified_at,
            COALESCE(m.frozen_destination, ra.canonical_address),
            CAST(e.lead_id AS TEXT), CAST(m.id AS TEXT),
-           m.content_subject, st.position,
+           m.content_subject, m.step_id,
            CAST(NULL AS TEXT), CAST(NULL AS TEXT), CAST(NULL AS TEXT),
            me.qualified_count
     FROM public.message_events me
@@ -78,8 +82,6 @@ FEED_SQL = """
       ON e.workspace_id = m.workspace_id AND e.id = m.enrollment_id
     LEFT JOIN public.recipient_addresses ra
       ON ra.workspace_id = m.workspace_id AND ra.id = m.address_id
-    LEFT JOIN public.sequence_steps st
-      ON st.workspace_id = m.workspace_id AND st.id = m.step_id
     WHERE me.workspace_id = :ws AND m.campaign_id = :cid
       AND me.kind = 'OPENED' AND me.qualified_at IS NOT NULL
 
@@ -90,7 +92,7 @@ FEED_SQL = """
            me.first_occurred_at,
            COALESCE(m.frozen_destination, ra.canonical_address),
            CAST(e.lead_id AS TEXT), CAST(m.id AS TEXT),
-           m.content_subject, st.position,
+           m.content_subject, m.step_id,
            me.bounce_type, me.bounce_code, me.detail, CAST(NULL AS INTEGER)
     FROM public.message_events me
     JOIN public.messages m
@@ -99,8 +101,6 @@ FEED_SQL = """
       ON e.workspace_id = m.workspace_id AND e.id = m.enrollment_id
     LEFT JOIN public.recipient_addresses ra
       ON ra.workspace_id = m.workspace_id AND ra.id = m.address_id
-    LEFT JOIN public.sequence_steps st
-      ON st.workspace_id = m.workspace_id AND st.id = m.step_id
     WHERE me.workspace_id = :ws AND m.campaign_id = :cid AND me.kind = 'BOUNCED'
 
     UNION ALL
@@ -111,7 +111,7 @@ FEED_SQL = """
            im.received_at,
            COALESCE(om.frozen_destination, ra.canonical_address),
            CAST(e.lead_id AS TEXT), CAST(om.id AS TEXT),
-           im.subject, st.position,
+           im.subject, om.step_id,
            SUBSTR(im.content_text, 1, 300), im.classification, CAST(NULL AS TEXT),
            CAST(NULL AS INTEGER)
     FROM public.inbound_outreach_links l
@@ -123,8 +123,6 @@ FEED_SQL = """
       ON e.workspace_id = l.workspace_id AND e.id = l.enrollment_id
     LEFT JOIN public.recipient_addresses ra
       ON ra.workspace_id = om.workspace_id AND ra.id = om.address_id
-    LEFT JOIN public.sequence_steps st
-      ON st.workspace_id = om.workspace_id AND st.id = om.step_id
     WHERE l.workspace_id = :ws AND l.campaign_id = :cid
       AND l.status = 'CONFIRMED'
       AND COALESCE(im.classification, 'HUMAN_REPLY') <> 'BOUNCE'
@@ -144,7 +142,7 @@ FEED_SQL = """
            CASE WHEN ro.kind = 'COMPLAINT' THEN 'ERROR' ELSE 'INFO' END,
            ro.occurred_at, e.frozen_destination,
            CAST(e.lead_id AS TEXT), CAST(NULL AS TEXT),
-           CAST(NULL AS TEXT), CAST(NULL AS INTEGER),
+           CAST(NULL AS TEXT), CAST(NULL AS uuid),
            CAST(NULL AS TEXT), CAST(NULL AS TEXT), CAST(NULL AS TEXT),
            CAST(NULL AS INTEGER)
     FROM public.recipient_outcomes ro
@@ -160,7 +158,7 @@ FEED_SQL = """
            COALESCE(a.completed_at, m.updated_at),
            COALESCE(m.frozen_destination, ra.canonical_address),
            CAST(e.lead_id AS TEXT), CAST(m.id AS TEXT),
-           m.content_subject, st.position,
+           m.content_subject, m.step_id,
            a.error_category, a.error_code, m.terminal_reason,
            CAST(NULL AS INTEGER)
     FROM public.messages m
@@ -174,11 +172,19 @@ FEED_SQL = """
       ON e.workspace_id = m.workspace_id AND e.id = m.enrollment_id
     LEFT JOIN public.recipient_addresses ra
       ON ra.workspace_id = m.workspace_id AND ra.id = m.address_id
-    LEFT JOIN public.sequence_steps st
-      ON st.workspace_id = m.workspace_id AND st.id = m.step_id
     WHERE m.workspace_id = :ws AND m.campaign_id = :cid
       AND m.status IN ('FAILED', 'RETRY_SCHEDULED')
 """
+
+# One campaign `c` with the timezone its days and times are shown in.
+CAMPAIGN_FROM = """
+    FROM public.campaigns c
+    JOIN public.workspaces w ON w.id = c.workspace_id
+    LEFT JOIN public.campaign_settings_versions s
+      ON s.workspace_id = c.workspace_id AND s.id = c.current_settings_id
+    WHERE c.workspace_id = :ws AND c.id = :cid
+"""
+CAMPAIGN_TIMEZONE = "COALESCE(s.timezone, w.defaults->>'timezone')"
 
 FAILURE_LABELS = {
     "RATE_LIMIT": "Provider rate limit",
@@ -224,72 +230,29 @@ def decode_activity_cursor(cursor: str | None) -> tuple[datetime, str] | None:
         ) from exc
 
 
-def _parse_date_bounds(
-    start_date_str: str | None,
-    end_date_str: str | None,
-) -> tuple[datetime, datetime]:
-    """Parse YYYY-MM-DD date boundaries into UTC datetimes covering full days."""
-    now_utc = datetime.now(UTC)
-
-    if not end_date_str:
-        end_dt = datetime.combine(now_utc.date(), time.max, tzinfo=UTC)
-    else:
-        try:
-            d = datetime.strptime(end_date_str, "%Y-%m-%d").date()
-            end_dt = datetime.combine(d, time.max, tzinfo=UTC)
-        except ValueError as exc:
-            raise AppError(
-                "validation_error",
-                "Invalid end_date format. Expected YYYY-MM-DD",
-                status_code=422,
-            ) from exc
-
-    if not start_date_str:
-        # Default: 30 days prior
-        start_dt = datetime.combine(
-            (end_dt.date() - timedelta(days=29)), time.min, tzinfo=UTC
-        )
-    else:
-        try:
-            d = datetime.strptime(start_date_str, "%Y-%m-%d").date()
-            start_dt = datetime.combine(d, time.min, tzinfo=UTC)
-        except ValueError as exc:
-            raise AppError(
-                "validation_error",
-                "Invalid start_date format. Expected YYYY-MM-DD",
-                status_code=422,
-            ) from exc
-
-    if start_dt > end_dt:
-        raise AppError(
-            "validation_error",
-            "start_date cannot be later than end_date",
-            status_code=422,
-        )
-
-    if (end_dt - start_dt).days > MAX_DATE_RANGE_DAYS:
-        raise AppError(
-            "validation_error",
-            f"Date range exceeds maximum allowed limit of {MAX_DATE_RANGE_DAYS} days",
-            status_code=422,
-        )
-
-    return start_dt, end_dt
-
-
 def _date_bounds(
-    start_date: str | None, end_date: str | None
+    start_date: date | None, end_date: date | None, timezone: str
 ) -> tuple[datetime | None, datetime | None]:
-    """Optional whole-day UTC window; unlike analytics, no 30-day default."""
-    if not start_date and not end_date:
-        return None, None
+    """[start, end) of whole days in the campaign's timezone; either may be open."""
     if start_date and end_date:
-        return _parse_date_bounds(start_date, end_date)
-    if start_date:
-        start_dt, end_dt = _parse_date_bounds(start_date, None)
-        return start_dt, end_dt
-    _, end_dt = _parse_date_bounds(None, end_date)
-    return None, end_dt
+        if start_date > end_date:
+            raise AppError(
+                "validation_error",
+                "start_date cannot be later than end_date",
+                status_code=422,
+            )
+        if (end_date - start_date).days > MAX_DATE_RANGE_DAYS:
+            raise AppError(
+                "validation_error",
+                f"A date range can be at most {MAX_DATE_RANGE_DAYS} days",
+                status_code=422,
+            )
+    if any(d and not 2000 <= d.year <= 2100 for d in (start_date, end_date)):
+        raise AppError("validation_error", "The date is out of range", status_code=422)
+    return (
+        local_midnight(start_date, timezone) if start_date else None,
+        local_midnight(end_date + timedelta(days=1), timezone) if end_date else None,
+    )
 
 
 def _like_pattern(term: str) -> str:
@@ -306,12 +269,13 @@ def _like_pattern(term: str) -> str:
 def feed_filters(
     *,
     status: CampaignActivityStatus | None,
-    start_date: str | None,
-    end_date: str | None,
+    start_date: date | None,
+    end_date: date | None,
     q: str | None,
+    timezone: str,
 ) -> tuple[list[str], dict[str, Any]]:
     """WHERE conditions on `feed` (FEED_SQL) and their parameters."""
-    start_dt, end_dt = _date_bounds(start_date, end_date)
+    start_dt, end_dt = _date_bounds(start_date, end_date, timezone)
     filters: list[str] = []
     params: dict[str, Any] = {}
     if status is not None:
@@ -321,7 +285,7 @@ def feed_filters(
         filters.append("feed.occurred_at >= :start_dt")
         params["start_dt"] = start_dt
     if end_dt is not None:
-        filters.append("feed.occurred_at <= :end_dt")
+        filters.append("feed.occurred_at < :end_dt")
         params["end_dt"] = end_dt
     if q and q.strip():
         filters.append(
@@ -390,68 +354,82 @@ class CampaignActivityService:
         *,
         activity_type: CampaignActivityType | None = None,
         status: CampaignActivityStatus | None = None,
-        start_date: str | None = None,
-        end_date: str | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
         q: str | None = None,
         limit: int = DEFAULT_LIMIT,
         cursor: str | None = None,
     ) -> CampaignActivityPage:
         ws, cid = str(context.workspace_id), str(campaign_id)
         limit = max(1, min(limit, MAX_LIMIT))
-        filters, params = feed_filters(
-            status=status, start_date=start_date, end_date=end_date, q=q
-        )
         cursor_pos = decode_activity_cursor(cursor)
-        params |= {"ws": ws, "cid": cid}
+        ids = {"ws": ws, "cid": cid}
 
-        page_filters = list(filters)
-        page_params = dict(params)
-        if activity_type is not None:
-            page_filters.append("feed.kind = :kind")
-            page_params["kind"] = activity_type.value
-        if cursor_pos is not None:
-            page_filters.append(
-                "(feed.occurred_at < :cur_at OR "
-                "(feed.occurred_at = :cur_at AND feed.row_key < :cur_key))"
-            )
-            page_params["cur_at"], page_params["cur_key"] = cursor_pos
-        where = f"WHERE {' AND '.join(page_filters)}" if page_filters else ""
-        page_sql = text(
-            f"SELECT * FROM ({FEED_SQL}) feed {where} "
-            "ORDER BY feed.occurred_at DESC, feed.row_key DESC LIMIT :lim"
-        )
-        count_where = f"WHERE {' AND '.join(filters)}" if filters else ""
-        count_sql = text(
-            f"SELECT feed.kind AS kind, COUNT(*) AS n FROM ({FEED_SQL}) feed "
-            f"{count_where} GROUP BY feed.kind"
-        )
-
-        def has_emails() -> bool:
+        def head() -> tuple[bool, str]:
             found = self.session.execute(
                 text(
                     "SELECT EXISTS (SELECT 1 FROM public.messages m "
                     "WHERE m.workspace_id = :ws AND m.campaign_id = :cid) "
-                    "FROM public.campaigns WHERE workspace_id = :ws AND id = :cid"
+                    "AS any_email, "
+                    f"{CAMPAIGN_TIMEZONE} AS timezone {CAMPAIGN_FROM}"
                 ),
-                {"ws": ws, "cid": cid},
+                ids,
             ).first()
             if found is None:
                 raise AppError("not_found", "Campaign not found", status_code=404)
-            return bool(found[0])
+            return bool(found[0]), workspace_timezone(found[1])
 
-        any_emails, rows, count_rows = read_together(
-            self.session,
-            has_emails,
-            lambda: (
-                self.session.execute(page_sql, {**page_params, "lim": limit + 1})
-                .mappings()
-                .all()
-            ),
-            lambda: (
-                self.session.execute(count_sql, params).all()
-                if cursor_pos is None
-                else []
-            ),
+        def filters_and_params() -> tuple[list[str], dict[str, Any]]:
+            # Only dates need the timezone, which costs a round trip of its own.
+            timezone = head()[1] if start_date or end_date else DEFAULT_TIMEZONE
+            filters, params = feed_filters(
+                status=status,
+                start_date=start_date,
+                end_date=end_date,
+                q=q,
+                timezone=timezone,
+            )
+            return filters, params | ids
+
+        def page() -> Any:
+            filters, params = filters_and_params()
+            if activity_type is not None:
+                filters.append("feed.kind = :kind")
+                params["kind"] = activity_type.value
+            if cursor_pos is not None:
+                filters.append(
+                    "(feed.occurred_at < :cur_at OR "
+                    "(feed.occurred_at = :cur_at AND feed.row_key < :cur_key))"
+                )
+                params["cur_at"], params["cur_key"] = cursor_pos
+            where = f"WHERE {' AND '.join(filters)}" if filters else ""
+            sql = text(
+                f"""
+                SELECT page.*, (
+                    SELECT {EMAIL_STEP_NUMBER} FROM public.sequence_steps st
+                    WHERE st.workspace_id = :ws AND st.id = page.step_id
+                ) AS step_position
+                FROM (SELECT * FROM ({FEED_SQL}) feed {where}
+                      ORDER BY feed.occurred_at DESC, feed.row_key DESC LIMIT :lim) page
+                ORDER BY page.occurred_at DESC, page.row_key DESC
+                """
+            )
+            found = self.session.execute(sql, {**params, "lim": limit + 1})
+            return found.mappings().all()
+
+        def counts_by_kind() -> Any:
+            if cursor_pos is not None:
+                return []
+            filters, params = filters_and_params()
+            where = f"WHERE {' AND '.join(filters)}" if filters else ""
+            sql = text(
+                f"SELECT feed.kind AS kind, COUNT(*) AS n FROM ({FEED_SQL}) feed "
+                f"{where} GROUP BY feed.kind"
+            )
+            return self.session.execute(sql, params).all()
+
+        (any_email, timezone), rows, count_rows = read_together(
+            self.session, head, page, counts_by_kind
         )
 
         has_more = len(rows) > limit
@@ -475,7 +453,8 @@ class CampaignActivityService:
             next_cursor=next_cursor,
             has_more=has_more,
             counts_by_type=counts,
-            has_emails=any_emails,
+            has_emails=any_email,
+            timezone=timezone,
         )
 
     @staticmethod

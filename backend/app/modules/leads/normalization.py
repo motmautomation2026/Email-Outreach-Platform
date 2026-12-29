@@ -202,6 +202,32 @@ def clean_phone(value: str | None, default_region: str) -> str | None:
     return phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.E164)
 
 
+def spaced_phone(value: str | None, default_region: str) -> str:
+    """The number for a spreadsheet: "+91 98000 00001". The spaces keep it text (without
+    them Excel shows 9.198E+11), so it needs no apostrophe and is never a formula."""
+    original = (value or "").strip()
+    try:
+        parsed = phonenumbers.parse(original, default_region)
+    except phonenumbers.NumberParseException:
+        parsed = None
+    if parsed is not None and phonenumbers.is_valid_number(parsed):
+        original = phonenumbers.format_number(
+            parsed, phonenumbers.PhoneNumberFormat.INTERNATIONAL
+        )
+    # The other separators would make a date (12-05-20) or a sum of it.
+    out = re.sub(r"[^\w+|]+", " ", original).strip()
+    if out.startswith("+") and not re.fullmatch(r"\+\d[\d ]*(?: ext \d+)?", out):
+        out = out.lstrip("+ ")
+    if " " in out or not any(ch.isdigit() for ch in out):
+        return out
+    code = f"+{parsed.country_code}" if parsed is not None else ""
+    if out.startswith("+") and code and out.startswith(code) and out != code:
+        cut = len(code)
+    else:
+        cut = max(len(out) - 5, 2 if out.startswith("+") else 1)
+    return f"{out[:cut]} {out[cut:]}".strip()
+
+
 def clean_int_range(
     value: int | str | None, field_name: str, *, minimum: int, maximum: int
 ) -> int | None:

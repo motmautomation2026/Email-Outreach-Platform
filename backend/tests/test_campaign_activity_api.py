@@ -14,11 +14,15 @@ from app.main import create_app
 
 _TABLES = [
     "CREATE TABLE public.campaigns (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL,"
-    " name TEXT NOT NULL)",
+    " name TEXT NOT NULL, current_settings_id TEXT)",
+    "CREATE TABLE public.workspaces (id TEXT PRIMARY KEY, defaults TEXT)",
+    "CREATE TABLE public.campaign_settings_versions (id TEXT PRIMARY KEY,"
+    " workspace_id TEXT NOT NULL, timezone TEXT NOT NULL)",
     "CREATE TABLE public.recipient_addresses (id TEXT PRIMARY KEY,"
     " workspace_id TEXT NOT NULL, canonical_address TEXT NOT NULL)",
     "CREATE TABLE public.sequence_steps (id TEXT PRIMARY KEY,"
-    " workspace_id TEXT NOT NULL, position INTEGER NOT NULL)",
+    " workspace_id TEXT NOT NULL, position INTEGER NOT NULL,"
+    " sequence_id TEXT, kind TEXT)",
     "CREATE TABLE public.campaign_enrollments (id TEXT PRIMARY KEY,"
     " workspace_id TEXT NOT NULL, campaign_id TEXT NOT NULL, lead_id TEXT NOT NULL,"
     " address_id TEXT NOT NULL, frozen_destination TEXT NOT NULL)",
@@ -64,7 +68,7 @@ class World:
         self.campaign = self.add_campaign(self.ws)
         self.step = _id()
         self._exec(
-            "INSERT INTO public.sequence_steps VALUES (:id, :ws, 1)",
+            "INSERT INTO public.sequence_steps VALUES (:id, :ws, 1, 's', 'EMAIL')",
             id=self.step,
             ws=self.ws,
         )
@@ -74,7 +78,10 @@ class World:
 
     def add_campaign(self, ws: str) -> str:
         cid = _id()
-        self._exec("INSERT INTO public.campaigns VALUES (:id, :ws, 'C')", id=cid, ws=ws)
+        self._exec("INSERT OR IGNORE INTO public.workspaces VALUES (:ws, '{}')", ws=ws)
+        self._exec(
+            "INSERT INTO public.campaigns VALUES (:id, :ws, 'C', NULL)", id=cid, ws=ws
+        )
         return cid
 
     def add_recipient(self, email: str, *, ws: str | None = None, campaign=None):

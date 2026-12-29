@@ -32,7 +32,9 @@ def db_session() -> Session:
         CREATE TABLE public.sequence_steps (
             id TEXT PRIMARY KEY,
             workspace_id TEXT NOT NULL,
-            position INTEGER NOT NULL
+            position INTEGER NOT NULL,
+            sequence_id TEXT,
+            kind TEXT
         );
         """
         )

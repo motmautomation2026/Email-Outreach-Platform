@@ -21,6 +21,7 @@ from app.modules.analytics.metrics import (
     MATCHED_REPLIES,
     count_unread_replies,
 )
+from app.modules.campaigns.step_number import EMAIL_STEP_NUMBER
 from app.modules.inbox.schemas import (
     ConversationDetail,
     ConversationFilter,
@@ -583,11 +584,11 @@ class InboxRepository:
         )
         # Inbound messages
         inbound_sql = text(
-            """
+            f"""
             SELECT im.id, im.mailbox_id, im.conversation_id, im.rfc_message_id,
                    im.participants, im.subject, im.content_text, im.received_at,
                    im.direction, im.association_status, im.classification,
-                   (SELECT st.position
+                   (SELECT {EMAIL_STEP_NUMBER}
                       FROM public.inbound_outreach_links l
                       JOIN public.messages om
                         ON om.workspace_id = l.workspace_id AND om.id = l.outbound_message_id
@@ -604,12 +605,12 @@ class InboxRepository:
         )
         # Outbound messages
         outbound_sql = text(
-            """
+            f"""
             SELECT id, mailbox_id, campaign_id, enrollment_id, sequence_id, step_id,
                    rfc_message_id, content_subject, content_body_html, frozen_destination,
                    frozen_sender_address, frozen_sender_name, status, accepted_at, created_at,
                    cc_addresses,
-                   (SELECT st.position FROM public.sequence_steps st
+                   (SELECT {EMAIL_STEP_NUMBER} FROM public.sequence_steps st
                      WHERE st.workspace_id = messages.workspace_id
                        AND st.id = messages.step_id) AS step_position
             FROM public.messages

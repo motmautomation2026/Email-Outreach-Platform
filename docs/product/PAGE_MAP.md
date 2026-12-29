@@ -1122,10 +1122,10 @@ and send failures (including emails waiting to retry).
 **Export CSV** (`POST .../activity/export`, I-117) downloads the campaign's emails: one row
 per lead per step, or one row per lead with a status column per step. With filters, the
 emails that have a matching entry in the feed (one row per lead: every step of a matching
-lead); without, every email, scheduled ones included. The numbers follow
+lead); without, every email, scheduled ones included. Date filters, in the list and in the
+export, are whole days in the campaign's timezone. The numbers follow
 [METRICS](METRICS.md): Replied is a human reply, Bounced a hard bounce, Opened a qualified
-open. Send-test emails are left out and deleted leads have no personal data. Step numbers
-count emails, not waits. Each export is audited (`campaign.activity_exported`).
+open. Send-test emails are left out and deleted leads have no personal data. Each export is audited (`campaign.activity_exported`).
 
 Not included:
 

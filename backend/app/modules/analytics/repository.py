@@ -39,6 +39,7 @@ from app.modules.analytics.schemas import (
     PeriodOut,
 )
 from app.modules.campaigns.planning_failures import JOB_NEEDS_ATTENTION
+from app.modules.campaigns.step_number import EMAIL_STEP_NUMBER
 from app.modules.rate_limit.policy_service import (
     DAILY_WINDOW_SECONDS,
     MAILBOX_LIMIT_UNIT,
@@ -362,14 +363,14 @@ class AnalyticsRepository:
                 **ids,
             ),
             self._rows(
-                """
-                SELECT s.id, s.position, s.email_subject
-                FROM public.sequence_steps s
+                f"""
+                SELECT st.id, {EMAIL_STEP_NUMBER} AS position, st.email_subject
+                FROM public.sequence_steps st
                 JOIN public.campaign_sequences seq
-                  ON seq.workspace_id = s.workspace_id AND seq.id = s.sequence_id
+                  ON seq.workspace_id = st.workspace_id AND seq.id = st.sequence_id
                 WHERE seq.workspace_id = :ws AND seq.campaign_id = :cid
-                  AND s.kind = 'EMAIL'
-                ORDER BY s.position, s.id
+                  AND st.kind = 'EMAIL'
+                ORDER BY st.position, st.id
                 """,
                 **ids,
             ),

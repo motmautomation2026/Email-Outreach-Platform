@@ -9,7 +9,7 @@ import csv
 import io
 import time
 import tracemalloc
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from urllib.parse import unquote
 
 import pytest
@@ -32,7 +32,10 @@ from app.modules.analytics.export import (
     export_filename,
     timezone_label,
 )
-from app.modules.analytics.schemas import ActivityExportFormat
+from app.modules.analytics.schemas import ActivityExportFormat, CampaignActivityType
+from app.modules.inbox.repository import InboxRepository
+from app.modules.leads.activity import LeadActivityService
+from app.modules.leads.normalization import spaced_phone
 from app.modules.safety.bounce_reasons import describe_bounce
 from tests.support.real_pg import MIGRATOR, as_user, throwaway_database
 from tests.test_metrics_i112_real_db import Outreach, campaign
@@ -115,11 +118,29 @@ def export(client, o: Outreach, **params) -> list[dict[str, str]]:
         ("=1+1", "'=1+1"), ("+cmd", "'+cmd"), ("-2", "'-2"), ("@SUM(A1)", "'@SUM(A1)"), ("\tx", "'\tx"), ("\rx", "'\rx"), ("\nx", "'\nx"),
         # Excel would show these as 9.19877E+11, or lose the leading zero.
         ("+919876543210", "'+919876543210"), ("919876543210", "'919876543210"), ("09876543210", "'09876543210"),
-        ("+91 98765 43210", "'+91 98765 43210"), ("42", "42"), ("5550100", "5550100"), ("0", "0"),
+        ("+91 98765 43210", "+91 98765 43210"), ("+1 650 253 0000 ext 12", "+1 650 253 0000 ext 12"), ("+1 +cmd", "'+1 +cmd"), ("42", "42"), ("5550100", "5550100"), ("0", "0"),
     ],
 )  # fmt: skip
 def test_a_cell_is_safe_in_excel(value, expected) -> None:
     assert cell(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        (None, ""), ("", ""), ("+919800000001", "+91 98000 00001"), ("098000 00001", "+91 98000 00001"),
+        ("+16502530000", "+1 650 253 0000"), ("+44 20 7946 0958", "+44 20 7946 0958"), ("+1 650-253-0000 x12", "+1 650 253 0000 ext 12"),
+        # Not real numbers: kept, but still text to Excel.
+        ("+91123", "+91 123"), ("1234567890123", "12345678 90123"), ("+999123456789", "+9991234 56789"), ("12-05-20", "12 05 20"),
+        ("12/05/2020", "12 05 2020"), ("0001", "0 001"), ("7", "7"), ("ask Ravi", "ask Ravi"),
+        # Never a formula, and never an apostrophe.
+        ("=1+1", "1 +1"), ("-98", "9 8"), ("@SUM(A1)", "SUM A1"), ("+cmd|' /C calc'!A0", "cmd| C calc A0"), ("+1+1", "1 +1"),
+    ],
+)  # fmt: skip
+def test_a_phone_is_text_without_an_apostrophe(stored, expected) -> None:
+    shown = spaced_phone(stored, "IN")
+    assert shown == expected
+    assert cell(shown) == shown
 
 
 def test_file_name_has_safe_characters_only() -> None:
@@ -180,7 +201,7 @@ def test_one_row_per_lead_per_step(client, su) -> None:
     assert list(one) == PER_STEP_COLUMNS
     assert one == {
         "Campaign": "Outbound", "Step": "Step 1", "Step Subject": "Quick idea", "Lead Email": "lead0@target0.test",
-        "First Name": "Zoë", "Last Name": "Iyer, Jr", "Company": '₹upee "Co"', "Job Title": "'=HYPERLINK(1)", "Phone": "'+919876543210",
+        "First Name": "Zoë", "Last Name": "Iyer, Jr", "Company": '₹upee "Co"', "Job Title": "'=HYPERLINK(1)", "Phone": "+91 98765 43210",
         "Sender Mailbox": "sender@acme.test", "Status": "Opened",
         "Scheduled At (IST)": "2026-12-21 05:15", "Sent At (IST)": "2026-12-21 05:15",
         "Opened": "Yes", "First Opened At (IST)": "2026-12-21 06:15", "Open Count": "1",
@@ -336,11 +357,12 @@ def test_the_activity_filters_apply(client, su) -> None:
     assert who(type="UNSUBSCRIBED") == [("lead2", "Step 1")]
     assert who(status="ERROR") == [("lead1", "Step 1")]
     assert who(q="LEAD0@") == [("lead0", "Step 1"), ("lead0", "Step 2")]
-    assert who(type="SENT", start_date="2026-12-25", end_date="2026-12-25") == [("lead0", "Step 2")]
     assert who(q="nobody") == []
     # A summary of half a lead would mislead: the whole lead, if any of it matches.
     [lead] = export(client, o, format="per_lead", type="REPLIED")
     assert (lead["Step 1 Status"], lead["Step 2 Status"]) == ("Replied", "Sent")
+    assert who(type="SENT", start_date="2026-12-26", end_date="2026-12-26") == [("lead0", "Step 2")]
+    assert who(type="SENT", start_date="2026-12-25", end_date="2026-12-25") == []
     assert download(client, o, start_date="yesterday").status_code == 422
 
 
@@ -400,6 +422,61 @@ def test_the_export_is_audited_without_lead_data(client, su) -> None:
     ).fetchall()
     who = (o.w.member, "campaign", o.campaign)
     assert [tuple(r) for r in rows] == [(*who, {"rows": 4, "format": "per_step"}), (*who, {"rows": 2, "format": "per_lead"})]
+
+
+def activity(session_factory, o: Outreach, **filters):
+    with session_factory() as session:
+        as_api(session, o.w)
+        context = WorkspaceContext(workspace_id=o.ws, user_id=o.w.owner, role_code="OWNER")
+        return CampaignActivityService(session).get_activity(context, o.campaign, **filters)
+
+
+def test_a_day_is_a_day_of_the_campaign(client, session_factory, su) -> None:
+    """00:00, 05:29 and 23:59 in India are the 21st there; 23:59 on the 20th and 00:00
+    on the 22nd are not, although UTC puts three of the five on other days."""
+    o = outreach(su, members=5)
+    midnight = datetime(2026, 12, 20, 18, 30, tzinfo=UTC)  # 21 December 00:00 in India
+    times = [midnight - MINUTE, midnight, midnight + 5 * HOUR + 29 * MINUTE, midnight + DAY - MINUTE, midnight + DAY]
+    for i, at in enumerate(times):
+        o.email(o.enroll(i), at)
+    day = date(2026, 12, 21)
+    page = activity(session_factory, o, start_date=day, end_date=day)
+    assert [i.occurred_at for i in page.items] == [times[3], times[2], times[1]]
+    assert page.counts_by_type["SENT"] == 3 and page.timezone == "Asia/Kolkata"
+    rows = export(client, o, start_date="2026-12-21", end_date="2026-12-21")
+    assert [r["Sent At (IST)"] for r in rows] == ["2026-12-21 00:00", "2026-12-21 05:29", "2026-12-21 23:59"]
+    assert len(activity(session_factory, o, start_date=day).items) == 4
+    assert len(activity(session_factory, o, end_date=day).items) == 4
+    # Without a timezone of its own the campaign has the workspace's.
+    o.set("UPDATE public.campaigns SET current_settings_id=NULL, status='DRAFT', planning_status='PENDING', activation_id=NULL, activated_sequence_id=NULL, activated_audience_id=NULL WHERE id=%s", o.campaign)
+    o.set("""UPDATE public.workspaces SET defaults='{"timezone": "America/New_York"}' WHERE id=%s""", o.ws)
+    page = activity(session_factory, o, start_date=day, end_date=day)
+    assert page.timezone == "America/New_York" and [i.occurred_at for i in page.items] == [times[4], times[3]]
+
+
+def test_step_n_is_the_nth_email_everywhere(client, session_factory, su) -> None:
+    """The sequence is email, wait, email: the second email is Step 2, not 3."""
+    o = outreach(su, members=1)
+    e = o.enroll(0)
+    o.email(e, SENT)
+    second = o.email(e, SENT + DAY, step=o.w.step2)
+    o.open(second, SENT + DAY + HOUR)
+    o.bounce(second, SENT + DAY + HOUR)
+    talk = o.answer(second, e, SENT + 2 * DAY)
+    o.unsubscribe(e, SENT + 3 * DAY)
+    steps = {i.type.value: i.step_position for i in activity(session_factory, o).items if i.type != "SENT"}
+    assert steps == {"OPENED": 2, "BOUNCED": 2, "REPLIED": 2, "UNSUBSCRIBED": None}
+    assert [i.step_position for i in activity(session_factory, o, activity_type=CampaignActivityType.SENT).items] == [2, 1]
+    assert [r["Step"] for r in export(client, o)] == ["Step 1", "Step 2"]
+    assert [s.position for s in campaign(session_factory, o).steps] == [1, 2]
+    with session_factory() as session:
+        as_api(session, o.w)
+        context = WorkspaceContext(workspace_id=o.ws, user_id=o.w.owner, role_code="OWNER")
+        lead = LeadActivityService(session).get_activity(context, o.w.lead_ids[0])
+        assert {i.sequence_step_position for i in lead.items if i.kind != "EMAIL_SENT"} <= {2, None}
+        assert sorted(i.sequence_step_position for i in lead.items if i.kind == "EMAIL_SENT") == [1, 2]
+        conversation = InboxRepository(session).get_conversation(o.ws, talk)
+        assert {m.sequence_step_position for m in conversation.messages} == {2}
 
 
 def test_the_page_knows_whether_there_is_something_to_export(session_factory, su) -> None:

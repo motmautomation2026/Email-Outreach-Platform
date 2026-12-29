@@ -276,10 +276,12 @@ export default function CampaignReviewPage() {
             {campaign.email_cc?.length ? <p>CC: {campaign.email_cc.join(", ")}</p> : null}
             {campaign.email_bcc?.length ? <p>BCC: {campaign.email_bcc.join(", ")}</p> : null}
             {sequence?.steps
-              .filter((s) => s.kind === "EMAIL" && s.email_cc_mode && s.email_cc_mode !== "INHERIT")
+              .filter((s) => s.kind === "EMAIL")
+              .map((s, index) => ({ ...s, number: index + 1 }))
+              .filter((s) => s.email_cc_mode && s.email_cc_mode !== "INHERIT")
               .map((s) => (
                 <p key={s.id}>
-                  {`Email at step ${s.position}: ${
+                  {`Step ${s.number}: ${
                     s.email_cc_mode === "NONE"
                       ? "no CC/BCC"
                       : [

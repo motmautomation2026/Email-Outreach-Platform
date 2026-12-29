@@ -36,6 +36,7 @@ MAX_ROUND_TRIPS = {
     "/campaigns/{campaign}/preflight": 6,
     "/campaigns/{campaign}/review": 6,
     "/analytics/campaigns/{campaign}/activity": 3,
+    "/analytics/campaigns/{campaign}/activity?start_date=2026-01-01&end_date=2026-12-31": 4,
     "/analytics/campaigns/{campaign}": 3,
     "/analytics/campaigns/{campaign}?period=30d": 4,
     "/analytics/dashboard?period=30d": 4,

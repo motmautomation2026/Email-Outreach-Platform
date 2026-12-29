@@ -37,6 +37,9 @@ from a CC'd or another address count for the lead; the same email stored twice c
   running, both are cut at the same time of day (today until 14:00 against yesterday until
   14:00). Counts change in percent, rates in percentage points.
 
+"Step N" is the Nth email of the sequence everywhere; waits are not steps
+(`campaigns/step_number.py`).
+
 Steps, mailboxes and campaigns count leads within themselves, so a lead who answered two
 steps counts in both and the parts can add up to more than the total.
 

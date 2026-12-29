@@ -25,7 +25,7 @@ const analytics: CampaignAnalytics = {
   previous: null,
   steps: [
     { step_id: "s1", position: 1, subject: "Quick idea", totals: totals({ sent: 100 }) },
-    { step_id: "s2", position: 3, subject: null, totals: totals({ sent: 80, contacted: 80, replies: 0, reply_rate: 0 }) },
+    { step_id: "s2", position: 2, subject: null, totals: totals({ sent: 80, contacted: 80, replies: 0, reply_rate: 0 }) },
   ],
   mailboxes: [{ mailbox_id: "mb-1", email_address: "a@acme.test", totals: totals() }],
   open_tracking_supported: true,
@@ -48,8 +48,8 @@ describe("CampaignAnalyticsClient", () => {
     show();
     const steps = within(await screen.findByRole("table", { name: "Steps" })).getAllByRole("row");
     expect(getCampaignAnalytics.mock.calls).toEqual([["ws-1", "camp-9", { preset: "all" }]]);
-    expect(steps[1]).toHaveTextContent("Email 1Quick idea10022.0%133.0%");
-    expect(steps[2]).toHaveTextContent("Email 2800"); // the wait between them is not an email
+    expect(steps[1]).toHaveTextContent("Step 1Quick idea10022.0%133.0%");
+    expect(steps[2]).toHaveTextContent("Step 2800");
     expect(within(screen.getByRole("table", { name: "Mailboxes" })).getByText("a@acme.test")).toBeInTheDocument();
     expect(screen.getAllByText("2.0%")[0]).toHaveClass("text-orange-700");
     expect(screen.queryByText(/vs previous/)).not.toBeInTheDocument();

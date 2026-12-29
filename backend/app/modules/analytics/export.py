@@ -25,7 +25,13 @@ from app.api.deps import WorkspaceContext
 from app.core.audit import record_user_audit
 from app.core.config import Settings
 from app.core.errors import AppError
-from app.modules.analytics.activity import FAILURE_LABELS, FEED_SQL, feed_filters
+from app.modules.analytics.activity import (
+    CAMPAIGN_FROM,
+    CAMPAIGN_TIMEZONE,
+    FAILURE_LABELS,
+    FEED_SQL,
+    feed_filters,
+)
 from app.modules.analytics.metrics import (
     IS_HUMAN,
     MATCHED_REPLIES,
@@ -36,6 +42,8 @@ from app.modules.analytics.schemas import (
     CampaignActivityStatus,
     CampaignActivityType,
 )
+from app.modules.campaigns.step_number import EMAIL_STEP_NUMBER
+from app.modules.leads.normalization import spaced_phone
 from app.modules.safety.bounce_reasons import describe_bounce
 from app.modules.sending.gates import ERASED_DOMAIN
 from app.modules.tracking.pixel import open_tracking_ready
@@ -83,28 +91,22 @@ _STOP_REASONS = {
     "ERASED": "Deleted",
 }
 
-_CAMPAIGN_SQL = """
-    SELECT c.name, c.status, s.timezone, w.defaults->>'timezone' AS workspace_timezone,
+_CAMPAIGN_SQL = f"""
+    SELECT c.name, c.status, {CAMPAIGN_TIMEZONE} AS timezone,
            (SELECT count(*) FROM public.sequence_steps st
             WHERE st.workspace_id = c.workspace_id AND st.kind = 'EMAIL'
               AND st.sequence_id =
                   COALESCE(c.activated_sequence_id, c.draft_sequence_id)
            ) AS steps
-    FROM public.campaigns c
-    JOIN public.workspaces w ON w.id = c.workspace_id
-    LEFT JOIN public.campaign_settings_versions s
-      ON s.workspace_id = c.workspace_id AND s.id = c.current_settings_id
-    WHERE c.workspace_id = :ws AND c.id = :cid
+    {CAMPAIGN_FROM}
 """
 
 # An unsubscribe or complaint names the lead, not an email: it belongs to the last email
 # sent before it, or to the lead's first one when none was.
 _ROWS_SQL = f"""
-    WITH steps AS (
-        SELECT id, email_subject,
-               row_number() OVER (PARTITION BY sequence_id ORDER BY position, id)
-                   AS number
-        FROM public.sequence_steps
+    WITH steps AS MATERIALIZED (
+        SELECT st.id, st.email_subject, {EMAIL_STEP_NUMBER} AS number
+        FROM public.sequence_steps st
         WHERE workspace_id = :ws AND campaign_id = :cid AND kind = 'EMAIL'
     ), replies AS (
         SELECT l.outbound_message_id AS message_id,
@@ -197,9 +199,15 @@ _ONLY = {
 _NUMBER_LIKE_TEXT = re.compile(r"0\d+|\d{12,}")
 
 
+# A spaced phone number (spaced_phone): text to a spreadsheet, not a formula.
+_SPACED_PHONE = re.compile(r"\+\d+(?: \d+)+(?: ext \d+)?")
+
+
 def cell(value: object) -> str:
     """One CSV value that a spreadsheet shows as it is and never runs as a formula."""
     out = "" if value is None else str(value)
+    if _SPACED_PHONE.fullmatch(out):
+        return out
     if out.startswith(("=", "+", "-", "@", "\t", "\r", "\n")):
         return "'" + out
     return "'" + out if _NUMBER_LIKE_TEXT.fullmatch(out) else out
@@ -286,8 +294,8 @@ def _lead(row: Mapping[str, Any]) -> list[Any]:
     if row["erased"]:
         return ["Deleted lead", *[""] * (len(_LEAD_COLUMNS) - 1)]
     return [
-        row[k]
-        for k in ("email", "first_name", "last_name", "company", "title", "phone")
+        *(row[k] for k in ("email", "first_name", "last_name", "company", "title")),
+        spaced_phone(row["phone"], Settings.current().leads_default_phone_region),
     ]
 
 
@@ -408,19 +416,13 @@ class CampaignActivityExportService:
         format: ActivityExportFormat = ActivityExportFormat.PER_STEP,
         activity_type: CampaignActivityType | None = None,
         status: CampaignActivityStatus | None = None,
-        start_date: str | None = None,
-        end_date: str | None = None,
+        start_date: date | None = None,
+        end_date: date | None = None,
         q: str | None = None,
     ) -> ActivityExport:
         """Read in batches into a temporary file, sent afterwards: a failed read
         is an error message instead of half a file, and a slow download does not keep
         one of the few database connections."""
-        filters, params = feed_filters(
-            status=status, start_date=start_date, end_date=end_date, q=q
-        )
-        if activity_type is not None:
-            filters.append("feed.kind = :kind")
-            params["kind"] = activity_type.value
         ids = {"ws": str(context.workspace_id), "cid": str(campaign_id)}
         found = self.session.execute(text(_CAMPAIGN_SQL), ids).mappings().first()
         if found is None:
@@ -428,11 +430,19 @@ class CampaignActivityExportService:
         campaign = _Campaign(
             name=found["name"],
             status=found["status"],
-            zone=ZoneInfo(
-                workspace_timezone(found["timezone"] or found["workspace_timezone"])
-            ),
+            zone=ZoneInfo(workspace_timezone(found["timezone"])),
             opens_tracked=open_tracking_ready(Settings.current()),
         )
+        filters, params = feed_filters(
+            status=status,
+            start_date=start_date,
+            end_date=end_date,
+            q=q,
+            timezone=campaign.zone.key,
+        )
+        if activity_type is not None:
+            filters.append("feed.kind = :kind")
+            params["kind"] = activity_type.value
         sql = _ROWS_SQL.format(
             matching=_MATCHING.format(where=" AND ".join(filters)) if filters else "",
             only=_ONLY[format] if filters else "",

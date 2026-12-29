@@ -348,7 +348,10 @@ export function CampaignActivityClient() {
           />
         </div>
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-          <span>Dates are whole days in UTC. The newest activity is shown first.</span>
+          <span>
+            Dates are whole days in the campaign&apos;s timezone
+            {data ? ` (${data.timezone})` : ""}. The newest activity is shown first.
+          </span>
           {filtered ? (
             <Button type="button" variant="ghost" size="sm" onClick={clearFilters}>
               Clear filters

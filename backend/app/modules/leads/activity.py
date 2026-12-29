@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import WorkspaceContext
 from app.core.errors import AppError
+from app.modules.campaigns.step_number import EMAIL_STEP_NUMBER
 from app.schemas.leads import LeadActivityItem, LeadActivityOut
 
 _BODY_PREVIEW_CHARS = 300
@@ -76,7 +77,7 @@ class LeadActivityService:
             f"""
             SELECT m.id AS message_id, m.accepted_at AS at,
                    m.content_subject AS subject, m.campaign_id,
-                   camp.name AS campaign_name, st.position AS step_position
+                   camp.name AS campaign_name, {EMAIL_STEP_NUMBER} AS step_position
             {base_from}
             WHERE e.workspace_id = :ws AND e.lead_id = :lid
               AND m.status = 'SENT' AND m.accepted_at IS NOT NULL
@@ -96,14 +97,14 @@ class LeadActivityService:
             )
 
         for r in self._rows(
-            """
+            f"""
             SELECT me.kind, me.bounce_type,
                    CASE WHEN me.kind = 'OPENED' THEN me.qualified_count
                         ELSE me.occurrence_count END AS occurrence_count,
                    CASE WHEN me.kind = 'OPENED' THEN me.qualified_at
                         ELSE me.first_occurred_at END AS at, m.id AS message_id,
                    m.content_subject AS subject, m.campaign_id,
-                   camp.name AS campaign_name, st.position AS step_position
+                   camp.name AS campaign_name, {EMAIL_STEP_NUMBER} AS step_position
             FROM public.message_events me
             JOIN public.messages m
               ON m.workspace_id = me.workspace_id AND m.id = me.message_id
@@ -134,11 +135,11 @@ class LeadActivityService:
             )
 
         for r in self._rows(
-            """
+            f"""
             SELECT im.id AS inbound_id, im.received_at AS at, im.subject,
                    im.content_text, im.participants, im.classification,
                    im.conversation_id, l.campaign_id,
-                   camp.name AS campaign_name, st.position AS step_position
+                   camp.name AS campaign_name, {EMAIL_STEP_NUMBER} AS step_position
             FROM public.inbound_outreach_links l
             JOIN public.inbound_messages im
               ON im.workspace_id = l.workspace_id AND im.id = l.inbound_message_id

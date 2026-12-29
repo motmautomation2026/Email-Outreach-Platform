@@ -137,6 +137,8 @@ export interface CampaignActivityPage {
   counts_by_type: Record<CampaignActivityType, number> | null;
   // The campaign has emails, sent or not yet, whatever the filters.
   has_emails: boolean;
+  // The date filters are whole days in this timezone.
+  timezone: string;
   click_tracking_supported: boolean;
   delivery_confirmation_supported: boolean;
 }

@@ -100,7 +100,7 @@ class DashboardOut(BaseModel):
 
 class CampaignStepMetrics(BaseModel):
     step_id: UUID
-    position: int
+    position: int  # the Nth email
     subject: str | None
     totals: MetricTotals
 
@@ -154,7 +154,7 @@ class CampaignActivityItem(BaseModel):
     lead_id: UUID | None = None
     message_id: UUID | None = None
     subject: str | None = None
-    step_position: int | None = None
+    step_position: int | None = Field(default=None, description="The Nth email")
     detail: str | None = None
     open_count: int | None = Field(default=None, ge=0)
 
@@ -170,6 +170,9 @@ class CampaignActivityPage(BaseModel):
         default=None,
         description="Per-type totals for the current search, status and date "
         "filters (ignores the type filter). Only present on the first page.",
+    )
+    timezone: str = Field(
+        description="The date filters are whole days in this timezone"
     )
     has_emails: bool = Field(
         default=False,
