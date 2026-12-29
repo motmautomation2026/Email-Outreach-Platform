@@ -1,5 +1,6 @@
-import { apiRequest } from "@/lib/api-client";
+import { apiDownload, apiRequest } from "@/lib/api-client";
 import type {
+  ActivityExportFormat,
   CampaignActivityPage,
   CampaignActivityStatus,
   CampaignActivityType,
@@ -38,27 +39,35 @@ export async function getCampaignAnalytics(
   return response.data;
 }
 
-export type CampaignActivityParams = {
+export type CampaignActivityFilters = {
   type?: CampaignActivityType | null;
   status?: CampaignActivityStatus | null;
   startDate?: string | null;
   endDate?: string | null;
   q?: string | null;
+};
+
+export type CampaignActivityParams = CampaignActivityFilters & {
   limit?: number;
   cursor?: string | null;
 };
+
+function filterQuery(filters: CampaignActivityFilters): URLSearchParams {
+  const query = new URLSearchParams();
+  if (filters.type) query.set("type", filters.type);
+  if (filters.status) query.set("status", filters.status);
+  if (filters.startDate) query.set("start_date", filters.startDate);
+  if (filters.endDate) query.set("end_date", filters.endDate);
+  if (filters.q) query.set("q", filters.q);
+  return query;
+}
 
 export async function getCampaignActivity(
   workspaceId: string,
   campaignId: string,
   params: CampaignActivityParams = {},
 ): Promise<CampaignActivityPage> {
-  const query = new URLSearchParams();
-  if (params.type) query.set("type", params.type);
-  if (params.status) query.set("status", params.status);
-  if (params.startDate) query.set("start_date", params.startDate);
-  if (params.endDate) query.set("end_date", params.endDate);
-  if (params.q) query.set("q", params.q);
+  const query = filterQuery(params);
   if (params.limit) query.set("limit", String(params.limit));
   if (params.cursor) query.set("cursor", params.cursor);
 
@@ -66,4 +75,18 @@ export async function getCampaignActivity(
   const endpoint = `/api/v1/workspaces/${workspaceId}/analytics/campaigns/${campaignId}/activity${qs ? `?${qs}` : ""}`;
   const response = await apiRequest<CampaignActivityPage>(endpoint);
   return response.data;
+}
+
+export function exportCampaignActivity(
+  workspaceId: string,
+  campaignId: string,
+  format: ActivityExportFormat,
+  filters: CampaignActivityFilters,
+): Promise<{ blob: Blob; filename: string | null }> {
+  const query = filterQuery(filters);
+  query.set("format", format);
+  return apiDownload(
+    `/api/v1/workspaces/${workspaceId}/analytics/campaigns/${campaignId}/activity/export?${query}`,
+    { method: "POST" },
+  );
 }

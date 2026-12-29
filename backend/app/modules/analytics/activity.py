@@ -30,7 +30,7 @@ _PREVIEW_CHARS = 300
 # provider references or user agents. Columns are the same in every branch:
 #   row_key (unique, orders ties), kind, status, occurred_at, email, lead_id,
 #   message_id, subject, step_position, d1..d3 (raw detail facts), open_count.
-_FEED_SQL = """
+FEED_SQL = """
     SELECT 'SENT:' || CAST(m.id AS TEXT) AS row_key, 'SENT' AS kind,
            'SUCCESS' AS status, m.accepted_at AS occurred_at,
            COALESCE(m.frozen_destination, ra.canonical_address) AS email,
@@ -180,7 +180,7 @@ _FEED_SQL = """
       AND m.status IN ('FAILED', 'RETRY_SCHEDULED')
 """
 
-_FAILURE_LABELS = {
+FAILURE_LABELS = {
     "RATE_LIMIT": "Provider rate limit",
     "TEMPORARY_PROVIDER_ERROR": "Temporary provider error",
     "TRANSIENT_FAILURE": "Temporary failure",
@@ -303,6 +303,35 @@ def _like_pattern(term: str) -> str:
     return f"%{escaped}%"
 
 
+def feed_filters(
+    *,
+    status: CampaignActivityStatus | None,
+    start_date: str | None,
+    end_date: str | None,
+    q: str | None,
+) -> tuple[list[str], dict[str, Any]]:
+    """WHERE conditions on `feed` (FEED_SQL) and their parameters."""
+    start_dt, end_dt = _date_bounds(start_date, end_date)
+    filters: list[str] = []
+    params: dict[str, Any] = {}
+    if status is not None:
+        filters.append("feed.status = :status")
+        params["status"] = status.value
+    if start_dt is not None:
+        filters.append("feed.occurred_at >= :start_dt")
+        params["start_dt"] = start_dt
+    if end_dt is not None:
+        filters.append("feed.occurred_at <= :end_dt")
+        params["end_dt"] = end_dt
+    if q and q.strip():
+        filters.append(
+            "(LOWER(feed.email) LIKE :q ESCAPE '\\' "
+            "OR LOWER(feed.subject) LIKE :q ESCAPE '\\')"
+        )
+        params["q"] = _like_pattern(q)
+    return filters, params
+
+
 def _detail(kind: str, status: str, row: Mapping[str, Any]) -> str | None:
     d1, d2, d3 = row["d1"], row["d2"], row["d3"]
     if kind == "SENT":
@@ -332,7 +361,7 @@ def _detail(kind: str, status: str, row: Mapping[str, Any]) -> str | None:
     if kind == "COMPLAINED":
         return "Recipient reported the email as spam"
     if kind == "FAILED":
-        parts = [_FAILURE_LABELS.get(str(d1), str(d1)) if d1 else "Send failed"]
+        parts = [FAILURE_LABELS.get(str(d1), str(d1)) if d1 else "Send failed"]
         if d2:
             parts.append(str(d2))
         if d3:
@@ -369,26 +398,11 @@ class CampaignActivityService:
     ) -> CampaignActivityPage:
         ws, cid = str(context.workspace_id), str(campaign_id)
         limit = max(1, min(limit, MAX_LIMIT))
-        start_dt, end_dt = _date_bounds(start_date, end_date)
+        filters, params = feed_filters(
+            status=status, start_date=start_date, end_date=end_date, q=q
+        )
         cursor_pos = decode_activity_cursor(cursor)
-
-        params: dict[str, Any] = {"ws": ws, "cid": cid}
-        filters: list[str] = []
-        if status is not None:
-            filters.append("feed.status = :status")
-            params["status"] = status.value
-        if start_dt is not None:
-            filters.append("feed.occurred_at >= :start_dt")
-            params["start_dt"] = start_dt
-        if end_dt is not None:
-            filters.append("feed.occurred_at <= :end_dt")
-            params["end_dt"] = end_dt
-        if q and q.strip():
-            filters.append(
-                "(LOWER(feed.email) LIKE :q ESCAPE '\\' "
-                "OR LOWER(feed.subject) LIKE :q ESCAPE '\\')"
-            )
-            params["q"] = _like_pattern(q)
+        params |= {"ws": ws, "cid": cid}
 
         page_filters = list(filters)
         page_params = dict(params)
@@ -403,29 +417,31 @@ class CampaignActivityService:
             page_params["cur_at"], page_params["cur_key"] = cursor_pos
         where = f"WHERE {' AND '.join(page_filters)}" if page_filters else ""
         page_sql = text(
-            f"SELECT * FROM ({_FEED_SQL}) feed {where} "
+            f"SELECT * FROM ({FEED_SQL}) feed {where} "
             "ORDER BY feed.occurred_at DESC, feed.row_key DESC LIMIT :lim"
         )
         count_where = f"WHERE {' AND '.join(filters)}" if filters else ""
         count_sql = text(
-            f"SELECT feed.kind AS kind, COUNT(*) AS n FROM ({_FEED_SQL}) feed "
+            f"SELECT feed.kind AS kind, COUNT(*) AS n FROM ({FEED_SQL}) feed "
             f"{count_where} GROUP BY feed.kind"
         )
 
-        def require_campaign() -> None:
+        def has_emails() -> bool:
             found = self.session.execute(
                 text(
-                    "SELECT 1 FROM public.campaigns "
-                    "WHERE workspace_id = :ws AND id = :cid"
+                    "SELECT EXISTS (SELECT 1 FROM public.messages m "
+                    "WHERE m.workspace_id = :ws AND m.campaign_id = :cid) "
+                    "FROM public.campaigns WHERE workspace_id = :ws AND id = :cid"
                 ),
                 {"ws": ws, "cid": cid},
             ).first()
             if found is None:
                 raise AppError("not_found", "Campaign not found", status_code=404)
+            return bool(found[0])
 
-        _, rows, count_rows = read_together(
+        any_emails, rows, count_rows = read_together(
             self.session,
-            require_campaign,
+            has_emails,
             lambda: (
                 self.session.execute(page_sql, {**page_params, "lim": limit + 1})
                 .mappings()
@@ -459,6 +475,7 @@ class CampaignActivityService:
             next_cursor=next_cursor,
             has_more=has_more,
             counts_by_type=counts,
+            has_emails=any_emails,
         )
 
     @staticmethod

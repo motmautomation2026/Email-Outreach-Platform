@@ -13,7 +13,7 @@ vi.mock("@/lib/supabase/client", () => ({
   }),
 }));
 
-import { apiRequest, ApiError } from "@/lib/api-client";
+import { apiDownload, apiRequest, ApiError } from "@/lib/api-client";
 
 function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), {
@@ -40,6 +40,23 @@ describe("apiRequest", () => {
 
     const [, init] = fetchMock.mock.calls[0];
     expect(init.headers.Authorization).toBe("Bearer token-123");
+  });
+
+  it("returns a downloaded file with the name the server gave it", async () => {
+    getSession.mockResolvedValue({ data: { session: { access_token: "token-123" } } });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response("a,b", {
+          headers: {
+            "Content-Disposition": "attachment; filename*=UTF-8''Z%C3%BCrich%20-%20Activity.csv",
+          },
+        }),
+      ),
+    );
+    const { blob, filename } = await apiDownload("/api/v1/export", { method: "POST" });
+    expect(filename).toBe("Zürich - Activity.csv");
+    expect(blob.size).toBe(3);
   });
 
   it("labels JSON requests as JSON but leaves multipart uploads to the browser", async () => {

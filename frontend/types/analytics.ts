@@ -112,6 +112,8 @@ export type CampaignActivityType =
 
 export type CampaignActivityStatus = "SUCCESS" | "INFO" | "WARNING" | "ERROR";
 
+export type ActivityExportFormat = "per_step" | "per_lead";
+
 export interface CampaignActivityItem {
   id: string;
   type: CampaignActivityType;
@@ -133,6 +135,8 @@ export interface CampaignActivityPage {
   has_more: boolean;
   // Present on the first page only; ignores the type filter.
   counts_by_type: Record<CampaignActivityType, number> | null;
+  // The campaign has emails, sent or not yet, whatever the filters.
+  has_emails: boolean;
   click_tracking_supported: boolean;
   delivery_confirmation_supported: boolean;
 }

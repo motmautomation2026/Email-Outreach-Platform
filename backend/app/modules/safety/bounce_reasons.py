@@ -80,6 +80,42 @@ def classify_bounce(
     return BounceCategory.OTHER
 
 
+_FULL = re.compile(
+    r"\b[45]\.2\.2\b|mailbox (?:is )?full|over ?quota|quota exceeded|out of storage"
+)
+_NO_MAIL_SERVER_CODES = {"5.1.2", "5.4.4", "5.4.310"}
+_NO_MAIL_SERVER_TEXT = re.compile(
+    r"null mx|no mx|nxdomain|(?:domain|host) (?:is )?(?:unknown|not found"
+    r"|does not exist|doesn't exist)"
+)
+_BASIC_CODE = re.compile(r"(?:^|;)\s*([45]\d\d)\b")
+_DESCRIPTIONS = {
+    BounceCategory.INVALID_ADDRESS: "Address does not exist",
+    BounceCategory.POLICY: "Rejected by recipient policy",
+    BounceCategory.MAIL_LOOP: "Mail loop on the recipient's side",
+    BounceCategory.GROUP_RESTRICTED: "Group does not accept outside senders",
+    BounceCategory.SOFT: "Temporary delivery problem",
+    BounceCategory.OTHER: "Rejected by the recipient's server",
+}
+
+
+def describe_bounce(bounce_type: str, code: str | None, detail: str | None) -> str:
+    """One bounce in plain words with its SMTP code, never the diagnostic text itself:
+    that can name the recipient."""
+    words = _ADDRESS_OR_HOST.sub(" ", " ".join((detail or "").lower().split()))
+    category = classify_bounce(bounce_type, code, detail)
+    reason = _DESCRIPTIONS[category]
+    if _FULL.search(f"{code or ''} {(detail or '').lower()}"):
+        reason = "Mailbox full"
+    elif category in (BounceCategory.INVALID_ADDRESS, BounceCategory.OTHER) and (
+        code in _NO_MAIL_SERVER_CODES or _NO_MAIL_SERVER_TEXT.search(words)
+    ):
+        reason = "Domain has no mail server"
+    basic = _BASIC_CODE.search(detail or "")
+    codes = dict.fromkeys(c for c in (basic and basic[1], code) if c)
+    return f"{reason} ({' '.join(codes)})" if codes else reason
+
+
 def counts_toward_hold(category: BounceCategory) -> bool:
     return category not in _NOT_COUNTED
 

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -14,8 +14,15 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => searchParamsMock,
 }));
 
-const { getCampaignActivity } = vi.hoisted(() => ({ getCampaignActivity: vi.fn() }));
-vi.mock("@/lib/analytics-api", () => ({ getCampaignActivity }));
+const { getCampaignActivity, exportCampaignActivity, saveFile, toast } = vi.hoisted(() => ({
+  getCampaignActivity: vi.fn(),
+  exportCampaignActivity: vi.fn(),
+  saveFile: vi.fn(),
+  toast: vi.fn(),
+}));
+vi.mock("@/lib/analytics-api", () => ({ getCampaignActivity, exportCampaignActivity }));
+vi.mock("@/lib/save-file", () => ({ saveFile }));
+vi.mock("@/components/ui/toast", () => ({ useToast: () => ({ toast }) }));
 
 const { useWorkspace } = vi.hoisted(() => ({ useWorkspace: vi.fn() }));
 vi.mock("@/lib/workspace-context", () => ({ useWorkspace }));
@@ -62,6 +69,7 @@ function page(overrides: Partial<CampaignActivityPage> = {}): CampaignActivityPa
       COMPLAINED: 0,
       FAILED: 1,
     },
+    has_emails: true,
     click_tracking_supported: false,
     delivery_confirmation_supported: false,
     ...overrides,
@@ -201,6 +209,66 @@ describe("CampaignActivityClient", () => {
     );
     await userEvent.click(screen.getByRole("button", { name: "First page" }));
     expect(push).toHaveBeenLastCalledWith("/app/campaigns/camp-1/activity");
+  });
+
+  it("exports one row per lead per step by default, with the current filters", async () => {
+    searchParamsMock = new URLSearchParams("type=SENT&status=SUCCESS&from=2026-10-01&to=2026-10-09&q=ada");
+    const blob = new Blob(["x"]);
+    let finish: (file: { blob: Blob; filename: string }) => void = () => {};
+    exportCampaignActivity.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    setup(page());
+    await screen.findByText("ada@example.test");
+    await userEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+    expect(screen.getByText(/Opens are approximate/)).toBeInTheDocument();
+    expect(screen.getByText(/matches the current filters/)).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /One row per lead per step/ })).toBeChecked();
+
+    const download = screen.getByRole("button", { name: "Download CSV" });
+    await userEvent.click(download);
+    expect(download).toBeDisabled();
+    expect(download).toHaveAttribute("aria-busy", "true");
+    expect(exportCampaignActivity).toHaveBeenCalledWith("ws-1", "camp-1", "per_step", {
+      type: "SENT",
+      status: "SUCCESS",
+      startDate: "2026-10-01",
+      endDate: "2026-10-09",
+      q: "ada",
+    });
+    finish({ blob, filename: "Q4 - Activity - 2026-10-10.csv" });
+    await waitFor(() =>
+      expect(saveFile).toHaveBeenCalledWith(blob, "Q4 - Activity - 2026-10-10.csv"),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("exports one row per lead, and says when that fails", async () => {
+    exportCampaignActivity.mockRejectedValue(new Error("boom"));
+    setup(page());
+    await screen.findByText("ada@example.test");
+    await userEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+    await userEvent.click(screen.getByRole("radio", { name: /A summary/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Download CSV" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.any(String), "error"));
+    expect(exportCampaignActivity.mock.calls[0][2]).toBe("per_lead");
+    expect(saveFile).not.toHaveBeenCalled();
+  });
+
+  it("offers an export while emails are only scheduled, not when there is nothing", async () => {
+    setup(page({ items: [] }));
+    await screen.findByText("No activity yet");
+    expect(screen.getByRole("button", { name: "Export CSV" })).toBeEnabled();
+    cleanup();
+
+    setup(page({ items: [], has_emails: false }));
+    await screen.findByText("No activity yet");
+    expect(screen.getByRole("button", { name: "Export CSV" })).toBeDisabled();
+    expect(screen.getByTitle("Nothing to export")).toBeInTheDocument();
+    cleanup();
+
+    searchParamsMock = new URLSearchParams("q=zed");
+    setup(page({ items: [] }));
+    await screen.findByText("No matching activity");
+    expect(screen.getByRole("button", { name: "Export CSV" })).toBeDisabled();
   });
 
   it("never shows an erased person's placeholder address", async () => {

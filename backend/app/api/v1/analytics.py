@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from datetime import date
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import WorkspaceContext, get_db
@@ -13,7 +15,9 @@ from app.modules.analytics.activity import (
     MAX_LIMIT,
     CampaignActivityService,
 )
+from app.modules.analytics.export import CampaignActivityExportService
 from app.modules.analytics.schemas import (
+    ActivityExportFormat,
     CampaignActivityPage,
     CampaignActivityStatus,
     CampaignActivityType,
@@ -95,4 +99,40 @@ def get_campaign_activity(
         q=q,
         limit=limit,
         cursor=cursor,
+    )
+
+
+# POST: it writes an audit event, and the web client never repeats a POST by itself.
+@router.post(
+    "/campaigns/{campaign_id}/activity/export", response_class=StreamingResponse
+)
+def export_campaign_activity(
+    campaign_id: UUID,
+    format: ActivityExportFormat = Query(default=ActivityExportFormat.PER_STEP),
+    type: CampaignActivityType | None = Query(default=None),
+    status: CampaignActivityStatus | None = Query(default=None),
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
+    q: str | None = Query(default=None, max_length=100),
+    context: WorkspaceContext = Depends(require_permission("product.read")),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    """The campaign's emails as CSV. The filters are the ones of the activity list."""
+    export = CampaignActivityExportService(db).export(
+        context,
+        campaign_id,
+        format=format,
+        activity_type=type,
+        status=status,
+        start_date=start_date,
+        end_date=end_date,
+        q=q,
+    )
+    return StreamingResponse(
+        export.chunks(),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(export.filename)}",
+            "Cache-Control": "no-store",
+        },
     )

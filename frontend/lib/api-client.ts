@@ -150,6 +150,28 @@ type ApiRequestInit = Omit<RequestInit, "headers"> & {
   idempotencyKey?: string;
 };
 
+/** The file an endpoint answers with, and the name the server gave it. */
+export async function apiDownload(
+  path: string,
+  init: ApiRequestInit = {},
+): Promise<{ blob: Blob; filename: string | null }> {
+  const response = await apiFetch(path, init);
+  const name = /filename\*=UTF-8''([^;]+)/.exec(response.headers.get("content-disposition") ?? "");
+  return { blob: await response.blob(), filename: name ? decodeURIComponent(name[1]) : null };
+}
+
+export async function apiRequest<T>(
+  path: string,
+  init: ApiRequestInit = {},
+): Promise<{ data: T; requestId: string | null }> {
+  const response = await apiFetch(path, init);
+  const requestId = response.headers.get("x-request-id");
+  if (response.status === 204) {
+    return { data: undefined as T, requestId };
+  }
+  return { data: (await response.json()) as T, requestId };
+}
+
 /**
  * The one authoritative client the whole app uses to call the backend.
  * Attaches the current Supabase access token as a bearer credential (never
@@ -158,10 +180,7 @@ type ApiRequestInit = Omit<RequestInit, "headers"> & {
  * centralized here so no page duplicates token/401 handling. Reads also
  * retry transient failures (see fetchWithRetry).
  */
-export async function apiRequest<T>(
-  path: string,
-  init: ApiRequestInit = {},
-): Promise<{ data: T; requestId: string | null }> {
+async function apiFetch(path: string, init: ApiRequestInit): Promise<Response> {
   const { idempotencyKey, headers: extraHeaders, ...rest } = init;
 
   async function doFetch(accessToken: string | null): Promise<Response> {
@@ -210,11 +229,7 @@ export async function apiRequest<T>(
     }
     throw new ApiError(message, response.status, code, requestId, details);
   }
-
-  if (response.status === 204) {
-    return { data: undefined as T, requestId };
-  }
-  return { data: (await response.json()) as T, requestId };
+  return response;
 }
 
 export async function getBackendHealth() {

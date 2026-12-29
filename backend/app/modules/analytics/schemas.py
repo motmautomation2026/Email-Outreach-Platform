@@ -138,6 +138,11 @@ class CampaignActivityStatus(StrEnum):
     ERROR = "ERROR"
 
 
+class ActivityExportFormat(StrEnum):
+    PER_STEP = "per_step"
+    PER_LEAD = "per_lead"
+
+
 class CampaignActivityItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -165,6 +170,10 @@ class CampaignActivityPage(BaseModel):
         default=None,
         description="Per-type totals for the current search, status and date "
         "filters (ignores the type filter). Only present on the first page.",
+    )
+    has_emails: bool = Field(
+        default=False,
+        description="The campaign has emails, sent or not yet, whatever the filters",
     )
     click_tracking_supported: bool = False
     delivery_confirmation_supported: bool = False

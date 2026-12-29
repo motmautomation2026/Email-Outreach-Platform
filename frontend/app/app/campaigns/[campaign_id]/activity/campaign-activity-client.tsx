@@ -34,6 +34,7 @@ import { errorMessage } from "@/lib/errors";
 import { formatDateTime, formatNumber, formatRelativeTime } from "@/lib/format";
 import { useDebouncedValue } from "@/lib/use-debounced-value";
 import { useWorkspace } from "@/lib/workspace-context";
+import { ExportActivityButton } from "./export-activity-button";
 import type {
   CampaignActivityItem,
   CampaignActivityStatus,
@@ -275,19 +276,29 @@ export function CampaignActivityClient() {
           value={type ?? "ALL"}
           onChange={(value) => updateParam("type", value === "ALL" ? "" : value)}
         />
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => activityQuery.refetch()}
-          disabled={activityQuery.isFetching}
-        >
-          <RefreshCw
-            className={`h-4 w-4 ${activityQuery.isFetching ? "animate-spin" : ""}`}
-            aria-hidden="true"
+        <div className="flex items-center gap-2">
+          <ExportActivityButton
+            workspaceId={activeWorkspaceId}
+            campaignId={campaignId}
+            filters={{ type, status, startDate: from, endDate: to, q }}
+            filtered={filtered}
+            nothingToExport={Boolean(data) && !(filtered ? items.length > 0 : data?.has_emails)}
+            disabled={!data}
           />
-          Refresh
-        </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => activityQuery.refetch()}
+            disabled={activityQuery.isFetching}
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${activityQuery.isFetching ? "animate-spin" : ""}`}
+              aria-hidden="true"
+            />
+            Refresh
+          </Button>
+        </div>
       </div>
 
       <section

@@ -22,6 +22,7 @@ import {
 } from "@/lib/lead-fields";
 import { listLeadLists } from "@/lib/leads-api";
 import { useWorkspace } from "@/lib/workspace-context";
+import { saveFile } from "@/lib/save-file";
 import type {
   ImportCreateIn,
   ImportJob,
@@ -34,14 +35,7 @@ type Step = "UPLOAD" | "MAP" | "CONFIRM";
 
 function downloadSampleCsv(fields: LeadImportField[], filename: string) {
   const blob = new Blob([buildSampleCsv(fields)], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
+  saveFile(blob, filename);
 }
 
 type NewImportPageClientProps = {

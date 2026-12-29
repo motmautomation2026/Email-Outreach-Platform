@@ -78,6 +78,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "X-Correlation-ID",
             "Idempotency-Key",
         ],
+        expose_headers=["Content-Disposition"],  # the name of a downloaded file
     )
     # Inside request_id_middleware, so its log line carries the request id.
     app.middleware("http")(request_timing_middleware)
