@@ -55,7 +55,7 @@ class _FakeService:
     events: _Events
 
     def __init__(self, session: _FakeSession, *, settings: Any) -> None:
-        pass
+        self.updated_lead_ids: list[Any] = []
 
     def claim(self, **kwargs: Any) -> dict[str, Any] | None:
         self.events.log.append(f"claim:{kwargs['lease_owner']}")
