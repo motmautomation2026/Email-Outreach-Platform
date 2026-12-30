@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-import { formatDateTime } from "@/lib/format";
+import { formatDate, formatDateTime, formatNumber } from "@/lib/format";
 import type { CampaignNextSend } from "@/types/domain";
 
 const BECAUSE: Partial<Record<CampaignNextSend["reason"], string>> = {
@@ -45,6 +45,14 @@ export function NextSendLine({
       ) : (
         "The next email is due now."
       )}
+      {nextSend.per_day ? <> Up to {formatNumber(nextSend.per_day)} per day</> : null}
+      {nextSend.per_day && nextSend.finishes_at ? (
+        <>
+          , finishes around{" "}
+          <span className="font-semibold">{formatDate(nextSend.finishes_at)}</span>
+        </>
+      ) : null}
+      {nextSend.per_day ? "." : null}
     </p>
   );
 }

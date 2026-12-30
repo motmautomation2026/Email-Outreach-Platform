@@ -14,6 +14,7 @@ from app.modules.campaigns.mailbox_assignment import assign_mailbox_for_recipien
 from app.modules.campaigns.pacing import (
     DuePlanner,
     MailboxPacing,
+    ReplanPlanner,
     daily_equivalent,
     pacing_from_policies,
     per_mailbox_daily,
@@ -313,3 +314,54 @@ class TestPlanning:
         )
 
         assert when > MONDAY_MORNING
+
+
+# --- planning a resumed campaign again (I-120) --------------------------------
+
+
+def _replanner(limit: int | None, emails=(), cap: int = 500, **window):
+    now = datetime(2026, 12, 30, 9, tzinfo=UTC)
+    settings = {
+        "timezone": "UTC",
+        "weekday_set": 127,
+        "window_start_local": time(9, 0),
+        "window_end_local": time(17, 0),
+        **window,
+    }
+    mailbox = uuid.uuid4()
+    planner = ReplanPlanner(
+        WindowCalendar(now, **settings),
+        project=lambda at: project_into_window(at, **settings),
+        mailbox_count=1,
+        campaign_daily_limit=limit,
+        policies={
+            mailbox: [
+                {"window_seconds": 86400, "limit_value": cap, "min_spacing_seconds": 60}
+            ]
+        },
+        default=MailboxPacing(50, 60),
+        recipients=1,
+        emails={mailbox: emails},
+    )
+
+    def place(key, earliest=now):
+        return planner.place(mailbox, earliest=earliest, units=1, jitter_key=key)
+
+    return place, now
+
+
+def test_replan_past_the_scan_limit_piles_up_at_the_end_not_now() -> None:
+    place, now = _replanner(1)
+    times = [place(str(i)) for i in range(402)]
+    assert times[0] < now + timedelta(hours=1)
+    assert min(times[400:]) > now + timedelta(days=399)
+
+
+def test_replan_spreads_only_what_is_left_of_todays_limit() -> None:
+    now = datetime(2026, 12, 30, 9, tzinfo=UTC)
+    sent = [(now - timedelta(hours=1), 1, True)] * 8
+    place, _ = _replanner(10, sent)
+    today = [place(str(i)) for i in range(2)]
+    assert [t.date() for t in today] == [now.date()] * 2
+    assert today[1] - today[0] > timedelta(hours=3)  # two over eight hours
+    assert place("next").date() == now.date() + timedelta(days=1)

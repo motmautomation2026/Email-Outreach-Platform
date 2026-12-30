@@ -20,13 +20,15 @@ Everything here is pure: no database, no clock.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Mapping
+from bisect import bisect_left, insort
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID
 
 from app.modules.campaigns.scheduling import WindowCalendar
 from app.modules.rate_limit.policy_service import MIN_CAP_WINDOW_SECONDS
+from app.modules.rate_limit.slots import SLOT_MARGIN, RollingCap, next_free_slot
 
 _SECONDS_PER_DAY = 86_400
 # Jitter keeps many campaigns from landing on the same second. It never exceeds
@@ -265,3 +267,107 @@ class SpreadPlanner:
             min_spacing_seconds=pacing.min_spacing_seconds,
             jitter_key=jitter_key,
         )
+
+
+# (time, recipients, belongs to the campaign being planned) of one email.
+MailboxEmail = tuple[datetime, int, bool]
+
+
+class ReplanPlanner:
+    """Plans a resumed campaign's waiting emails again with its current settings
+    (I-120). Each `place` takes the first free time from `earliest` that fits:
+
+    * the campaign's daily share of the mailbox, spread evenly over what is left of
+      each sending window, counting what it already sent that day;
+    * the mailbox's own limits and spacing, counting every email it sent in the last
+      day or still has planned, of any campaign.
+
+    `emails` is that list per mailbox; the caller loads it once per batch, so the
+    database is the memory between batches. Pure: no database, no clock."""
+
+    def __init__(
+        self,
+        calendar: WindowCalendar,
+        *,
+        project: Callable[[datetime], datetime],
+        mailbox_count: int,
+        campaign_daily_limit: int | None,
+        policies: Mapping[UUID, Sequence[Mapping[str, int]]],
+        default: MailboxPacing,
+        recipients: int,
+        emails: Mapping[UUID, Iterable[MailboxEmail]],
+    ) -> None:
+        self._calendar = calendar
+        self._project = project
+        self._mailbox_count = mailbox_count
+        self._daily_limit = campaign_daily_limit
+        self._policies = policies
+        self._default = default
+        self._recipients = recipients
+        self._emails = {mailbox: sorted(rows) for mailbox, rows in emails.items()}
+        self._own = {
+            mailbox: [at for at, _, own in rows if own]
+            for mailbox, rows in self._emails.items()
+        }
+
+    def place(
+        self,
+        mailbox_id: UUID,
+        *,
+        earliest: datetime,
+        units: int,
+        jitter_key: UUID | str,
+    ) -> datetime:
+        policies = self._policies.get(mailbox_id, ())
+        pacing = pacing_from_policies(policies, self._default, self._recipients)
+        share = per_mailbox_daily(
+            pacing.daily_cap, self._daily_limit, self._mailbox_count
+        )
+        caps = [
+            RollingCap(timedelta(seconds=row["window_seconds"]), row["limit_value"])
+            for row in policies
+            if row["window_seconds"] >= MIN_CAP_WINDOW_SECONDS
+        ] or [RollingCap(timedelta(days=1), self._default.daily_cap)]
+        spacing = timedelta(seconds=pacing.min_spacing_seconds)
+        reach = max(cap.window for cap in caps) + 2 * SLOT_MARGIN
+        emails = self._emails.setdefault(mailbox_id, [])
+        own = self._own.setdefault(mailbox_id, [])
+
+        # shortcut: a plan longer than 400 sending days piles up on the last one and
+        # the limiter spaces it; raise the scan if campaigns ever run that long.
+        for index in range(_MAX_WINDOW_SCAN):
+            start, end = self._calendar.window(index)
+            if end <= earliest:
+                continue
+            day_start, day_end = self._calendar.day_of(start)
+            before = bisect_left(own, start) - bisect_left(own, day_start)
+            planned = bisect_left(own, day_end) - bisect_left(own, start)
+            if before + planned >= share:
+                continue
+            slot = max(
+                pacing.min_spacing_seconds + SLOT_MARGIN.total_seconds(),
+                (end - start).total_seconds() / (share - before),
+            )
+            offset = planned * slot + _jitter_seconds(
+                str(jitter_key), slot, pacing.min_spacing_seconds
+            )
+            at = max(start + timedelta(seconds=offset), earliest)
+            if at >= end:
+                continue
+            nearby = emails[bisect_left(emails, (at - reach, 0, False)) :]
+            at = next_free_slot(
+                at,
+                taken=[(time, n) for time, n, _ in nearby],
+                caps=caps,
+                spacing=spacing,
+                units=units,
+                project=self._project,
+            )
+            if at < end:
+                break
+        else:
+            last = self._calendar.window(_MAX_WINDOW_SCAN - 1)[1]
+            at = max(earliest, last - timedelta(seconds=1))
+        insort(emails, (at, units, True))
+        insort(own, at)
+        return at

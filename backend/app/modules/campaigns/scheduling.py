@@ -173,6 +173,16 @@ class WindowCalendar:
             return True
         return False
 
+    def day_of(self, moment: datetime) -> tuple[datetime, datetime]:
+        """The campaign-timezone day `moment` falls in, midnight to midnight."""
+        midnight = datetime.combine(moment.astimezone(self._tz).date(), time())
+        return (
+            _resolve_local_to_utc(midnight, self._tz, prefer_later=False),
+            _resolve_local_to_utc(
+                midnight + timedelta(days=1), self._tz, prefer_later=False
+            ),
+        )
+
     def window(self, index: int) -> tuple[datetime, datetime]:
         """The `index`th (0-based) window as (start, end) in UTC.
 

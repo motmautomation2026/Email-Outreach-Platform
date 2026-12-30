@@ -266,6 +266,16 @@ run <campaign_id>            # dry run, changes nothing
 run <campaign_id> --apply
 ```
 
+**Schedule changes reach planned emails (I-120).** No migration. Rebuild the worker, then the backend,
+then the frontend. From then on every resume plans a standard campaign's waiting emails again. To do it
+for one running campaign without pausing it (dry run first; repeating `--apply` is safe):
+
+```bash
+run() { docker compose run --rm --no-deps -v "$PWD/backend/scripts/i120_replan_campaign.py:/tmp/i120.py:ro" worker-general python /tmp/i120.py "$@"; }
+run <campaign_id>            # prints the plan before and after, changes nothing
+run <campaign_id> --apply
+```
+
 **Database whose `app_guard_*` functions are owned by `postgres` (production, 2026-10-09).** 0042
 and 0044 assert that the two frozen-sequence guards are owned by `app_integrity_guard` and roll
 back with `0042 postcondition failed: ... is not SECURITY DEFINER owned by app_integrity_guard`

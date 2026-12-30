@@ -155,7 +155,7 @@ export default function CampaignSchedulePage() {
       {isPaused && mayEdit && (
         <Alert variant="info">
           This campaign is paused. A new schedule applies to emails that haven&apos;t been sent:
-          they are re-timed into the new sending days and hours when you resume.
+          they are planned again with the new days, hours and daily limit when you resume.
         </Alert>
       )}
       {status && status !== "DRAFT" && !mayEdit && (

@@ -358,11 +358,14 @@ def test_reconcile_spreads_overdue_messages_instead_of_releasing_a_burst(session
     assert all(d.hour < 17 for d in due)  # inside the 09:00-17:00 window
 
 
-def test_reconcile_keeps_future_work_and_never_moves_it_earlier(session_factory, su, producer) -> None:
+def test_reconcile_keeps_the_time_of_an_attempted_email(session_factory, su, producer) -> None:
+    """Emails never offered to a provider are planned again instead (I-120,
+    test_schedule_replan_i120_real_db.py)."""
     w = world(su)
     now = today_at(10)
     future = now + timedelta(hours=2)
     message = add_message(su, w, 0, due_at=future)
+    su.execute("UPDATE public.messages SET rfc_message_id='<tried@acme.test>' WHERE id=%s", [message])
     su.execute("UPDATE public.campaigns SET schedule_generation = 2 WHERE id=%s", [w.campaign_id])
 
     summary = reconcile(session_factory, w, 2, now)

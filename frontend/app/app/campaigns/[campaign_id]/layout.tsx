@@ -55,6 +55,9 @@ export default function CampaignLayout({ children }: { children: React.ReactNode
         ? getCampaign(activeWorkspaceId, campaignId)
         : Promise.reject(new Error("No active workspace")),
     enabled: Boolean(activeWorkspaceId && campaignId),
+    // After a resume the emails are planned again in the background: show the new plan.
+    refetchInterval: (query) =>
+      query.state.data?.next_send?.reason === "PREPARING" ? 5000 : false,
   });
 
   const preflightQuery = useQuery({

@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from sqlalchemy import RowMapping, text
 from sqlalchemy.orm import Session
 
+from app.modules.campaigns.pacing import per_mailbox_daily
 from app.modules.campaigns.scheduling import WindowCalendar
 from app.modules.rate_limit.policy_service import (
     DAILY_WINDOW_SECONDS,
@@ -38,13 +39,27 @@ NextSendReason = Literal[
 class CampaignNextSend(BaseModel):
     reason: NextSendReason
     at: datetime | None = None
+    # The plan as it stands (I-120): at most this many emails a day, and about when
+    # the last one goes out if every lead gets every step.
+    per_day: int | None = None
+    finishes_at: datetime | None = None
 
 
 # One row per mailbox with unsent emails (one row without a mailbox when none has).
 _QUERY = text(
     """
     SELECT clock.now, c.status, c.start_at, c.planning_status, m.mailbox_id, m.next_due,
-           m.in_flight, m.preparing, s.timezone, s.weekday_set,
+           m.in_flight, m.preparing, m.stale, m.finishes_at, m.recipients,
+           s.daily_limit,
+           (SELECT count(*) FROM public.campaign_mailboxes cm
+            WHERE cm.workspace_id = c.workspace_id AND cm.campaign_id = c.id
+              AND cm.active) AS mailbox_count,
+           (SELECT min(p.limit_value * CAST(:day AS bigint) / p.window_seconds)
+            FROM public.tenant_rate_policies p
+            WHERE p.workspace_id = c.workspace_id AND p.mailbox_id = mb.id
+              AND p.kind = 'MAILBOX' AND p.unit = :unit
+              AND p.window_seconds >= :min_cap_window) AS daily_cap,
+           s.timezone, s.weekday_set,
            s.window_start_local, s.window_end_local, mb.blocked_until,
            (mb.connection_state = 'CONNECTED' AND mb.policy_state = 'ENABLED'
             AND mb.health_state <> 'DEGRADED' AND mb.circuit_state <> 'OPEN'
@@ -78,8 +93,27 @@ _QUERY = text(
                    WHERE q.status = 'PLANNED'
                       OR (q.status IN ('SCHEDULED', 'RETRY_SCHEDULED')
                           AND q.schedule_generation <> c.schedule_generation)
-               ) AS preparing
+               ) AS preparing,
+               count(*) FILTER (
+                   WHERE q.status IN ('SCHEDULED', 'RETRY_SCHEDULED')
+                     AND q.schedule_generation <> c.schedule_generation) AS stale,
+               max(GREATEST(q.due_at, clock.now)
+                   + make_interval(mins => CAST(st.wait_after AS integer))
+               ) AS finishes_at,
+               max(1 + cardinality(q.cc_addresses) + cardinality(q.bcc_addresses)
+               ) AS recipients
         FROM public.messages q
+        LEFT JOIN (
+            SELECT step.id,
+                   (SELECT COALESCE(sum(later.wait_duration_minutes), 0)
+                    FROM public.sequence_steps later
+                    WHERE later.workspace_id = step.workspace_id
+                      AND later.sequence_id = step.sequence_id
+                      AND later.position > step.position) AS wait_after
+            FROM public.sequence_steps step
+            WHERE step.workspace_id = c.workspace_id
+              AND step.sequence_id = c.activated_sequence_id
+        ) st ON st.id = q.step_id
         WHERE q.workspace_id = c.workspace_id AND q.campaign_id = c.id
           AND q.status IN ('PLANNED', 'SCHEDULED', 'RETRY_SCHEDULED', 'QUEUED',
                            'SENDING')
@@ -117,7 +151,35 @@ def campaign_next_send(
         .mappings()
         .all()
     )
-    return explain_next_send(rows)
+    found = explain_next_send(rows)
+    if found is None or found.reason not in _WITH_PLAN:
+        return found
+    if any(row["stale"] for row in rows):  # resumed, not planned again yet
+        return found
+    return found.model_copy(update=_plan(rows))
+
+
+# There is a plan to describe: emails are waiting and a mailbox can send them.
+_WITH_PLAN = frozenset(
+    {"PLANNED", "OUTSIDE_WINDOW", "DAILY_LIMIT", "MAILBOX_COOLDOWN", "DUE_NOW"}
+)
+
+
+def _plan(rows: Sequence[RowMapping]) -> dict[str, object]:
+    """Per day over the mailboxes that have emails and can send, and the finish."""
+    limit = rows[0]["daily_limit"]
+    per_day = sum(
+        per_mailbox_daily(
+            int(row["daily_cap"]) // int(row["recipients"]), limit, row["mailbox_count"]
+        )
+        for row in rows
+        if row["can_send"] and row["daily_cap"] is not None
+    )
+    finishes = [row["finishes_at"] for row in rows if row["finishes_at"] is not None]
+    return {
+        "per_day": min(per_day, limit or per_day) or None,
+        "finishes_at": max(finishes).astimezone(UTC) if finishes else None,
+    }
 
 
 def explain_next_send(rows: Sequence[RowMapping]) -> CampaignNextSend | None:

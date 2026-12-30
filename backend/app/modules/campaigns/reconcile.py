@@ -17,9 +17,9 @@ from app.modules.campaigns.message_rendering import (
     render_step_content,
 )
 from app.modules.campaigns.pacing import (
+    MailboxEmail,
     MailboxPacing,
-    SpreadPlanner,
-    pacing_from_policies,
+    ReplanPlanner,
 )
 from app.modules.campaigns.progression import compute_due_at
 from app.modules.campaigns.scheduling import WindowCalendar, project_into_window
@@ -78,9 +78,11 @@ class ReconcileRepository(Protocol):
 
     def lock_campaign_for_planning(self, **kwargs: Any) -> None: ...
 
-    def list_mailbox_unsent_hourly(
+    def list_mailbox_emails(
         self, **kwargs: Any
-    ) -> dict[UUID, list[tuple[datetime, int]]]: ...
+    ) -> dict[UUID, list[MailboxEmail]]: ...
+
+    def record_schedule_replanned(self, **kwargs: Any) -> None: ...
 
     def reschedule_message(self, **kwargs: Any) -> bool: ...
 
@@ -121,10 +123,13 @@ class ReconcileService:
 
     * never earlier than the previous email's acceptance time plus its wait
       (waits keep elapsing while paused -- they are real elapsed time);
-    * work that is still in the future keeps its time, re-projected into the
-      campaign's *current* sending windows (a settings edit may have changed them);
-    * work that became overdue during the pause is spread over the coming
-      windows, one slot per message per mailbox, instead of becoming due at once.
+    * a standard campaign's emails that no provider was asked to send are planned
+      again from now with the campaign's *current* settings, in the order they had
+      (I-120): its daily limit and sending windows may have been edited while paused;
+    * a personalized campaign's written emails, and any email that was already
+      attempted, keep their time while it is in the future, re-projected into the
+      current windows;
+    * overdue work gets the next free slots instead of becoming due at once.
 
     Level-triggered and idempotent: a message at the current generation is never
     selected again, so a replayed or duplicated task converges.
@@ -176,20 +181,10 @@ class ReconcileService:
                 workspace_id=workspace_id, campaign_id=campaign_id
             )
         ]
-        policies = self.repo.list_mailbox_limit_policies(
-            workspace_id=workspace_id, mailbox_ids=mailbox_ids
-        )
         recipients = self.repo.max_recipients_per_email(
             workspace_id=workspace_id, campaign_id=campaign_id
         )
-        pacing = {
-            mailbox_id: pacing_from_policies(
-                policies.get(mailbox_id, []), self.default_pacing, recipients
-            )
-            for mailbox_id in mailbox_ids
-        }
-        calendar = WindowCalendar(now, **window)
-        planner: SpreadPlanner | None = None
+        planner: ReplanPlanner | None = None
 
         rows = self.repo.fetch_stale_messages_chunk(
             workspace_id=workspace_id,
@@ -200,6 +195,13 @@ class ReconcileService:
             after_id=after_id,
         )
         summary.fetched = len(rows)
+        # An email may wait on a mailbox that was since taken off the campaign.
+        used_mailboxes = sorted(
+            {*mailbox_ids, *(UUID(str(r["mailbox_id"])) for r in rows)}
+        )
+        policies = self.repo.list_mailbox_limit_policies(
+            workspace_id=workspace_id, mailbox_ids=used_mailboxes
+        )
         hyper = ctx.get("campaign_type") == CAMPAIGN_TYPE_HYPER
         if rows and not hyper:
             # Lead edits made while paused reach the unsent emails (ADR-0026 §6).
@@ -223,7 +225,15 @@ class ReconcileService:
             mailbox_id = UUID(str(row["mailbox_id"]))
             try:
                 base = self._lower_bound(row, steps, window)
-                if base > now:
+                replan = not hyper and self._eligible(row)
+                if replan:
+                    # A first email waits only for the campaign's start; a follow-up
+                    # for its wait. The slot it had before does not matter.
+                    if wait_before_step(steps, str(row["step_id"])) is None:
+                        base = row["anchor_at"] or now
+                    if row["next_retry_at"]:
+                        base = max(base, row["next_retry_at"])
+                if base > now and not replan:
                     # Still in the future: keep its slot, re-projected into the
                     # current windows. Never earlier than `base`.
                     due = project_into_window(base, **window)
@@ -236,19 +246,31 @@ class ReconcileService:
                         self.repo.lock_campaign_for_planning(
                             workspace_id=workspace_id, campaign_id=campaign_id
                         )
-                        planner = SpreadPlanner(
-                            calendar,
+                        planner = ReplanPlanner(
+                            WindowCalendar(now, **window),
+                            project=lambda at: project_into_window(at, **window),
                             mailbox_count=len(mailbox_ids),
                             campaign_daily_limit=ctx["daily_limit"],
-                            pacing_by_mailbox=pacing,
+                            policies=policies,
                             default=self.default_pacing,
-                            hourly_by_mailbox=self.repo.list_mailbox_unsent_hourly(
+                            recipients=recipients,
+                            emails=self.repo.list_mailbox_emails(
                                 workspace_id=workspace_id,
                                 campaign_id=campaign_id,
-                                from_at=now,
+                                mailbox_ids=used_mailboxes,
+                                generation=generation,
+                                keeps_times=hyper,
+                                now=now,
                             ),
                         )
-                    due = planner.place(mailbox_id, message_id)
+                    due = planner.place(
+                        mailbox_id,
+                        earliest=max(base, now),
+                        units=1
+                        + len(row.get("cc_addresses") or ())
+                        + len(row.get("bcc_addresses") or ()),
+                        jitter_key=message_id,
+                    )
                     summary.spread += 1
                 due = max(due, base)
                 if row["status"] == "RETRY_SCHEDULED" and row["next_retry_at"]:
@@ -273,6 +295,13 @@ class ReconcileService:
                     summary.rerendered += 1
             else:
                 summary.skip("concurrent_change")
+        if not hyper and len(rows) < limit and (rows or after_id is not None):
+            # The last batch of the pass: one audit event describes the whole plan.
+            self.repo.record_schedule_replanned(
+                workspace_id=workspace_id,
+                campaign_id=campaign_id,
+                generation=generation,
+            )
         return summary
 
     @staticmethod

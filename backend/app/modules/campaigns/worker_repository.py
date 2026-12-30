@@ -4,6 +4,7 @@ import json
 import logging
 import uuid
 from collections.abc import Sequence
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
@@ -1649,6 +1650,127 @@ class CampaignWorkerRepository:
         for mailbox_id, hour, count in rows:
             by_mailbox.setdefault(UUID(str(mailbox_id)), []).append((hour, int(count)))
         return by_mailbox
+
+    def list_mailbox_emails(
+        self,
+        *,
+        workspace_id: UUID,
+        campaign_id: UUID,
+        mailbox_ids: Sequence[UUID],
+        generation: int,
+        keeps_times: bool,
+        now: Any,
+    ) -> dict[UUID, list[tuple[Any, int, bool]]]:
+        """Per mailbox, (time, recipients, of this campaign) of every email that uses
+        its limits: sent or possibly sent in the last day, being sent, and planned by
+        any campaign that is live. This campaign's stale emails are left out while it
+        is planned again, except those that keep their time (`keeps_times`, or already
+        attempted). Overdue emails of other campaigns are not counted."""
+        _safe_set_role(self.session, "app_worker_general")
+        rows = self.session.execute(
+            text(
+                """
+                SELECT e.mailbox_id, e.at,
+                       1 + pg_catalog.cardinality(e.cc_addresses)
+                         + pg_catalog.cardinality(e.bcc_addresses),
+                       COALESCE(e.campaign_id = :campaign_id, false)
+                FROM (
+                    SELECT m.mailbox_id, m.accepted_at AS at, m.cc_addresses,
+                           m.bcc_addresses, m.campaign_id
+                    FROM messages m
+                    WHERE m.workspace_id = :workspace_id
+                      AND m.mailbox_id = ANY(CAST(:mailbox_ids AS uuid[]))
+                      AND m.status = 'SENT' AND m.accepted_at > :since
+                    UNION ALL
+                    SELECT m.mailbox_id,
+                           CASE WHEN m.status = 'UNKNOWN_OUTCOME' THEN m.due_at
+                                ELSE CAST(:now AS timestamptz) END,
+                           m.cc_addresses, m.bcc_addresses, m.campaign_id
+                    FROM messages m
+                    WHERE m.workspace_id = :workspace_id
+                      AND m.mailbox_id = ANY(CAST(:mailbox_ids AS uuid[]))
+                      AND (m.status IN ('QUEUED', 'SENDING')
+                           OR (m.status = 'UNKNOWN_OUTCOME' AND m.due_at > :since))
+                    UNION ALL
+                    SELECT m.mailbox_id, m.due_at, m.cc_addresses, m.bcc_addresses,
+                           m.campaign_id
+                    FROM messages m
+                    LEFT JOIN campaigns c
+                      ON c.workspace_id = m.workspace_id AND c.id = m.campaign_id
+                    WHERE m.workspace_id = :workspace_id
+                      AND m.mailbox_id = ANY(CAST(:mailbox_ids AS uuid[]))
+                      AND m.status IN ('PLANNED', 'SCHEDULED', 'RETRY_SCHEDULED')
+                      AND m.due_at >= :now
+                      AND (m.campaign_id IS NULL
+                           OR (c.status IN ('RUNNING', 'SCHEDULED')
+                               AND (m.status = 'PLANNED'
+                                    OR m.schedule_generation = c.schedule_generation))
+                           OR (m.campaign_id = :campaign_id
+                               AND (m.schedule_generation >= :generation
+                                    OR :keeps_times
+                                    OR m.rfc_message_id IS NOT NULL)))
+                ) e
+                """
+            ),
+            {
+                "workspace_id": str(workspace_id),
+                "campaign_id": str(campaign_id),
+                "mailbox_ids": [str(m) for m in mailbox_ids],
+                "generation": generation,
+                "keeps_times": keeps_times,
+                "now": now,
+                # A day in the campaign's timezone can be 25 hours long.
+                "since": now - timedelta(hours=25),
+            },
+        ).all()
+        by_mailbox: dict[UUID, list[tuple[Any, int, bool]]] = {}
+        for mailbox_id, at, units, own in rows:
+            by_mailbox.setdefault(UUID(str(mailbox_id)), []).append(
+                (at, int(units), bool(own))
+            )
+        return by_mailbox
+
+    def record_schedule_replanned(
+        self, *, workspace_id: UUID, campaign_id: UUID, generation: int
+    ) -> None:
+        """Audit the plan a resume's pass produced. Counts and times only."""
+        _safe_set_role(self.session, "app_worker_general")
+        self.session.execute(
+            text(
+                """
+                INSERT INTO audit_events
+                    (id, workspace_id, actor_kind, actor_id, action, target_type,
+                     target_id, after_state)
+                SELECT :id, c.workspace_id, 'SYSTEM', NULL,
+                       'campaign.schedule_replanned', 'campaign', c.id,
+                       pg_catalog.jsonb_build_object(
+                           'schedule_generation', c.schedule_generation,
+                           'settings_revision', sv.revision,
+                           'daily_limit', sv.daily_limit,
+                           'emails_waiting', p.waiting,
+                           'first_due_at', p.first_due_at,
+                           'last_due_at', p.last_due_at)
+                FROM campaigns c
+                JOIN campaign_settings_versions sv
+                  ON sv.workspace_id = c.workspace_id AND sv.id = c.current_settings_id
+                CROSS JOIN LATERAL (
+                    SELECT count(*) AS waiting, min(m.due_at) AS first_due_at,
+                           max(m.due_at) AS last_due_at
+                    FROM messages m
+                    WHERE m.workspace_id = c.workspace_id AND m.campaign_id = c.id
+                      AND m.status IN ('SCHEDULED', 'RETRY_SCHEDULED')
+                      AND m.schedule_generation = :generation
+                ) p
+                WHERE c.workspace_id = :workspace_id AND c.id = :campaign_id
+                """
+            ),
+            {
+                "id": str(uuid.uuid4()),
+                "workspace_id": str(workspace_id),
+                "campaign_id": str(campaign_id),
+                "generation": generation,
+            },
+        )
 
     # -------------------------------------------------------------------
     # Post-resume reconcile (reconcile.py / docs/adr/0020). Runs as

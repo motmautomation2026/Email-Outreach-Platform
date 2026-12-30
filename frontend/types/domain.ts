@@ -1216,6 +1216,9 @@ export type CampaignNextSend = {
     | "MAILBOX_UNAVAILABLE"
     | "NOTHING_WAITING";
   at: string | null;
+  // The current plan (I-120); absent from older servers.
+  per_day?: number | null;
+  finishes_at?: string | null;
 };
 
 export type NotificationItem = {
