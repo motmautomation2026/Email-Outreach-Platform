@@ -80,6 +80,7 @@ def world(su):
         kind="MAILBOX",
         unit="MESSAGE",
         window_seconds=86400,
+        window_kind="CALENDAR_DAY",
         limit_value=2,
     )
     assignments = ", ".join(f"{column} = %s" for column in RENDERED)

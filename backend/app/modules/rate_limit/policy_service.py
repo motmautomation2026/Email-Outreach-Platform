@@ -18,9 +18,9 @@ from app.modules.rate_limit.schemas import RatePolicySpec, RateScopeKind
 # The unit the send path reserves capacity in (sending/service.py CAPACITY_UNIT;
 # a test keeps the two equal).
 MAILBOX_LIMIT_UNIT = "MESSAGE"
-# A mailbox's volume limit is one MAILBOX-kind row over this window. window_kind is
-# left to the column's default, CALENDAR_DAY since migration 0063 (I-122) and ROLLING
-# before it: naming it would add a second row on a database that is on the other side.
+# A mailbox's volume limit is one MAILBOX-kind row over this window. New rows are
+# CALENDAR_DAY (I-122), always named: the column's default stays ROLLING, for the
+# windows a calendar day does not fit.
 DAILY_WINDOW_SECONDS = 86_400
 MIN_DAILY_CAP = 1
 MAX_DAILY_CAP = 500
@@ -43,14 +43,26 @@ def has_mailbox_volume_cap(policies: list[RatePolicySpec]) -> bool:
     )
 
 
+# Whatever its window_kind: until migration 0063 a mailbox still has its ROLLING row,
+# and inserting beside it would give the mailbox two limits.
+_UPDATE_LIMIT = text(
+    """
+    UPDATE public.tenant_rate_policies
+    SET limit_value = :limit_value, min_spacing_seconds = :min_spacing_seconds
+    WHERE workspace_id = :workspace_id AND mailbox_id = :mailbox_id
+      AND kind = 'MAILBOX' AND unit = :unit AND window_seconds = :window_seconds
+    RETURNING limit_value, min_spacing_seconds
+    """
+)
+
 _UPSERT_LIMIT = text(
     """
     INSERT INTO public.tenant_rate_policies
         (workspace_id, mailbox_id, kind, unit, window_seconds, limit_value,
-         min_spacing_seconds)
+         window_kind, min_spacing_seconds)
     VALUES
         (:workspace_id, :mailbox_id, 'MAILBOX', :unit, :window_seconds,
-         :limit_value, :min_spacing_seconds)
+         :limit_value, 'CALENDAR_DAY', :min_spacing_seconds)
     ON CONFLICT (workspace_id, mailbox_id, unit, window_seconds, window_kind)
         WHERE kind = 'MAILBOX'
     DO UPDATE SET limit_value = EXCLUDED.limit_value,
@@ -63,10 +75,10 @@ _INSERT_DEFAULT_LIMIT = text(
     """
     INSERT INTO public.tenant_rate_policies
         (workspace_id, mailbox_id, kind, unit, window_seconds, limit_value,
-         min_spacing_seconds)
+         window_kind, min_spacing_seconds)
     VALUES
         (:workspace_id, :mailbox_id, 'MAILBOX', :unit, :window_seconds,
-         :limit_value, :min_spacing_seconds)
+         :limit_value, 'CALENDAR_DAY', :min_spacing_seconds)
     ON CONFLICT DO NOTHING
     """
 )
@@ -232,20 +244,17 @@ class MailboxLimitsService:
         self._refuse_below_copied_campaigns(
             context.workspace_id, mailbox_id, payload.daily_cap
         )
+        params = {
+            "workspace_id": str(context.workspace_id),
+            "mailbox_id": str(mailbox_id),
+            "unit": MAILBOX_LIMIT_UNIT,
+            "window_seconds": DAILY_WINDOW_SECONDS,
+            "limit_value": payload.daily_cap,
+            "min_spacing_seconds": payload.min_spacing_seconds,
+        }
         row = (
-            self.session.execute(
-                _UPSERT_LIMIT,
-                {
-                    "workspace_id": str(context.workspace_id),
-                    "mailbox_id": str(mailbox_id),
-                    "unit": MAILBOX_LIMIT_UNIT,
-                    "window_seconds": DAILY_WINDOW_SECONDS,
-                    "limit_value": payload.daily_cap,
-                    "min_spacing_seconds": payload.min_spacing_seconds,
-                },
-            )
-            .mappings()
-            .first()
+            self.session.execute(_UPDATE_LIMIT, params).mappings().first()
+            or self.session.execute(_UPSERT_LIMIT, params).mappings().first()
         )
         record_user_audit(
             self.session,

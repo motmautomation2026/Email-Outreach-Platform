@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import fakeredis
 import pytest
@@ -19,6 +20,9 @@ psycopg = pytest.importorskip("psycopg")
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
+from app.api.deps import WorkspaceContext
+from app.api.v1.workspaces import get_workspace
+from app.modules.campaigns.worker_repository import CampaignWorkerRepository
 from app.modules.rate_limit.controller import RateController
 from app.modules.rate_limit.limiter import RedisRateLimiter
 from app.modules.rate_limit.policy_service import (
@@ -121,23 +125,50 @@ def debit(su, message) -> tuple:
     ).fetchone()
 
 
-def save_and_reconnect(session_factory, w) -> None:
-    for role in ("app_api", "app_connection"):
-        with session_factory() as s:
-            s.execute(text(f"SET LOCAL ROLE {role}"))
-            s.execute(
-                text("SELECT set_config('app.user_id', :u, true), set_config('app.workspace_id', :w, true)"),
-                {"u": str(w.manager), "w": str(w.ws)},
-            )
-            if role == "app_api":
-                MailboxLimitsService(s).set(
-                    SimpleNamespace(workspace_id=w.ws, user_id=w.manager),
-                    w.mailbox_id,
-                    MailboxLimitsIn(daily_cap=30, min_spacing_seconds=45),
-                )
-            else:
-                insert_default_mailbox_limit(s, workspace_id=w.ws, mailbox_id=w.mailbox_id)
-            s.commit()
+def acting(session, w, role: str) -> None:
+    session.execute(text(f"SET LOCAL ROLE {role}"))
+    session.execute(
+        text("SELECT set_config('app.user_id', :u, true), set_config('app.workspace_id', :w, true)"),
+        {"u": str(w.manager), "w": str(w.ws)},
+    )
+
+
+def save_limit(session_factory, w, cap: int) -> None:
+    with session_factory() as s:
+        acting(s, w, "app_api")
+        MailboxLimitsService(s).set(
+            SimpleNamespace(workspace_id=w.ws, user_id=w.manager),
+            w.mailbox_id,
+            MailboxLimitsIn(daily_cap=cap, min_spacing_seconds=0),
+        )
+        s.commit()
+
+
+def test_new_code_sends_on_rolling_limits_before_0063(su, session_factory, redis, monkeypatch) -> None:
+    """Between the code deploy and the migration: worker-send, the rate controller's
+    rebuild, the planner's reads and the backend's limit save, all on a ROLLING row."""
+    w, first, second = ready_world(su, limit=1)
+    [(row_id, *_)] = limits(su, w.mailbox_id)
+
+    assert send(session_factory, su, w, first, redis, monkeypatch).outcome == "SENT"
+    assert debit(su, first) == ("ROLLING", None, None, row_id)
+
+    redis.flushall()
+    with session_factory() as s:
+        RateController(s, redis_client=redis).bootstrap()
+    assert send(session_factory, su, w, second, redis, monkeypatch).reason == "rate_limit_denied"
+    due = su.execute("SELECT due_at FROM public.messages WHERE id=%s", [second]).fetchone()[0]
+    assert timedelta(hours=23, minutes=55) < due - datetime.now(UTC) < timedelta(hours=24, minutes=5)
+
+    with session_factory() as s:
+        repo = CampaignWorkerRepository(s)
+        s.execute(text("SELECT set_config('app.workspace_id', :w, true)"), {"w": str(w.ws)})
+        [policy] = repo.list_mailbox_limit_policies(workspace_id=w.ws, mailbox_ids=[w.mailbox_id])[w.mailbox_id]
+        assert policy["window_kind"] == "ROLLING"
+
+    save_limit(session_factory, w, 2)
+    assert limits(su, w.mailbox_id) == [(row_id, "ROLLING", 86400, 2, 0)]  # changed, not a second row
+    assert send(session_factory, su, w, _due_again(su, second), redis, monkeypatch).outcome == "SENT"
 
 
 def test_the_migration_on_a_live_database(uri, su, session_factory, redis, monkeypatch) -> None:
@@ -152,21 +183,14 @@ def test_the_migration_on_a_live_database(uri, su, session_factory, redis, monke
         "VALUES (%s,'WORKSPACE','MESSAGE',86400,900)",
         [w.ws],
     )
-    saved = seed_world(su, running=False, members=1)
-    save_and_reconnect(session_factory, saved)
-    [(saved_id, *saved_values)] = limits(su, saved.mailbox_id)
-    assert saved_values == ["ROLLING", 86400, 30, 45]  # one row, whatever saved it
-
-    # The new code before the migration: still a rolling limit, and it sends.
     assert send(session_factory, su, w, first, redis, monkeypatch).outcome == "SENT"
-    assert debit(su, first)[0:3] == ("ROLLING", None, None)
     hourly, daily = limits(su, w.mailbox_id)
+    assert daily[1] == "ROLLING"
 
     apply_range(uri, 63, 63)
     apply_range(uri, 63, 63)  # applying it twice changes nothing
 
-    after = limits(su, w.mailbox_id)
-    assert after == [hourly, (daily[0], "CALENDAR_DAY", *daily[2:])]
+    assert limits(su, w.mailbox_id) == [hourly, (daily[0], "CALENDAR_DAY", *daily[2:])]
     assert debit(su, first) == ("ROLLING", None, None, daily[0])  # still linked
     assert su.execute(
         "SELECT window_kind FROM public.tenant_rate_policies WHERE workspace_id=%s AND kind='WORKSPACE'", [w.ws]
@@ -179,9 +203,55 @@ def test_the_migration_on_a_live_database(uri, su, session_factory, redis, monke
     midnight = local_day(datetime.now(UTC), ZONE)[1]
     assert timedelta(0) <= due - midnight < timedelta(minutes=2)
 
-    # Saving a limit or reconnecting still changes the one row, never adds a second.
-    save_and_reconnect(session_factory, saved)
-    assert limits(su, saved.mailbox_id) == [(saved_id, "CALENDAR_DAY", 86400, 30, 45)]
+    save_limit(session_factory, w, 30)  # still the one row
+    assert limits(su, w.mailbox_id) == [hourly, (daily[0], "CALENDAR_DAY", 86400, 30, 0)]
+
+
+def test_every_new_daily_limit_names_its_kind_and_the_default_stays_rolling(uri, su, session_factory) -> None:
+    apply_range(uri, 63, 63)
+    connected, saved = (seed_world(su, running=False, members=1) for _ in range(2))
+    with session_factory() as s:
+        acting(s, connected, "app_connection")
+        insert_default_mailbox_limit(s, workspace_id=connected.ws, mailbox_id=connected.mailbox_id)
+        s.commit()
+    save_limit(session_factory, saved, 30)
+    for w in (connected, saved):
+        assert [row[1] for row in limits(su, w.mailbox_id)] == ["CALENDAR_DAY"]
+
+    # Any other window can still leave the kind out.
+    su.execute(
+        "INSERT INTO public.tenant_rate_policies (workspace_id, mailbox_id, kind, unit, window_seconds, limit_value) "
+        "VALUES (%s,%s,'MAILBOX','MESSAGE',3600,20)",
+        [saved.ws, saved.mailbox_id],
+    )
+    assert limits(su, saved.mailbox_id)[0][1] == "ROLLING"
+
+
+@pytest.mark.parametrize("defaults", ["{}", '{"timezone": null}'])
+def test_a_workspace_without_a_timezone_uses_asia_kolkata(
+    su, session_factory, redis, monkeypatch, defaults: str
+) -> None:
+    """Every workspace in production: limiter, debit, planner and the UI's label."""
+    ist = ZoneInfo("Asia/Kolkata")
+    w, first, second = ready_world(su, limit=1)
+    su.execute("UPDATE public.workspaces SET defaults=%s::jsonb WHERE id=%s", [defaults, w.ws])
+    su.execute("UPDATE public.tenant_rate_policies SET window_kind='CALENDAR_DAY' WHERE mailbox_id=%s", [w.mailbox_id])
+
+    assert send(session_factory, su, w, first, redis, monkeypatch).outcome == "SENT"
+    _, start, end, _ = debit(su, first)
+    assert start.astimezone(ist).time() == time(0) and end - start == timedelta(days=1)
+
+    assert send(session_factory, su, w, second, redis, monkeypatch).reason == "rate_limit_denied"
+    due = su.execute("SELECT due_at FROM public.messages WHERE id=%s", [second]).fetchone()[0]
+    assert due.astimezone(ist).time() < time(0, 2)  # just after midnight in India
+
+    with session_factory() as s:
+        s.execute(text("SELECT set_config('app.workspace_id', :w, true)"), {"w": str(w.ws)})
+        assert CampaignWorkerRepository(s).workspace_timezone(workspace_id=w.ws) == "Asia/Kolkata"
+    with session_factory() as s:
+        acting(s, w, "app_api")
+        shown = get_workspace(WorkspaceContext(workspace_id=w.ws, user_id=w.manager, role_code="MANAGER"), s)
+        assert shown.timezone == "Asia/Kolkata"
 
 
 def test_a_send_is_counted_in_its_local_day_and_a_rebuild_agrees(
