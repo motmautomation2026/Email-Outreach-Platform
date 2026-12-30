@@ -413,3 +413,96 @@ def test_script_refuses_what_it_cannot_replan(session_factory, su, producer, scr
     w = world(su, status="PAUSED")
     with pytest.raises(SystemExit, match="PAUSED"):
         script.run(session_factory, w.campaign_id, apply=True)
+
+
+# --- the script on every running campaign -------------------------------------
+
+
+@pytest.fixture()
+def fresh(monkeypatch):
+    """(session factory, superuser) of a database with no other test's campaigns,
+    which the script's main() also connects to."""
+    with throwaway_database() as value, psycopg.connect(value, autocommit=True) as conn:
+        engine = create_engine("postgresql+psycopg://" + value.split("://", 1)[1], future=True)
+        factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, future=True)
+        monkeypatch.setattr("app.db.session.make_session_factory", lambda settings: factory)
+        yield factory, conn
+        engine.dispose()
+
+
+def old_plan(session_factory, su, *, emails: int = 6) -> World:
+    """A running campaign allowed 3 a day whose emails still wait one per day."""
+    w = world(su, members=emails)
+    limit(su, w, 50)
+    now = datetime.now(UTC)
+    generation = edit_and_resume(session_factory, su, w, window_start_local=time(0, 0), window_end_local=time(23, 59), daily_limit=3)
+    for i in range(emails):
+        add_message(su, w, i, due_at=now + timedelta(days=i + 1), anchor_at=now - timedelta(days=1), generation=generation)
+    return w
+
+
+def line_of(out: str, w: World) -> str:
+    [line] = [x for x in out.splitlines() if x.startswith(str(w.campaign_id))]
+    return line
+
+
+def test_all_running_dry_run_then_apply(fresh, producer, script, capsys) -> None:
+    session_factory, su = fresh
+    first, second = (old_plan(session_factory, su) for _ in range(2))  # two workspaces
+    hyper, paused = old_plan(session_factory, su), old_plan(session_factory, su)
+    su.execute("SET session_replication_role = replica")
+    su.execute("UPDATE public.campaigns SET campaign_type='HYPER_PERSONALIZED' WHERE id=%s", [hyper.campaign_id])
+    su.execute("SET session_replication_role = origin")
+    pause(session_factory, su, paused)
+    everyone = (first, second, hyper, paused)
+    before = [(waiting(su, w), camp(su, w)) for w in everyone]
+
+    assert script.main(["--all-running"]) == 0
+    out = capsys.readouterr().out
+    assert [(waiting(su, w), camp(su, w)) for w in everyone] == before
+    for w in (first, second):
+        words = line_of(out, w).split()
+        assert words[1] == "6" and words[2:4] == ["1", "->"] and 1 < int(words[4]) <= 3
+    assert "skipped: personalized" in line_of(out, hyper)
+    assert str(paused.campaign_id) not in out
+    assert "total: 3 running, 2 would be planned again, 1 skipped, 0 failed; 12 emails waiting, busiest day 2 ->" in out
+    assert out.rstrip().endswith("DRY RUN (nothing changed)")
+
+    assert script.main(["--all-running", "--apply"]) == 0
+    assert "2 planned again, 1 skipped, 0 failed" in capsys.readouterr().out
+    for w, (old, _) in zip((first, second), before, strict=False):
+        assert waiting(su, w)[-1] < old[-1] and audit_count(su, w, "campaign.schedule_replanned") == 1
+    assert [(waiting(su, w), camp(su, w)) for w in (hyper, paused)] == before[2:]
+
+
+def test_all_running_goes_on_after_errors_and_reports_them(fresh, producer, script, capsys, monkeypatch) -> None:
+    session_factory, su = fresh
+    refused, broken, fine = (old_plan(session_factory, su) for _ in range(3))  # the oldest first
+    su.execute("SET session_replication_role = replica")
+    su.execute("UPDATE public.workspace_memberships SET role_code='MEMBER' WHERE workspace_id=%s", [refused.ws])
+    su.execute("SET session_replication_role = origin")
+    before = [waiting(su, w) for w in (refused, broken)]
+    real_run = script.run
+
+    def run(factory, campaign_id, *, apply):
+        if campaign_id == broken.campaign_id:
+            raise RuntimeError("connection lost\n[parameters: lead@secret.test]")
+        return real_run(factory, campaign_id, apply=apply)
+
+    monkeypatch.setattr(script, "run", run)
+
+    assert script.main(["--all-running", "--apply"]) == 1
+
+    out = capsys.readouterr().out
+    assert "1 planned again, 0 skipped, 2 failed" in out
+    assert f"FAILED {refused.campaign_id}" in out and "no active owner or manager" in out
+    assert f"FAILED {broken.campaign_id}" in out and "RuntimeError: connection lost" in out
+    assert "lead@secret.test" not in out
+    assert [waiting(su, w) for w in (refused, broken)] == before
+    assert audit_count(su, fine, "campaign.schedule_replanned") == 1
+
+
+def test_script_needs_exactly_one_target(script) -> None:
+    for argv in ([], [str(uuid.uuid4()), "--all-running"]):
+        with pytest.raises(SystemExit):
+            script.main(argv)

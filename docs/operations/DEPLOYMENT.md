@@ -274,7 +274,11 @@ for one running campaign without pausing it (dry run first; repeating `--apply` 
 run() { docker compose run --rm --no-deps -v "$PWD/backend/scripts/i120_replan_campaign.py:/tmp/i120.py:ro" worker-general python /tmp/i120.py "$@"; }
 run <campaign_id>            # prints the plan before and after, changes nothing
 run <campaign_id> --apply
+run --all-running            # every running campaign, one line each, changes nothing
+run --all-running --apply    # one by one; failures are listed at the end (exit code 1)
 ```
+
+`--all-running` covers all workspaces and skips personalized campaigns.
 
 **Human-like sending gaps (I-121).** No migration. Rebuild the worker. Emails that are already planned keep
 their even times until the campaign is paused and resumed, or planned again with the script above

@@ -1,5 +1,5 @@
 # ruff: noqa: E501
-"""I-120 one-off: plan one running campaign's waiting emails again, now, with its
+"""I-120 one-off: plan a running campaign's waiting emails again, now, with its
 current daily limit, sending window, days and timezone.
 
 It does what "Pause" and "Resume" do since I-120, without stopping the campaign: the
@@ -19,6 +19,12 @@ campaign in the database, so the generation is raised as one of them.
 Run inside a worker container:
   python /tmp/i120.py <campaign_id>            # dry run
   python /tmp/i120.py <campaign_id> --apply
+  python /tmp/i120.py --all-running            # dry run, one line per campaign
+  python /tmp/i120.py --all-running --apply
+
+--all-running takes every RUNNING campaign of every workspace, oldest first, each in
+its own transaction: an error in one is reported at the end (exit code 1) and the others
+still go on. Personalized campaigns are skipped.
 """
 
 from __future__ import annotations
@@ -52,6 +58,9 @@ class Report:
     finish_after: datetime | None = None
     emails_rerendered: int = 0
     skipped: dict[str, int] = field(default_factory=dict)
+
+    def show(self, at: datetime | None) -> str:
+        return f"{at.astimezone(self.timezone):%d %b %Y %H:%M}" if at else "-"
 
 
 def run(session_factory: Callable[[], Session], campaign_id: UUID, *, apply: bool) -> Report:
@@ -181,9 +190,75 @@ def run(session_factory: Callable[[], Session], campaign_id: UUID, *, apply: boo
         return report
 
 
+def _per_day(days: dict[date, int]) -> int:
+    return max(days.values(), default=0)
+
+
+def run_all(session_factory: Callable[[], Session], *, apply: bool) -> int:
+    """Every RUNNING campaign, one transaction each. Returns how many failed."""
+    from app.modules.personalization.version import CAMPAIGN_TYPE_HYPER
+    from app.modules.sending.repository import _safe_set_role, _safe_set_workspace
+
+    with session_factory() as session:
+        _safe_set_role(session, "app_scheduler")
+        _safe_set_workspace(session, None)
+        campaigns = session.execute(
+            text(
+                "SELECT id, name, campaign_type FROM public.campaigns "
+                "WHERE status = 'RUNNING' ORDER BY created_at, id"
+            )
+        ).all()
+        session.rollback()
+
+    print("per day = emails on the busiest day; times are in each campaign's timezone\n")
+    print(f"{'campaign':<38}{'waiting':>8}  {'per day':<14}{'last email':<42}name")
+    done = skipped = waiting = 0
+    before: Counter[date] = Counter()
+    after: Counter[date] = Counter()
+    failed: list[tuple[UUID, str, str]] = []
+    for campaign_id, name, campaign_type in campaigns:
+        if campaign_type == CAMPAIGN_TYPE_HYPER:
+            skipped += 1
+            print(f"{campaign_id!s:<38}skipped: personalized campaigns are not planned again  {name}", flush=True)
+            continue
+        try:
+            report = run(session_factory, campaign_id, apply=apply)
+        except (Exception, SystemExit) as exc:  # run() refuses with SystemExit
+            # The first line only: a database error goes on with the row's values.
+            reason = (str(exc).splitlines() or [""])[0]
+            failed.append((campaign_id, name, f"{type(exc).__name__}: {reason}"))
+            print(f"{campaign_id!s:<38}FAILED, see below  {name}", flush=True)
+            continue
+        done += 1
+        waiting += sum(report.after.values())
+        before.update(report.before)
+        after.update(report.after)
+        per_day = f"{_per_day(report.before)} -> {_per_day(report.after)}"
+        last = f"{report.show(report.finish_before)} -> {report.show(report.finish_after)}"
+        print(f"{campaign_id!s:<38}{sum(report.after.values()):>8}  {per_day:<14}{last:<42}{name}", flush=True)
+
+    print(
+        f"\ntotal: {len(campaigns)} running, {done} {'planned again' if apply else 'would be planned again'}, "
+        f"{skipped} skipped, {len(failed)} failed; {waiting} emails waiting, "
+        f"busiest day {_per_day(before)} -> {_per_day(after)}, "
+        f"last day {max(before, default='-')} -> {max(after, default='-')}"
+    )
+    for campaign_id, name, reason in failed:
+        print(f"FAILED {campaign_id} {name!r}: {reason}")
+    if not apply:
+        print(
+            "\nEach campaign was tried on its own. With --apply, campaigns that share a mailbox also make "
+            "room for the ones planned before them, so their times can be later than shown here."
+        )
+    print(f"\n{'APPLIED' if apply else 'DRY RUN (nothing changed)'}")
+    return len(failed)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("campaign_id", type=UUID)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("campaign_id", type=UUID, nargs="?")
+    target.add_argument("--all-running", action="store_true", help="every RUNNING campaign of every workspace")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True)
     mode.add_argument("--apply", action="store_true")
@@ -192,18 +267,18 @@ def main(argv: list[str] | None = None) -> int:
     from app.core.config import Settings
     from app.db.session import make_session_factory
 
-    report = run(make_session_factory(Settings.current()), args.campaign_id, apply=args.apply)
-
-    def show(at: datetime | None) -> str:
-        return f"{at.astimezone(report.timezone):%d %b %Y %H:%M}" if at else "-"
+    session_factory = make_session_factory(Settings.current())
+    if args.all_running:
+        return 1 if run_all(session_factory, apply=args.apply) else 0
+    report = run(session_factory, args.campaign_id, apply=args.apply)
 
     print(f"campaign={args.campaign_id} name={report.name!r}\nsettings: {report.settings}\n")
     print(f"{'day':<12}{'before':>8}{'after':>8}")
     for day in sorted({*report.before, *report.after}):
         print(f"{day:%d %b %Y} {report.before.get(day, 0):>8}{report.after.get(day, 0):>8}")
     print(f"{'waiting':<12}{sum(report.before.values()):>8}{sum(report.after.values()):>8}\n")
-    print(f"next email:  {show(report.next_before)}  ->  {show(report.next_after)}")
-    print(f"last email:  {show(report.finish_before)}  ->  {show(report.finish_after)}")
+    print(f"next email:  {report.show(report.next_before)}  ->  {report.show(report.next_after)}")
+    print(f"last email:  {report.show(report.finish_before)}  ->  {report.show(report.finish_after)}")
     if report.emails_rerendered:
         print(f"emails also brought up to date with their lead or step: {report.emails_rerendered}")
     if report.skipped:
