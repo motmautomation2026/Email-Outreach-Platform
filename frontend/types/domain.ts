@@ -20,6 +20,8 @@ export type Workspace = {
   name: string;
   status: string;
   defaults: Record<string, unknown>;
+  /** The timezone in use; daily sending limits reset at its midnight. */
+  timezone: string;
   version: number;
   role_code: RoleCode;
 };

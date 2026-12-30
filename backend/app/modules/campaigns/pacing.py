@@ -31,11 +31,18 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import lru_cache
 from itertools import accumulate
+from typing import Any
 from uuid import UUID
 
 from app.modules.campaigns.scheduling import WindowCalendar
 from app.modules.rate_limit.policy_service import MIN_CAP_WINDOW_SECONDS
-from app.modules.rate_limit.slots import SLOT_MARGIN, RollingCap, next_free_slot
+from app.modules.rate_limit.slots import (
+    SLOT_MARGIN,
+    burst_limit,
+    local_day,
+    next_free_slot,
+    policy_caps,
+)
 
 _SECONDS_PER_DAY = 86_400
 # The first email of a day leaves this long after the window opens, and at least as
@@ -50,6 +57,8 @@ _FOLLOW_UP_DELAY_SECONDS = 1800.0
 class MailboxPacing:
     daily_cap: int
     min_spacing_seconds: int
+    # The most in any 24 hours. None: what a calendar-day limit allows.
+    any_24h: int | None = None
 
 
 def daily_equivalent(limit_value: int, window_seconds: int) -> int:
@@ -58,7 +67,7 @@ def daily_equivalent(limit_value: int, window_seconds: int) -> int:
 
 
 def pacing_from_policies(
-    policies: Iterable[Mapping[str, int]],
+    policies: Iterable[Mapping[str, Any]],
     default: MailboxPacing,
     recipients: int = 1,
 ) -> MailboxPacing:
@@ -73,18 +82,25 @@ def pacing_from_policies(
     """
     per_email = max(1, recipients)
     caps: list[int] = []
+    any_24h: list[int] = []
     spacing = 0
     for row in policies:
         spacing = max(spacing, int(row.get("min_spacing_seconds") or 0))
         window = int(row["window_seconds"])
         if window >= MIN_CAP_WINDOW_SECONDS:
-            caps.append(daily_equivalent(int(row["limit_value"]), window))
+            cap = daily_equivalent(int(row["limit_value"]), window)
+            caps.append(cap)
+            calendar_day = row["window_kind"] == "CALENDAR_DAY"
+            any_24h.append(burst_limit(cap) if calendar_day else cap)
     if not caps:
         return MailboxPacing(
             max(1, default.daily_cap // per_email),
             max(spacing, default.min_spacing_seconds),
+            max(1, burst_limit(default.daily_cap) // per_email),
         )
-    return MailboxPacing(max(1, min(caps) // per_email), spacing)
+    return MailboxPacing(
+        max(1, min(caps) // per_email), spacing, max(1, min(any_24h) // per_email)
+    )
 
 
 def per_mailbox_daily(
@@ -207,6 +223,9 @@ def follow_up_due(calendar: WindowCalendar, key: str) -> datetime:
 class DuePlanner:
     """Picks each first email's due time for one campaign activation.
 
+    `timezone` is the workspace's: its midnight starts the mailbox's and the campaign's
+    daily limits again, whatever timezone the sending window is in.
+
     Built once per render chunk. The same inputs give the same time for the same
     message, so a retried chunk or a second worker agrees with the first.
     """
@@ -220,8 +239,10 @@ class DuePlanner:
         pacing_by_mailbox: Mapping[UUID, MailboxPacing],
         default: MailboxPacing,
         campaign_id: UUID,
+        timezone: str,
     ) -> None:
         self._calendar = calendar
+        self._timezone = timezone
         self._mailbox_count = max(1, mailbox_count)
         self._daily_limit = campaign_daily_limit
         self._pacing = pacing_by_mailbox
@@ -237,10 +258,11 @@ class DuePlanner:
         return times[position]
 
     def _next_day(self, mailbox_id: UUID, times: list[datetime]) -> list[datetime]:
-        """The next window's times after `times`. The mailbox cap is a rolling 24
-        hours: an email that would leave earlier in the day than the one it follows
-        in the cap waits for it, or the limiter would refuse it."""
+        """The next window's times after `times`. An email the limits would refuse at
+        its random time waits: for midnight when its day is full (a window can cross
+        the workspace's midnight), or for the 24-hour limit."""
         pacing = self._pacing.get(mailbox_id, self._default)
+        any_24h = pacing.any_24h or burst_limit(pacing.daily_cap)
         per_day = per_mailbox_daily(
             pacing.daily_cap, self._daily_limit, self._mailbox_count
         )
@@ -253,109 +275,29 @@ class DuePlanner:
             min_spacing=pacing.min_spacing_seconds,
             seed=f"{self._campaign_id}:{mailbox_id}",
         )
-        day = [start + timedelta(seconds=offset) for offset in pattern]
-        capped: list[datetime] = []
-        for at in day:
-            # At or before the previous day: per_day is never above the cap.
-            place = len(times) + len(capped) - pacing.daily_cap
-            if place >= 0:
-                at = max(at, times[place] + timedelta(days=1) + SLOT_MARGIN)
-            if capped:
-                spacing = timedelta(seconds=pacing.min_spacing_seconds)
-                at = max(at, capped[-1] + spacing)
-            capped.append(at)
+        spacing = timedelta(seconds=pacing.min_spacing_seconds)
+        planned = list(times)
+        for offset in pattern:
+            at = start + timedelta(seconds=offset)
+            if len(planned) > len(times) and at < planned[-1] + spacing:
+                at = planned[-1] + spacing + SLOT_MARGIN  # that one had to wait
+            if len(planned) >= any_24h:
+                at = max(at, planned[-any_24h] + timedelta(days=1) + SLOT_MARGIN)
+            midnight, next_midnight = local_day(at, self._timezone)
+            full = len(planned) >= per_day and planned[-per_day] >= midnight
+            # Seconds before midnight it would leave, and count, after it.
+            if full or at + SLOT_MARGIN > next_midnight:
+                at = next_midnight
+            planned.append(at)
+        if planned[-1] < end:
+            return planned[len(times) :]
         # Waiting would leave the window: keep the day, the limiter sorts it out.
-        return capped if capped[-1] < end else day
+        return [start + timedelta(seconds=offset) for offset in pattern]
 
 
 # How far to look for a free window before piling up in the last one. The calendar
 # itself stops at ~10 years; no real backlog needs more than a few weeks of windows.
 _MAX_WINDOW_SCAN = 400
-
-
-class MailboxOccupancy:
-    """How many unsent messages one mailbox already has in each sending window.
-
-    Built from per-hour counts of its future unsent messages, so it stays small
-    however big the campaign is. `place` hands out the next free slot, so work that
-    became overdue lands after what is already planned instead of on top of it.
-    Pure: no database, no clock (the calendar carries "now").
-    """
-
-    def __init__(
-        self, calendar: WindowCalendar, hourly: Iterable[tuple[datetime, int]] = ()
-    ) -> None:
-        self._calendar = calendar
-        self._counts: dict[int, int] = {}
-        index = 0
-        for hour_start, count in sorted(hourly):
-            at = hour_start + timedelta(minutes=30)
-            while index < _MAX_WINDOW_SCAN and at >= calendar.window(index)[1]:
-                index += 1
-            self._counts[index] = self._counts.get(index, 0) + int(count)
-
-    def place(
-        self, *, per_day: int, min_spacing_seconds: int, seed: str
-    ) -> datetime:
-        per_day = max(1, per_day)
-        window = 0
-        while self._counts.get(window, 0) >= per_day and window < _MAX_WINDOW_SCAN:
-            window += 1
-        taken = self._counts.get(window, 0)
-        due = planned_due_at(
-            self._calendar,
-            position=window * per_day + taken,
-            per_day=per_day,
-            min_spacing_seconds=min_spacing_seconds,
-            seed=seed,
-        )
-        self._counts[window] = taken + 1
-        return due
-
-
-class SpreadPlanner:
-    """Places overdue work (a follow-up whose time passed while a campaign was paused,
-    a message that was due when it resumed) into the next free slots of its own
-    mailbox, within the mailbox's daily cap and spacing and the campaign's daily
-    limit. One planner serves one batch; the database is the memory between batches
-    (each placed message becomes occupancy for the next), so a replay or a second
-    worker needs no shared counter."""
-
-    def __init__(
-        self,
-        calendar: WindowCalendar,
-        *,
-        mailbox_count: int,
-        campaign_daily_limit: int | None,
-        pacing_by_mailbox: Mapping[UUID, MailboxPacing],
-        default: MailboxPacing,
-        hourly_by_mailbox: Mapping[UUID, Iterable[tuple[datetime, int]]],
-        campaign_id: UUID,
-    ) -> None:
-        self._calendar = calendar
-        self._mailbox_count = max(1, mailbox_count)
-        self._daily_limit = campaign_daily_limit
-        self._pacing = pacing_by_mailbox
-        self._default = default
-        self._hourly = hourly_by_mailbox
-        self._campaign_id = campaign_id
-        self._occupancy: dict[UUID, MailboxOccupancy] = {}
-
-    def place(self, mailbox_id: UUID) -> datetime:
-        occupancy = self._occupancy.get(mailbox_id)
-        if occupancy is None:
-            occupancy = MailboxOccupancy(
-                self._calendar, self._hourly.get(mailbox_id, ())
-            )
-            self._occupancy[mailbox_id] = occupancy
-        pacing = self._pacing.get(mailbox_id, self._default)
-        return occupancy.place(
-            per_day=per_mailbox_daily(
-                pacing.daily_cap, self._daily_limit, self._mailbox_count
-            ),
-            min_spacing_seconds=pacing.min_spacing_seconds,
-            seed=f"{self._campaign_id}:{mailbox_id}",
-        )
 
 
 # (time, recipients, belongs to the campaign being planned) of one email.
@@ -364,12 +306,15 @@ MailboxEmail = tuple[datetime, int, bool]
 
 class ReplanPlanner:
     """Plans a resumed campaign's waiting emails again with its current settings
-    (I-120). Each `place` takes the first free time from `earliest` that fits:
+    (I-120), and follow-ups that became overdue. Each `place` takes the first free time
+    from `earliest` that fits:
 
     * the campaign's daily share of the mailbox, in a human-like pattern over what is
       left of each sending window, counting what it already sent that day;
     * the mailbox's own limits and spacing, counting every email it sent in the last
       day or still has planned, of any campaign.
+
+    `timezone` is the workspace's: both daily limits start again at its midnight.
 
     `emails` is that list per mailbox; the caller loads it once per batch, so the
     database is the memory between batches. Pure: no database, no clock."""
@@ -381,13 +326,15 @@ class ReplanPlanner:
         project: Callable[[datetime], datetime],
         mailbox_count: int,
         campaign_daily_limit: int | None,
-        policies: Mapping[UUID, Sequence[Mapping[str, int]]],
+        policies: Mapping[UUID, Sequence[Mapping[str, Any]]],
         default: MailboxPacing,
         recipients: int,
         emails: Mapping[UUID, Iterable[MailboxEmail]],
         campaign_id: UUID,
+        timezone: str,
     ) -> None:
         self._calendar = calendar
+        self._timezone = timezone
         self._project = project
         self._mailbox_count = mailbox_count
         self._daily_limit = campaign_daily_limit
@@ -406,23 +353,39 @@ class ReplanPlanner:
         mailbox_id: UUID,
         *,
         earliest: datetime,
-        units: int,
         message_id: UUID | str,
+        units: int | None = None,
     ) -> datetime:
+        """`units`: the email's recipients; the most any email has when unknown."""
+        units = self._recipients if units is None else units
         policies = self._policies.get(mailbox_id, ())
         pacing = pacing_from_policies(policies, self._default, self._recipients)
         share = per_mailbox_daily(
             pacing.daily_cap, self._daily_limit, self._mailbox_count
         )
-        caps = [
-            RollingCap(timedelta(seconds=row["window_seconds"]), row["limit_value"])
+        limits = [
+            (row["window_kind"], row["window_seconds"], row["limit_value"])
             for row in policies
             if row["window_seconds"] >= MIN_CAP_WINDOW_SECONDS
-        ] or [RollingCap(timedelta(days=1), self._default.daily_cap)]
+        ] or [("CALENDAR_DAY", _SECONDS_PER_DAY, self._default.daily_cap)]
+        caps = [cap for row in limits for cap in policy_caps(*row, self._timezone)]
         spacing = timedelta(seconds=pacing.min_spacing_seconds)
-        reach = max(cap.window for cap in caps) + 2 * SLOT_MARGIN
+        # A calendar day can be 25 hours long.
+        longest = max(timedelta(seconds=seconds) for _, seconds, _ in limits)
+        reach = max(longest, timedelta(hours=25)) + 2 * SLOT_MARGIN
         emails = self._emails.setdefault(mailbox_id, [])
         own = self._own.setdefault(mailbox_id, [])
+
+        def project(at: datetime) -> datetime:
+            """Into the window, and past days on which the campaign's share is used
+            (one window can lie on two days of the workspace)."""
+            while True:
+                at = self._project(at)
+                midnight, next_midnight = local_day(at, self._timezone)
+                used = bisect_left(own, next_midnight) - bisect_left(own, midnight)
+                if used < share:
+                    return at
+                at = next_midnight
 
         # shortcut: a plan longer than 400 sending days piles up on the last one and
         # the limiter spaces it; raise the scan if campaigns ever run that long.
@@ -466,7 +429,7 @@ class ReplanPlanner:
                 caps=caps,
                 spacing=spacing,
                 units=units,
-                project=self._project,
+                project=project,
             )
             if at < end:
                 break

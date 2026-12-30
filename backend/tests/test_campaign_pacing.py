@@ -110,11 +110,16 @@ class TestWindowCalendar:
         assert cal.window(3) == calendar(MONDAY_MORNING).window(3)
 
 
+def policy(limit: int, *, window: int = 86_400, spacing: int = 60, kind: str = "CALENDAR_DAY") -> dict:
+    return {"window_kind": kind, "window_seconds": window, "limit_value": limit,
+            "min_spacing_seconds": spacing}
+
+
 class TestPolicies:
     def test_a_daily_row_is_the_cap(self):
-        rows = [{"window_seconds": 86_400, "limit_value": 50, "min_spacing_seconds": 60}]
+        rows = [policy(50)]
 
-        assert pacing_from_policies(rows, DEFAULT) == MailboxPacing(50, 60)
+        assert pacing_from_policies(rows, DEFAULT) == MailboxPacing(50, 60, any_24h=60)
 
     def test_an_hourly_cap_is_converted_to_a_daily_one(self):
         assert daily_equivalent(10, 3_600) == 240
@@ -123,21 +128,21 @@ class TestPolicies:
 
     def test_the_tightest_cap_and_the_widest_spacing_win(self):
         rows = [
-            {"window_seconds": 86_400, "limit_value": 80, "min_spacing_seconds": 30},
-            {"window_seconds": 3_600, "limit_value": 5, "min_spacing_seconds": 120},
+            policy(80, spacing=30),
+            policy(5, window=3_600, spacing=120, kind="ROLLING"),
         ]
 
         # 80/day vs 5/hour (= 120/day): 80 is tighter; spacing takes the larger 120 s.
-        assert pacing_from_policies(rows, DEFAULT) == MailboxPacing(80, 120)
+        assert pacing_from_policies(rows, DEFAULT) == MailboxPacing(80, 120, any_24h=96)
 
     def test_a_short_window_paces_but_is_not_a_cap(self):
-        rows = [{"window_seconds": 10, "limit_value": 1, "min_spacing_seconds": 0}]
+        rows = [policy(1, window=10, spacing=0, kind="ROLLING")]
 
         # No real cap: spread by the default cap instead, never by "1 per 10 s".
         assert pacing_from_policies(rows, DEFAULT).daily_cap == 50
 
     def test_a_mailbox_with_no_rows_uses_the_default(self):
-        assert pacing_from_policies([], DEFAULT) == DEFAULT
+        assert pacing_from_policies([], DEFAULT) == MailboxPacing(50, 60, any_24h=60)
 
 
 class TestPerMailboxDaily:
@@ -183,6 +188,7 @@ def times_for(n_mailboxes: int, leads: int, *, cap: int = 50, spacing: int = 60,
         pacing_by_mailbox={m: MailboxPacing(cap, spacing) for m in mailboxes},
         default=DEFAULT,
         campaign_id=CAMPAIGN,
+        timezone="UTC",
     )
     planned: dict[uuid.UUID, list[datetime]] = defaultdict(list)
     for ordinal in range(1, leads + 1):
@@ -211,8 +217,8 @@ class TestPlanning:
         for times in planned.values():
             per_day = Counter(t.date() for t in times)
             assert max(per_day.values()) <= 50
-            # Also over a rolling 24 hours, although every day has another pattern.
-            assert max_in_rolling(times, timedelta(hours=24)) <= 50
+            # Any 24 hours stays within the 20% guard, although every day differs.
+            assert max_in_rolling(times, timedelta(hours=24)) <= 60
 
     def test_the_first_message_is_not_sent_before_the_campaign_starts(self):
         planned = times_for(2, 200, start=MONDAY_MID_WINDOW)
@@ -255,6 +261,7 @@ class TestPlanning:
             pacing_by_mailbox={low: MailboxPacing(10, 60), high: MailboxPacing(40, 60)},
             default=DEFAULT,
             campaign_id=CAMPAIGN,
+            timezone="UTC",
         )
         per_day = {low: Counter(), high: Counter()}
         for ordinal in range(1, 401):
@@ -277,6 +284,7 @@ class TestPlanning:
                 pacing_by_mailbox={mailbox: MailboxPacing(50, 60)},
                 default=DEFAULT,
                 campaign_id=CAMPAIGN,
+                timezone="UTC",
             ).due_at(mailbox_id=mailbox, capture_ordinal=77)
 
         assert plan() == plan()
@@ -333,14 +341,13 @@ def _replanner(limit: int | None, emails=(), cap: int = 500, **window):
         mailbox_count=1,
         campaign_daily_limit=limit,
         policies={
-            mailbox: [
-                {"window_seconds": 86400, "limit_value": cap, "min_spacing_seconds": 60}
-            ]
+            mailbox: [policy(cap)]
         },
         default=MailboxPacing(50, 60),
         recipients=1,
         emails={mailbox: emails},
         campaign_id=CAMPAIGN,
+        timezone="UTC",
     )
 
     def place(key, earliest=now):
@@ -392,6 +399,7 @@ def _plan_days(mailbox: int, days: int, *, per_day: int = LIMIT, cap: int = 200,
         pacing_by_mailbox={key: MailboxPacing(cap, spacing)},
         default=DEFAULT,
         campaign_id=campaign,
+        timezone="UTC",
     )
     return _days([planner.due_at(mailbox_id=key, capture_ordinal=i + 1) for i in range(per_day * days)])
 
@@ -465,7 +473,7 @@ class TestHumanReplan:
         tomorrow = _days([place(str(i)) for i in range(40)])[1]
         planner = DuePlanner(
             WindowCalendar(now, timezone="UTC", weekday_set=EVERY_DAY, **NINE_TO_FIVE),
-            mailbox_count=1, campaign_daily_limit=20, default=DEFAULT, campaign_id=CAMPAIGN,
+            mailbox_count=1, campaign_daily_limit=20, default=DEFAULT, campaign_id=CAMPAIGN, timezone="UTC",
             pacing_by_mailbox={uuid.UUID(int=7): MailboxPacing(500, 60)},
         )
         assert tomorrow == [planner.due_at(mailbox_id=uuid.UUID(int=7), capture_ordinal=i + 21) for i in range(20)]
@@ -491,7 +499,7 @@ class TestHumanReplan:
         place, _ = _replanner(50, cap=50)
         times = sorted(place(str(i)) for i in range(350))
         assert [len(d) for d in _days(times)] == [50] * 7
-        assert max_in_rolling(times, timedelta(hours=24)) <= 50
+        assert max_in_rolling(times, timedelta(hours=24)) <= 60
 
 
 class TestFollowUpTime:

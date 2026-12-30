@@ -11,10 +11,10 @@ from app.core.errors import AppError
 from app.modules.campaigns.cc_recipients import recipients_for_message
 from app.modules.campaigns.message_rendering import render_step_content, reply_subject
 from app.modules.campaigns.pacing import (
+    MailboxEmail,
     MailboxPacing,
-    SpreadPlanner,
+    ReplanPlanner,
     follow_up_due,
-    pacing_from_policies,
 )
 from app.modules.campaigns.scheduling import WindowCalendar, project_into_window
 from app.modules.personalization.version import CAMPAIGN_TYPE_HYPER
@@ -124,11 +124,13 @@ class ProgressionRepository(Protocol):
 
     def list_mailbox_limit_policies(
         self, *, workspace_id: UUID, mailbox_ids: list[UUID]
-    ) -> dict[UUID, list[dict[str, int]]]: ...
+    ) -> dict[UUID, list[dict[str, Any]]]: ...
 
-    def list_mailbox_unsent_hourly(
+    def list_mailbox_emails(
         self, **kwargs: Any
-    ) -> dict[UUID, list[tuple[datetime, int]]]: ...
+    ) -> dict[UUID, list[MailboxEmail]]: ...
+
+    def workspace_timezone(self, *, workspace_id: UUID) -> str: ...
 
 
 @dataclass
@@ -200,7 +202,7 @@ class ProgressionService:
     ) -> ProgressionSummary:
         summary = ProgressionSummary()
         now = now or datetime.now(UTC)
-        planner: SpreadPlanner | None = None
+        planner: ReplanPlanner | None = None
         ctx = self.repo.get_progression_context(
             workspace_id=workspace_id, campaign_id=campaign_id
         )
@@ -295,10 +297,16 @@ class ProgressionService:
 
             if self.default_pacing is not None and due_at < now - self.overdue_grace:
                 if planner is None:
-                    planner = self._spread_planner(workspace_id, campaign_id, ctx, now)
+                    planner = self._spread_planner(
+                        workspace_id, campaign_id, ctx, window, now
+                    )
                 # Never earlier than accepted_at + wait: spreading only moves later.
                 due_at = max(
-                    planner.place(UUID(str(row["assigned_mailbox_id"]))),
+                    planner.place(
+                        UUID(str(row["assigned_mailbox_id"])),
+                        earliest=now,
+                        message_id=enrollment_id,
+                    ),
                     due_at,
                 )
                 summary.spread += 1
@@ -426,11 +434,13 @@ class ProgressionService:
         workspace_id: UUID,
         campaign_id: UUID,
         ctx: Mapping[str, Any],
+        window: Mapping[str, Any],
         now: datetime,
-    ) -> SpreadPlanner:
-        """The planner for this batch's overdue follow-ups. Built (and the campaign
-        row locked, so a concurrent sweep or reconcile cannot read the same free
-        slots) only when a batch actually has overdue work."""
+    ) -> ReplanPlanner:
+        """The planner for this batch's overdue follow-ups: the resume's (I-120), so
+        they fit beside everything the mailbox sent today or has planned. Built (and
+        the campaign row locked, so a concurrent sweep or reconcile cannot read the
+        same free slots) only when a batch actually has overdue work."""
         assert self.default_pacing is not None
         self.repo.lock_campaign_for_planning(
             workspace_id=workspace_id, campaign_id=campaign_id
@@ -444,28 +454,24 @@ class ProgressionService:
         policies = self.repo.list_mailbox_limit_policies(
             workspace_id=workspace_id, mailbox_ids=mailbox_ids
         )
-        recipients = self.repo.max_recipients_per_email(
-            workspace_id=workspace_id, campaign_id=campaign_id
-        )
-        return SpreadPlanner(
-            WindowCalendar(
-                now,
-                timezone=ctx["timezone"],
-                weekday_set=int(ctx["weekday_set"]),
-                window_start_local=ctx["window_start_local"],
-                window_end_local=ctx["window_end_local"],
-            ),
+        return ReplanPlanner(
+            WindowCalendar(now, **window),
+            project=lambda at: project_into_window(at, **window),
             mailbox_count=len(mailbox_ids),
             campaign_daily_limit=ctx.get("daily_limit"),
-            pacing_by_mailbox={
-                mailbox_id: pacing_from_policies(
-                    policies.get(mailbox_id, []), self.default_pacing, recipients
-                )
-                for mailbox_id in mailbox_ids
-            },
+            policies=policies,
             default=self.default_pacing,
-            hourly_by_mailbox=self.repo.list_mailbox_unsent_hourly(
-                workspace_id=workspace_id, campaign_id=campaign_id, from_at=now
+            recipients=self.repo.max_recipients_per_email(
+                workspace_id=workspace_id, campaign_id=campaign_id
+            ),
+            emails=self.repo.list_mailbox_emails(
+                workspace_id=workspace_id,
+                campaign_id=campaign_id,
+                mailbox_ids=mailbox_ids,
+                generation=int(ctx["schedule_generation"]),
+                keeps_times=ctx.get("campaign_type") == CAMPAIGN_TYPE_HYPER,
+                now=now,
             ),
             campaign_id=campaign_id,
+            timezone=self.repo.workspace_timezone(workspace_id=workspace_id),
         )

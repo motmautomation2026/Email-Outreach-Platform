@@ -11,6 +11,7 @@ from uuid import UUID
 from sqlalchemy import RowMapping, text
 from sqlalchemy.orm import Session
 
+from app.modules.analytics.metrics import workspace_timezone
 from app.modules.campaigns.cc_recipients import max_recipients_per_email
 from app.modules.campaigns.lead_refresh import LIVE_CAMPAIGNS_OF_LEADS_SQL
 from app.modules.leads.fields import PROFILE_FIELD_NAMES
@@ -633,7 +634,7 @@ class CampaignWorkerRepository:
 
     def list_mailbox_limit_policies(
         self, *, workspace_id: UUID, mailbox_ids: list[UUID]
-    ) -> dict[UUID, list[dict[str, int]]]:
+    ) -> dict[UUID, list[dict[str, Any]]]:
         """Each mailbox's MAILBOX-kind limit rows, for spreading a campaign's
         messages (see campaigns/pacing.py). A mailbox with none is absent."""
         if not mailbox_ids:
@@ -643,7 +644,8 @@ class CampaignWorkerRepository:
             self.session.execute(
                 text(
                     """
-                    SELECT mailbox_id, window_seconds, limit_value, min_spacing_seconds
+                    SELECT mailbox_id, window_kind, window_seconds, limit_value,
+                           min_spacing_seconds
                     FROM tenant_rate_policies
                     WHERE workspace_id = :workspace_id AND kind = 'MAILBOX'
                       AND unit = 'MESSAGE' AND mailbox_id = ANY(:mailbox_ids)
@@ -657,16 +659,26 @@ class CampaignWorkerRepository:
             .mappings()
             .all()
         )
-        result: dict[UUID, list[dict[str, int]]] = {}
+        result: dict[UUID, list[dict[str, Any]]] = {}
         for row in rows:
             result.setdefault(UUID(str(row["mailbox_id"])), []).append(
                 {
+                    "window_kind": row["window_kind"],
                     "window_seconds": int(row["window_seconds"]),
                     "limit_value": int(row["limit_value"]),
                     "min_spacing_seconds": int(row["min_spacing_seconds"] or 0),
                 }
             )
         return result
+
+    def workspace_timezone(self, *, workspace_id: UUID) -> str:
+        """Its midnight is where daily limits start again."""
+        _safe_set_role(self.session, "app_worker_general")
+        stored = self.session.execute(
+            text("SELECT defaults->>'timezone' FROM workspaces WHERE id = :id"),
+            {"id": str(workspace_id)},
+        ).scalar()
+        return workspace_timezone(stored)
 
     def fetch_accepted_audience_members_chunk(
         self,
@@ -1612,44 +1624,6 @@ class CampaignWorkerRepository:
             },
         ).first()
         return row is not None
-
-    def list_mailbox_unsent_hourly(
-        self,
-        *,
-        workspace_id: UUID,
-        campaign_id: UUID,
-        from_at: Any,
-        horizon_days: int = 90,
-    ) -> dict[UUID, list[tuple[Any, int]]]:
-        """Per mailbox, how many unsent campaign messages are due in each future
-        hour -- compact however large the campaign is (see MailboxOccupancy)."""
-        _safe_set_role(self.session, "app_worker_general")
-        rows = self.session.execute(
-            text(
-                """
-                SELECT mailbox_id, pg_catalog.date_trunc('hour', due_at) AS hour,
-                       count(*) AS n
-                FROM messages
-                WHERE workspace_id = :workspace_id AND campaign_id = :campaign_id
-                  AND purpose = 'CAMPAIGN'
-                  AND status IN ('PLANNED', 'SCHEDULED', 'RETRY_SCHEDULED')
-                  AND due_at >= :from_at
-                  AND due_at < CAST(:from_at AS timestamptz)
-                                + make_interval(days => :horizon_days)
-                GROUP BY mailbox_id, 2
-                """
-            ),
-            {
-                "workspace_id": str(workspace_id),
-                "campaign_id": str(campaign_id),
-                "from_at": from_at,
-                "horizon_days": horizon_days,
-            },
-        ).all()
-        by_mailbox: dict[UUID, list[tuple[Any, int]]] = {}
-        for mailbox_id, hour, count in rows:
-            by_mailbox.setdefault(UUID(str(mailbox_id)), []).append((hour, int(count)))
-        return by_mailbox
 
     def list_mailbox_emails(
         self,

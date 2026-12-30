@@ -70,7 +70,9 @@ class ReconcileRepository(Protocol):
 
     def list_mailbox_limit_policies(
         self, *, workspace_id: UUID, mailbox_ids: list[UUID]
-    ) -> dict[UUID, list[dict[str, int]]]: ...
+    ) -> dict[UUID, list[dict[str, Any]]]: ...
+
+    def workspace_timezone(self, *, workspace_id: UUID) -> str: ...
 
     def fetch_stale_messages_chunk(
         self, **kwargs: Any
@@ -263,6 +265,9 @@ class ReconcileService:
                                 now=now,
                             ),
                             campaign_id=campaign_id,
+                            timezone=self.repo.workspace_timezone(
+                                workspace_id=workspace_id
+                            ),
                         )
                     due = planner.place(
                         mailbox_id,

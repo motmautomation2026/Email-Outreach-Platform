@@ -552,7 +552,11 @@ class SendingRepository:
         _safe_set_role(self.session, "app_worker_send")
         row = (
             self.session.execute(
-                text("SELECT generation, status FROM public.rate_control WHERE id")
+                text(
+                    "SELECT generation, status, "
+                    "pg_catalog.transaction_timestamp() AS now "
+                    "FROM public.rate_control WHERE id"
+                )
             )
             .mappings()
             .first()

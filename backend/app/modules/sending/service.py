@@ -63,7 +63,7 @@ from app.modules.rate_limit.schemas import (
     RateReservationRequest,
     RateScopeKind,
 )
-from app.modules.rate_limit.slots import RollingCap, next_free_slot
+from app.modules.rate_limit.slots import local_day, next_free_slot, policy_caps
 from app.modules.scheduler.schemas import SendTaskPayload
 from app.modules.sending import gates
 from app.modules.sending.repository import (
@@ -424,7 +424,7 @@ class SendingService:
         leave room for this message, not before the limiter's own hint."""
         now = datetime.now(UTC)
         mailbox_policies = [p for p in policies if p.kind == RateScopeKind.MAILBOX]
-        rolling = [
+        capped = [
             p
             for p in mailbox_policies
             if p.window_seconds > SHORT_WINDOW_THRESHOLD_SECONDS
@@ -433,8 +433,8 @@ class SendingService:
             workspace_id=ctx.workspace_id, mailbox_id=ctx.mailbox_id, after=now
         )
         taken = list(taken)
-        if rolling:
-            longest = max(rolling, key=lambda p: p.window_seconds)
+        if capped:
+            longest = max(capped, key=lambda p: p.window_seconds)
             try:
                 taken += [(at, 1) for at in self.rate_limiter.rolling_usage(longest)]
             except RateLimitUnavailable:
@@ -451,8 +451,11 @@ class SendingService:
             now + clamp_deferral(retry_after_seconds),
             taken=taken,
             caps=[
-                RollingCap(timedelta(seconds=p.window_seconds), p.limit_value)
-                for p in rolling
+                cap
+                for p in capped
+                for cap in policy_caps(
+                    p.window_kind, p.window_seconds, p.limit_value, p.timezone
+                )
             ],
             spacing=timedelta(
                 seconds=max(
@@ -571,6 +574,14 @@ class SendingService:
             dispatch_generation=fresh_ctx.dispatch_generation,
         )
 
+        def day_bucket(policy: RatePolicySpec) -> dict[str, Any]:
+            """The local day a calendar-day debit counts in. By the database's clock,
+            which stamps the debit: the row's CHECK compares the two."""
+            if policy.window_kind != "CALENDAR_DAY":
+                return {}
+            start, end = local_day(rate_status["now"], policy.timezone)
+            return {"bucket_start_at": start, "bucket_end_at": end}
+
         scope_rows = [
             {
                 "rate_scope_id": (
@@ -589,8 +600,10 @@ class SendingService:
                     "scope_key": p.scope_key,
                     "window_seconds": p.window_seconds,
                     "limit_value": p.limit_value,
+                    "timezone": p.timezone,
                 },
                 "window_kind": p.window_kind,
+                **day_bucket(p),
             }
             for p in policies
         ]

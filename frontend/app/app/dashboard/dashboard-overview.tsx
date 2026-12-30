@@ -114,7 +114,7 @@ function mailboxColumns(syncKnown: boolean, opensTracked: boolean): Column<Dashb
     {
       key: "sent_today",
       label: "Sent today / limit",
-      help: "Campaign emails sent since midnight. The limit itself is counted over the last 24 hours.",
+      help: "Campaign emails sent since midnight, when the daily limit starts again.",
       numeric: true,
       cell: (mb) =>
         `${formatNumber(mb.sent_today)} / ${mb.daily_limit === null ? "no limit" : formatNumber(mb.daily_limit)}`,

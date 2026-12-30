@@ -141,6 +141,7 @@ def _build_due_planner(
         },
         default=default,
         campaign_id=campaign_id,
+        timezone=repo.workspace_timezone(workspace_id=workspace_id),
     )
 
 

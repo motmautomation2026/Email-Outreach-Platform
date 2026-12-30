@@ -10,6 +10,9 @@ const api = vi.hoisted(() => ({
   listCampaignSettings: vi.fn(),
   createCampaignSettings: vi.fn(),
 }));
+vi.mock("@/lib/workspaces-api", () => ({
+  getWorkspace: vi.fn().mockResolvedValue({ timezone: "Asia/Kolkata" }),
+}));
 vi.mock("@/lib/campaigns-api", () => api);
 
 const { useWorkspace } = vi.hoisted(() => ({ useWorkspace: vi.fn() }));
@@ -52,6 +55,9 @@ describe("Schedule tab", () => {
   it("lets a drafter configure a draft campaign, as before", async () => {
     renderPage("DRAFT", "MEMBER");
     expect(await screen.findByRole("button", { name: "Save schedule" })).toBeInTheDocument();
+    expect(
+      await screen.findByText(/^Emails per day \(resets at midnight, Asia\/Kolkata\)/),
+    ).toBeInTheDocument();
   });
 
   it("lets a manager change the schedule of a paused campaign, starting from the current one", async () => {

@@ -69,7 +69,7 @@ class Settings(BaseSettings):
     readiness_timeout_seconds: float = Field(default=2.0, gt=0, le=10)
 
     # The sending limit every mailbox starts with (docs/adr/0019): this many
-    # messages per rolling 24 hours, at least this many seconds apart. People with
+    # messages per day (workspace timezone), this many seconds apart. People with
     # the mailboxes.manage permission can change it per mailbox. Migration 0038
     # backfilled the same values for mailboxes that already existed.
     mailbox_default_daily_cap: int = Field(default=50, ge=1, le=500)

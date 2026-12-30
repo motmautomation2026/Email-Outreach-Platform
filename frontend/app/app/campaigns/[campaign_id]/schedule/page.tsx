@@ -13,6 +13,7 @@ import { useToast } from "@/components/ui/toast";
 import { ApiError } from "@/lib/api-client";
 import { createCampaignSettings, getCampaign, listCampaignSettings } from "@/lib/campaigns-api";
 import { canDraftCampaign, canExecuteCampaign } from "@/lib/permissions";
+import { useDailyLimitReset } from "@/lib/use-daily-limit-reset";
 import { useWorkspace } from "@/lib/workspace-context";
 
 const WEEKDAYS: { value: number; label: string }[] = [
@@ -69,6 +70,8 @@ export default function CampaignSchedulePage() {
   const [windowStart, setWindowStart] = useState("09:00");
   const [windowEnd, setWindowEnd] = useState("17:00");
   const [dailyLimit, setDailyLimit] = useState("50");
+
+  const perDay = useDailyLimitReset(activeWorkspaceId);
 
   const settingsKey = [
     "workspace",
@@ -183,7 +186,10 @@ export default function CampaignSchedulePage() {
               Window: {current.window_start_local.slice(0, 5)}&ndash;
               {current.window_end_local.slice(0, 5)}
             </div>
-            <div>Daily limit: {current.daily_limit ?? "Unlimited"}</div>
+            <div>
+              Daily limit:{" "}
+              {current.daily_limit == null ? "Unlimited" : `${current.daily_limit} ${perDay}`}
+            </div>
           </dl>
         </div>
       )}
@@ -272,6 +278,9 @@ export default function CampaignSchedulePage() {
               onChange={(e) => setDailyLimit(e.target.value)}
             />
           </Field>
+          <p className="-mt-2 text-xs text-slate-500">
+            Emails {perDay}, shared by the campaign&apos;s mailboxes.
+          </p>
 
           <div className="flex justify-end">
             <Button type="submit" disabled={createMutation.isPending}>

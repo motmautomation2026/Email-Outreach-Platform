@@ -8,6 +8,9 @@ const { getMailboxLimits, setMailboxLimits } = vi.hoisted(() => ({
   setMailboxLimits: vi.fn(),
 }));
 
+vi.mock("@/lib/workspaces-api", () => ({
+  getWorkspace: vi.fn().mockResolvedValue({ timezone: "Asia/Kolkata" }),
+}));
 vi.mock("@/lib/mailbox-limits-api", () => ({ getMailboxLimits, setMailboxLimits }));
 
 import { ApiError } from "@/lib/api-client";
@@ -46,6 +49,9 @@ describe("SendingLimitsCard", () => {
     expect(await screen.findByLabelText("Emails per day")).toHaveValue("50");
     expect(screen.getByLabelText("Minimum seconds between emails")).toHaveValue("60");
     expect(screen.queryByText(/no sending limit/i)).not.toBeInTheDocument();
+    expect(
+      await screen.findByText(/per day \(resets at midnight, Asia\/Kolkata\)/),
+    ).toBeInTheDocument();
   });
 
   it("warns that an unset mailbox will not send, and suggests the defaults", async () => {

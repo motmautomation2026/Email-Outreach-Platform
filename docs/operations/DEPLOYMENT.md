@@ -199,7 +199,7 @@ not backfill: opens recorded before it were never classified, so they stop count
 **Go-live limits and hold release (migration 0038).** Additive and idempotent; review its header,
 then apply it **before deploying** this version of the backend. It lets managers set a mailbox's
 sending limit and release a safety hold, and it gives every existing mailbox a default limit of
-50 emails per rolling 24 hours, at least 60 seconds apart (new mailboxes get the same from the
+50 emails per day, at least 60 seconds apart (new mailboxes get the same from the
 `MAILBOX_DEFAULT_*` settings). Code deployed before it fails safe: a mailbox without a limit never
 sends (messages are deferred with reason `mailbox_limits_missing`). No script here applies it;
 apply it yourself like the others.
@@ -277,9 +277,26 @@ run <campaign_id> --apply
 ```
 
 **Human-like sending gaps (I-121).** No migration. Rebuild the worker. Emails that are already planned keep
-their even times until the campaign is paused and resumed, or planned again with the script above. Set
-each mailbox's daily limit about 20% above the campaign's, or consecutive days repeat the same times
+their even times until the campaign is paused and resumed, or planned again with the script above
 ([RATE_LIMITING](../architecture/RATE_LIMITING.md#mailbox-limits-and-pacing-go-live)).
+
+**Mailbox limits per calendar day (migration 0063, I-122).** A mailbox's daily limit starts again at
+midnight in the workspace's timezone. Here the order is **code first, then the migration**: the new
+code works with both kinds of limit, but the previous worker-send cannot send against converted rows
+(the database refuses its debit) and the previous backend would add a second limit row.
+
+1. Rebuild the images and restart worker-send, worker-general, the other workers, the rate controller
+   and the backend. Limits are still rolling at this point.
+2. Check that no old worker-send or backend container is left (`docker compose ps`).
+3. Review and apply 0063. It takes effect on the next email; nothing needs a restart, and Redis keeps
+   its counts. Nobody has to change a limit: the mailbox limit may equal the campaign's.
+4. Rebuild the frontend.
+5. Emails that are already planned keep their times until the campaign is paused and resumed, or
+   planned again with the I-120 script above. Do this after step 3.
+
+`MAILBOX_24H_GUARD` in the worker-send log means a mailbox would have sent more than 120% of its limit
+within 24 hours; the email was moved to a later time. To go back, run the rollback in the migration's
+header **before** starting the old code. Do not re-run 0038 after 0063.
 
 **Database whose `app_guard_*` functions are owned by `postgres` (production, 2026-10-09).** 0042
 and 0044 assert that the two frozen-sequence guards are owned by `app_integrity_guard` and roll

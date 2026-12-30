@@ -148,12 +148,22 @@ def test_planned_due_and_outside_the_window(ask, su, world) -> None:
     assert ask(EVENING) == ("PLANNED", first + timedelta(days=2))
 
 
-def test_daily_limit_ends_when_a_send_leaves_the_last_24_hours(ask, su, world) -> None:
+def test_daily_limit_ends_at_midnight_in_the_workspace_timezone(ask, su, world) -> None:
     now = NOON + timedelta(hours=2)
-    _sent(su, world, now - timedelta(hours=23))
-    assert ask(now) == ("DUE_NOW", None)  # 1 of 2
+    # Yesterday's emails do not count, however few hours ago they left.
+    _sent(su, world, now - timedelta(hours=23), now - timedelta(hours=22))
     _sent(su, world, now - timedelta(hours=1))
-    assert ask(now) == ("DAILY_LIMIT", now + timedelta(hours=1))
+    assert ask(now) == ("DUE_NOW", None)  # 1 of 2 today
+    _sent(su, world, now - timedelta(minutes=30))
+    assert ask(now) == ("DAILY_LIMIT", NEXT_MORNING)
+    # The day is the workspace's: at 14:00 UTC it is already the 5th in Kiritimati
+    # (UTC+14) from 10:00 UTC, so midnight comes back at 10:00 UTC tomorrow.
+    su.execute(
+        'UPDATE workspaces SET defaults = \'{"timezone": "Pacific/Kiritimati"}\''
+        " WHERE id = %s",
+        [world.ws],
+    )
+    assert ask(now) == ("DAILY_LIMIT", NEXT_MORNING + timedelta(hours=1))
 
 
 def test_cooldown_and_a_mailbox_that_cannot_send(ask, su, world) -> None:

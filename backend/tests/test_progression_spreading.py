@@ -13,15 +13,10 @@ progression suite uses; the real-database test is in test_campaign_pause_resume_
 from __future__ import annotations
 
 import uuid
-from collections import Counter
-from datetime import UTC, datetime, time, timedelta
-from typing import Any
+from datetime import UTC, datetime, timedelta
 
-import pytest
-
-from app.modules.campaigns.pacing import MailboxOccupancy, MailboxPacing, SpreadPlanner
+from app.modules.campaigns.pacing import MailboxPacing
 from app.modules.campaigns.progression import ProgressionService
-from app.modules.campaigns.scheduling import WindowCalendar
 from tests.test_campaigns_progression import (
     CAMPAIGN,
     WS,
@@ -56,21 +51,17 @@ class SpreadWorld(FakeWorld):
     def max_recipients_per_email(self, *, workspace_id, campaign_id):
         return 1
 
-    def list_mailbox_unsent_hourly(self, *, workspace_id, campaign_id, from_at, **_):
-        hourly: Counter = Counter()
+    def workspace_timezone(self, *, workspace_id):
+        return "UTC"
+
+    def list_mailbox_emails(self, **_):
+        found: dict = {}
         for message in self.messages.values():
-            due = message.get("due_at")
-            if message["status"] in ("PLANNED", "SCHEDULED") and due and due >= from_at:
-                hourly[
-                    (
-                        message["mailbox_id"],
-                        due.replace(minute=0, second=0, microsecond=0),
-                    )
-                ] += 1
-        result: dict = {}
-        for (mailbox, hour), count in hourly.items():
-            result.setdefault(mailbox, []).append((hour, count))
-        return result
+            if message["status"] in ("PLANNED", "SCHEDULED") and message.get("due_at"):
+                found.setdefault(message["mailbox_id"], []).append(
+                    (message["due_at"], 1, True)
+                )
+        return found
 
     def due_times(self, mailbox=None) -> list[datetime]:
         return sorted(
@@ -268,65 +259,3 @@ class TestWhatIsLeftAlone:
         assert (
             message["anchor_at"] == LONG_AGO
         )  # history: when the previous email was accepted
-
-
-class TestPlannerPrimitives:
-    calendar = WindowCalendar(
-        NOW,
-        timezone="UTC",
-        weekday_set=0b1111111,
-        window_start_local=time(9, 0),
-        window_end_local=time(17, 0),
-    )
-
-    def test_the_same_key_always_gets_the_same_time(self) -> None:
-        a = MailboxOccupancy(self.calendar).place(
-            per_day=5, min_spacing_seconds=60, seed="s"
-        )
-        b = MailboxOccupancy(self.calendar).place(
-            per_day=5, min_spacing_seconds=60, seed="s"
-        )
-        assert a == b
-
-    def test_a_full_window_pushes_the_next_message_to_the_next_one(self) -> None:
-        occupancy = MailboxOccupancy(self.calendar, [(NOW.replace(hour=11), 3)])
-        placed = occupancy.place(per_day=3, min_spacing_seconds=60, seed="s")
-        assert placed.day == 10  # today (window 0) already holds its 3
-
-    def test_times_before_the_window_opens_count_towards_the_next_window(self) -> None:
-        early = [(NOW.replace(hour=20), 2)]  # evening of the 9th: between windows
-        placed = MailboxOccupancy(self.calendar, early).place(
-            per_day=2, min_spacing_seconds=60, seed="s"
-        )
-        assert (
-            placed.day == 9
-        )  # window 0 (today) is still empty; the evening belongs to tomorrow
-
-    def test_planner_uses_a_mailbox_default_when_it_has_no_policy(self) -> None:
-        planner = SpreadPlanner(
-            self.calendar,
-            mailbox_count=1,
-            campaign_daily_limit=None,
-            pacing_by_mailbox={},
-            default=MailboxPacing(1, 60),
-            hourly_by_mailbox={},
-            campaign_id=CAMPAIGN,
-        )
-        first = planner.place(MB1)
-        second = planner.place(MB1)
-        assert first.day == 9 and second.day == 10  # default cap of 1 per day
-
-    @pytest.mark.parametrize("count", [1, 7])
-    def test_placing_never_goes_backwards(self, count: int) -> None:
-        planner = SpreadPlanner(
-            self.calendar,
-            mailbox_count=1,
-            campaign_daily_limit=None,
-            pacing_by_mailbox={},
-            default=PACING,
-            hourly_by_mailbox={},
-            campaign_id=CAMPAIGN,
-        )
-        times: list[Any] = [planner.place(MB1) for _ in range(count)]
-        assert times == sorted(times)
-        assert all(t >= NOW for t in times)

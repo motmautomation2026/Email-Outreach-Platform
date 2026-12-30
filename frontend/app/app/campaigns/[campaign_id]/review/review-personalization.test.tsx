@@ -12,6 +12,9 @@ const campaignsApi = vi.hoisted(() => ({
   pauseCampaign: vi.fn(),
   resumeCampaign: vi.fn(),
 }));
+vi.mock("@/lib/workspaces-api", () => ({
+  getWorkspace: vi.fn().mockResolvedValue({ timezone: "Asia/Kolkata" }),
+}));
 vi.mock("@/lib/campaigns-api", () => campaignsApi);
 
 const personalizationApi = vi.hoisted(() => ({

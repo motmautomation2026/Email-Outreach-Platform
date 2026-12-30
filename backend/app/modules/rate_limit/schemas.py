@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 
+from app.modules.analytics.metrics import DEFAULT_TIMEZONE
+
 
 class RateScopeKind(StrEnum):
     """Matches the `kind` CHECK constraints on `rate_scopes`
@@ -63,6 +65,8 @@ class RatePolicySpec:
     min_spacing_seconds: int = 0
     policy_version: int = 1
     window_kind: str = "ROLLING"
+    # The workspace's timezone: where a CALENDAR_DAY limit's day starts and ends.
+    timezone: str = DEFAULT_TIMEZONE
 
 
 @dataclass(frozen=True)

@@ -64,14 +64,14 @@ New leads are added as a separate **supplement** audience captured with the exis
 
 ### Overdue follow-ups after a pause
 
-*Amendment.* The progression sweep places a follow-up that is already overdue (its `accepted_at + wait` is more than two sweep intervals in the past) in the next free slot of **its own mailbox** — within the mailbox daily cap and spacing, after what is already planned (hourly occupancy) — and never earlier than `accepted_at + wait`. The campaign row is locked `FOR NO KEY UPDATE` while slots are chosen, so overlapping sweeps and the reconcile pass never read the same free slot. The reconcile pass uses the same planner.
+*Amendment.* The progression sweep places a follow-up that is already overdue (its `accepted_at + wait` is more than two sweep intervals in the past) in the next free slot of **its own mailbox** — within the mailbox daily cap and spacing, beside everything the mailbox sent today or has planned (`ReplanPlanner` since I-122) — and never earlier than `accepted_at + wait`. The campaign row is locked `FOR NO KEY UPDATE` while slots are chosen, so overlapping sweeps and the reconcile pass never read the same free slot. The reconcile pass uses the same planner.
 
 ### Every resume plans the waiting emails again (I-120)
 
 *Amendment.* The reconcile pass used to keep the time of an email that was still in the future, so a daily limit or window edited while paused reached only overdue emails: a campaign launched at 40 a day kept sending 40 a day after it was changed to 100. For a **standard** campaign the pass now plans every SCHEDULED/RETRY_SCHEDULED email that was never offered to a provider again, from the moment of the resume, in the order they had (`ReplanPlanner`, `campaigns/pacing.py`):
 
 - the campaign's `daily_limit` (its share per mailbox) counts what it already sent that day in its own timezone, and is spread over what is left of each window in a human-like pattern (I-121, [RATE_LIMITING](../architecture/RATE_LIMITING.md#mailbox-limits-and-pacing-go-live));
-- the mailbox's rolling limits and spacing count every email the mailbox sent in the last day or has planned, of every live campaign (`rate_limit/slots.py`, the same rule as a refused send);
+- the mailbox's limits (per calendar day since I-122) and spacing count every email the mailbox sent in the last day or has planned, of every live campaign (`rate_limit/slots.py`, the same rule as a refused send);
 - a follow-up is never before `anchor + wait`, a first email never before the campaign's start, a retry never before `next_retry_at`.
 
 It happens on **every** resume, not only after a settings edit: there is no stored link between an email and the settings it was planned with, and this way a campaign that is still on an old plan is repaired by its next resume. So a plain pause and resume can move emails earlier, into free slots. Emails already attempted keep their time while it is in the future; QUEUED, SENDING and UNKNOWN_OUTCOME are never touched. Personalized campaigns are **not** planned again: their emails wait as `PLANNED` with a generation job, and only edited waits move them (above). The settings of a RUNNING campaign still cannot be changed (409), and `start_at` is fixed at launch, so resume is the only place a plan changes.

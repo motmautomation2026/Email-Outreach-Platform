@@ -7,6 +7,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.modules.analytics.metrics import workspace_timezone
 from app.modules.rate_limit import key_builder
 from app.modules.rate_limit.schemas import RatePolicySpec, RateScopeKind
 
@@ -110,13 +111,13 @@ class RatePolicyRepository:
         tenant_filters: list[tuple[RateScopeKind, str, dict[str, Any]]] = [
             (
                 RateScopeKind.WORKSPACE,
-                "kind = 'WORKSPACE' AND workspace_id = :workspace_id",
+                "p.kind = 'WORKSPACE' AND p.workspace_id = :workspace_id",
                 {"workspace_id": str(workspace_id)},
             ),
             (
                 RateScopeKind.MAILBOX,
-                "kind = 'MAILBOX' AND workspace_id = :workspace_id "
-                "AND mailbox_id = :mailbox_id",
+                "p.kind = 'MAILBOX' AND p.workspace_id = :workspace_id "
+                "AND p.mailbox_id = :mailbox_id",
                 {"workspace_id": str(workspace_id), "mailbox_id": str(mailbox_id)},
             ),
         ]
@@ -124,8 +125,8 @@ class RatePolicyRepository:
             tenant_filters.append(
                 (
                     RateScopeKind.CAMPAIGN,
-                    "kind = 'CAMPAIGN' AND workspace_id = :workspace_id "
-                    "AND campaign_id = :campaign_id",
+                    "p.kind = 'CAMPAIGN' AND p.workspace_id = :workspace_id "
+                    "AND p.campaign_id = :campaign_id",
                     {
                         "workspace_id": str(workspace_id),
                         "campaign_id": str(campaign_id),
@@ -138,10 +139,12 @@ class RatePolicyRepository:
                 self.session.execute(
                     text(
                         f"""
-                    SELECT id, unit, window_seconds, limit_value, cooldown_seconds,
-                           min_spacing_seconds, version, window_kind
-                    FROM public.tenant_rate_policies
-                    WHERE {where_clause} AND unit = :unit
+                    SELECT p.id, p.unit, p.window_seconds, p.limit_value,
+                           p.cooldown_seconds, p.min_spacing_seconds, p.version,
+                           p.window_kind, w.defaults->>'timezone' AS timezone
+                    FROM public.tenant_rate_policies p
+                    LEFT JOIN public.workspaces w ON w.id = p.workspace_id
+                    WHERE {where_clause} AND p.unit = :unit
                     """
                     ),
                     {**params, "unit": unit},
@@ -169,6 +172,7 @@ class RatePolicyRepository:
                         min_spacing_seconds=row["min_spacing_seconds"],
                         policy_version=row["version"],
                         window_kind=row["window_kind"],
+                        timezone=workspace_timezone(row["timezone"]),
                     )
                 )
 

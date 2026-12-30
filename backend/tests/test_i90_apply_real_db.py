@@ -47,11 +47,11 @@ NOW = today_at(10)  # inside the seed window (09:00-17:00 UTC, every day)
 PACING = MailboxPacing(daily_cap=50, min_spacing_seconds=60)
 
 
-def unknown(su, w, i: int, *, started_at: datetime | None = None) -> tuple[uuid.UUID, uuid.UUID]:
+def unknown(su, w, i: int, *, started_at: datetime | None = None, due_at: datetime | None = None) -> tuple[uuid.UUID, uuid.UUID]:
     """A message left UNKNOWN_OUTCOME by the recovery sweep (as in production)."""
     now = datetime.now(UTC)
     started = started_at or now - timedelta(minutes=5)
-    message = add_message(su, w, i, status="SENDING", due_at=now - timedelta(minutes=5))
+    message = add_message(su, w, i, status="SENDING", due_at=due_at or now - timedelta(minutes=5))
     attempt = uuid.uuid4()
     replica(
         su,
@@ -175,7 +175,8 @@ def test_retry_returns_to_the_queue_spread_under_spacing_and_cap(session_factory
     gmail(su, w)
     rows, ids = [], []
     for i in range(3):
-        m, a = unknown(su, w, i)
+        # Days old, as in production: an uncertain email of today counts in today's limit.
+        m, a = unknown(su, w, i, due_at=NOW - timedelta(days=3))
         rows.append(csv_row(w, m, a, "RETRY"))
         ids.append(m)
     recover_all(session_factory, w)

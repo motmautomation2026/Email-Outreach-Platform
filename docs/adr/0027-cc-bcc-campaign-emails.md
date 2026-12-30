@@ -82,7 +82,7 @@ Dropping never fails the send. The same filters already run at render, so the fr
 
 ### D7 Limits count recipients
 
-- The **MAILBOX** scope (and provider/account scopes) debits `quantity = 1 + len(cc) + len(bcc)` after D4 filtering, for **all three providers**. Gmail and Microsoft count recipients; for SMTP the host is usually one of those or a relay that also counts recipients, and RATE_LIMITING.md asks for conservative accounting. The mailbox default "50 per rolling 24 h" therefore means recipients.
+- The **MAILBOX** scope (and provider/account scopes) debits `quantity = 1 + len(cc) + len(bcc)` after D4 filtering, for **all three providers**. Gmail and Microsoft count recipients; for SMTP the host is usually one of those or a relay that also counts recipients, and RATE_LIMITING.md asks for conservative accounting. The mailbox default "50 per day" therefore means recipients.
 - **CAMPAIGN and WORKSPACE** scopes keep debiting 1: the campaign daily limit is "emails per day", what owners set it as.
 - The Redis rolling window is fixed to count quantity: a reservation adds `quantity` members (`reservation_id`, then `reservation_id:1…`), `release.lua` removes them all and the recovery rebuild re-adds `quantity` members per debit scope. With quantity 1 the members and every key are exactly as today.
 - Planning (`campaigns/pacing.py`) divides a mailbox's cap by the campaign's **maximum** recipients per email (1 + the largest configured CC+BCC count across its EMAIL steps), so planned days match what the limiter will allow. The limiter remains the authority.

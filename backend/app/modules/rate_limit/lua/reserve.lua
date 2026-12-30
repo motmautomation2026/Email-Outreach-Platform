@@ -18,7 +18,8 @@
 -- ARGV[4] = reservation_ttl_seconds
 -- ARGV[5] = scopes_json: JSON array of
 --   {kind, scope_key, unit, window_seconds, limit_value, cooldown_seconds,
---    min_spacing_seconds, mode ("TOKEN_BUCKET"|"ROLLING_WINDOW"), quantity}
+--    min_spacing_seconds, mode ("TOKEN_BUCKET"|"ROLLING_WINDOW"|"CALENDAR_DAY"),
+--    quantity}, and for CALENDAR_DAY {day_start_ms, day_end_ms, burst_limit}
 --
 -- Returns a JSON-encoded result table:
 --   success: {ok=true, reservation_id, generation, granted_at_ms}
@@ -68,6 +69,7 @@ for i, scope in ipairs(scopes) do
     local skey = bkey .. ':sp'
     local granted = true
     local wait_ms = 0
+    local over_24h = false
 
     -- Spacing / cooldown floor applies regardless of bucket mode.
     local min_wait_seconds = math.max(scope.cooldown_seconds or 0, scope.min_spacing_seconds or 0)
@@ -100,6 +102,24 @@ for i, scope in ipairs(scopes) do
                 wait_ms = math.max(wait_ms, math.ceil((deficit / refill_rate) * 1000))
             end
             evaluations[i] = {bkey = bkey, skey = skey, mode = scope.mode, tokens = tokens, ts = now_ms}
+        elseif scope.mode == 'CALENDAR_DAY' then
+            -- The same set of timestamps as ROLLING_WINDOW, counted from local
+            -- midnight; so switching a policy's kind, and the controller's rebuild,
+            -- need no conversion. At most burst_limit in any 24 hours over midnight.
+            local day_ago = now_ms - (scope.window_seconds * 1000)
+            local after_day_ago = string.format('(%.0f', day_ago)
+            local keep_from = math.min(scope.day_start_ms, day_ago)
+            redis.call('ZREMRANGEBYSCORE', bkey, '-inf', string.format('(%.0f', keep_from))
+            if redis.call('ZCOUNT', bkey, scope.day_start_ms, '+inf') + scope.quantity > scope.limit_value then
+                granted = false
+                wait_ms = scope.day_end_ms - now_ms
+            elseif redis.call('ZCOUNT', bkey, after_day_ago, '+inf') + scope.quantity > scope.burst_limit then
+                granted = false
+                over_24h = true
+                local oldest = redis.call('ZRANGEBYSCORE', bkey, after_day_ago, '+inf', 'WITHSCORES', 'LIMIT', 0, 1)
+                wait_ms = tonumber(oldest[2]) - day_ago
+            end
+            evaluations[i] = {bkey = bkey, skey = skey, mode = scope.mode}
         else
             -- ROLLING_WINDOW: pruning expired entries is always safe, even
             -- if this reservation is ultimately denied -- it never grants
@@ -125,6 +145,7 @@ for i, scope in ipairs(scopes) do
             failing_kind = scope.kind,
             failing_scope_key = scope.scope_key,
             retry_after_ms = wait_ms,
+            over_24h = over_24h,
         })
     end
 end

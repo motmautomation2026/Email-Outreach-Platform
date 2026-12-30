@@ -15,6 +15,7 @@ from app.api.deps import (
 from app.core.auth import AuthenticatedPrincipal
 from app.core.errors import AppError
 from app.core.permissions import require_permission
+from app.modules.analytics.metrics import workspace_timezone
 from app.modules.unsubscribe.compliance import validate_compliance_section
 from app.schemas.workspace import (
     MembershipOut,
@@ -125,6 +126,7 @@ def get_workspace(
         name=row["name"],
         status=row["status"],
         defaults=row["defaults"],
+        timezone=workspace_timezone(row["defaults"].get("timezone")),
         version=row["version"],
         role_code=context.role_code,
     )
@@ -191,6 +193,7 @@ def update_workspace(
         name=row["name"],
         status=row["status"],
         defaults=row["defaults"],
+        timezone=workspace_timezone(row["defaults"].get("timezone")),
         version=row["version"],
         role_code=context.role_code,
     )

@@ -18,7 +18,9 @@ from app.modules.rate_limit.schemas import RatePolicySpec, RateScopeKind
 # The unit the send path reserves capacity in (sending/service.py CAPACITY_UNIT;
 # a test keeps the two equal).
 MAILBOX_LIMIT_UNIT = "MESSAGE"
-# A mailbox's volume limit is one MAILBOX-kind row over a rolling 24 hours.
+# A mailbox's volume limit is one MAILBOX-kind row over this window. window_kind is
+# left to the column's default, CALENDAR_DAY since migration 0063 (I-122) and ROLLING
+# before it: naming it would add a second row on a database that is on the other side.
 DAILY_WINDOW_SECONDS = 86_400
 MIN_DAILY_CAP = 1
 MAX_DAILY_CAP = 500
@@ -45,10 +47,10 @@ _UPSERT_LIMIT = text(
     """
     INSERT INTO public.tenant_rate_policies
         (workspace_id, mailbox_id, kind, unit, window_seconds, limit_value,
-         window_kind, min_spacing_seconds)
+         min_spacing_seconds)
     VALUES
         (:workspace_id, :mailbox_id, 'MAILBOX', :unit, :window_seconds,
-         :limit_value, 'ROLLING', :min_spacing_seconds)
+         :limit_value, :min_spacing_seconds)
     ON CONFLICT (workspace_id, mailbox_id, unit, window_seconds, window_kind)
         WHERE kind = 'MAILBOX'
     DO UPDATE SET limit_value = EXCLUDED.limit_value,
@@ -61,10 +63,10 @@ _INSERT_DEFAULT_LIMIT = text(
     """
     INSERT INTO public.tenant_rate_policies
         (workspace_id, mailbox_id, kind, unit, window_seconds, limit_value,
-         window_kind, min_spacing_seconds)
+         min_spacing_seconds)
     VALUES
         (:workspace_id, :mailbox_id, 'MAILBOX', :unit, :window_seconds,
-         :limit_value, 'ROLLING', :min_spacing_seconds)
+         :limit_value, :min_spacing_seconds)
     ON CONFLICT DO NOTHING
     """
 )
@@ -160,7 +162,9 @@ class MailboxLimitsService:
                     FROM public.tenant_rate_policies
                     WHERE workspace_id = :workspace_id AND mailbox_id = :mailbox_id
                       AND kind = 'MAILBOX' AND unit = :unit
-                      AND window_seconds = :window_seconds AND window_kind = 'ROLLING'
+                      AND window_seconds = :window_seconds
+                    ORDER BY limit_value
+                    LIMIT 1
                     """
                 ),
                 {

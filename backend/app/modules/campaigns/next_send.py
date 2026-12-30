@@ -7,7 +7,7 @@ sending/gates.py decide. It repeats their conditions in one read.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, datetime, time
 from typing import Literal
 from uuid import UUID
 
@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from sqlalchemy import RowMapping, text
 from sqlalchemy.orm import Session
 
+from app.modules.analytics.metrics import workspace_timezone
 from app.modules.campaigns.pacing import per_mailbox_daily
 from app.modules.campaigns.scheduling import WindowCalendar
 from app.modules.rate_limit.policy_service import (
@@ -22,6 +23,7 @@ from app.modules.rate_limit.policy_service import (
     MAILBOX_LIMIT_UNIT,
     MIN_CAP_WINDOW_SECONDS,
 )
+from app.modules.rate_limit.slots import local_day
 
 NextSendReason = Literal[
     "CAMPAIGN_START",  # at = the scheduled start
@@ -71,14 +73,16 @@ _QUERY = text(
            (SELECT sent.accepted_at FROM public.messages sent
             WHERE sent.workspace_id = c.workspace_id AND sent.mailbox_id = mb.id
               AND sent.status = 'SENT'
-              AND sent.accepted_at > clock.now - interval '1 day'
+              AND sent.accepted_at > clock.now - interval '25 hours'
             ORDER BY sent.accepted_at DESC
-            OFFSET (SELECT p.limit_value - 1 FROM public.tenant_rate_policies p
+            OFFSET (SELECT min(p.limit_value) - 1 FROM public.tenant_rate_policies p
                     WHERE p.workspace_id = c.workspace_id AND p.mailbox_id = mb.id
                       AND p.kind = 'MAILBOX' AND p.unit = :unit
-                      AND p.window_seconds = :day AND p.window_kind = 'ROLLING')
-            LIMIT 1) AS limit_reached_by
+                      AND p.window_seconds = :day)
+            LIMIT 1) AS limit_reached_by,
+           w.defaults->>'timezone' AS workspace_timezone
     FROM public.campaigns c
+    JOIN public.workspaces w ON w.id = c.workspace_id
     CROSS JOIN (SELECT COALESCE(CAST(:now AS timestamptz),
                                 pg_catalog.transaction_timestamp()) AS now) clock
     LEFT JOIN public.campaign_settings_versions s
@@ -233,9 +237,9 @@ def _mailbox_next(
     waits: list[tuple[datetime, NextSendReason]] = [(row["next_due"], "PLANNED")]
     if row["blocked_until"] is not None:
         waits.append((row["blocked_until"], "MAILBOX_COOLDOWN"))
-    if row["limit_reached_by"] is not None:
-        # The send path hands the email back for the next window after that.
-        free_at = row["limit_reached_by"] + timedelta(seconds=DAILY_WINDOW_SECONDS)
+    today, free_at = local_day(now, workspace_timezone(row["workspace_timezone"]))
+    if row["limit_reached_by"] is not None and row["limit_reached_by"] >= today:
+        # The send path hands the email back for the next window after midnight.
         window = window_from(free_at)
         waits.append((window[0] if window else free_at, "DAILY_LIMIT"))
     at, reason = max(waits, key=lambda wait: wait[0])

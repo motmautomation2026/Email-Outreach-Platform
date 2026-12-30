@@ -20,6 +20,7 @@ import {
 } from "@/lib/campaigns-api";
 import { getPersonalization } from "@/lib/personalization-api";
 import { canExecuteCampaign } from "@/lib/permissions";
+import { useDailyLimitReset } from "@/lib/use-daily-limit-reset";
 import { useWorkspace } from "@/lib/workspace-context";
 import type { CampaignPlanning, PreflightIssue } from "@/types/domain";
 import { LoadingBlock } from "@/components/ui/skeleton";
@@ -147,6 +148,7 @@ export default function CampaignReviewPage() {
   const params = useParams<{ campaign_id: string }>();
   const campaignId = params.campaign_id;
   const { activeWorkspaceId, activeWorkspace } = useWorkspace();
+  const perDay = useDailyLimitReset(activeWorkspaceId);
   const mayExecute = canExecuteCampaign(activeWorkspace?.role_code);
   const queryClient = useQueryClient();
   const [actionError, setActionError] = useState<string | null>(null);
@@ -335,8 +337,8 @@ export default function CampaignReviewPage() {
         {settings ? (
           <p className="mt-1 text-sm text-slate-600">
             {settings.timezone}, {settings.window_start_local.slice(0, 5)}&ndash;
-            {settings.window_end_local.slice(0, 5)}, limit{" "}
-            {settings.daily_limit ?? "unlimited"}/day
+            {settings.window_end_local.slice(0, 5)},{" "}
+            {settings.daily_limit == null ? "no daily limit" : `limit ${settings.daily_limit} ${perDay}`}
           </p>
         ) : (
           <p className="mt-1 text-sm text-slate-600">No schedule configured.</p>

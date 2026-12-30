@@ -86,8 +86,9 @@ Schema-specific refinements:
   reactivation does not delete its old audit event.
 - Audit idempotency uses `(workspace_id, request_id, effect_key)`, allowing multiple
   effects in a request. Domain-event version uniqueness also includes event type.
-- Rate identities include unit/window. Tenant calendar-day policies have explicit
-  timezone and are separate from rolling windows. `window_seconds = 86400` identifies
+- Rate identities include unit/window. Tenant calendar-day policies use the timezone
+  in `workspaces.defaults` (the policy's `timezone` column is unused, ADR-0019) and are
+  separate from rolling windows. `window_seconds = 86400` identifies
   the calendar-day policy, not elapsed DST day length. Debit scope bucket boundaries
   are UTC instants; immutable policy snapshots include all applicable limit, pacing,
   cooldown, timezone and identity values. Debit/scopes share unit/quantity/time.

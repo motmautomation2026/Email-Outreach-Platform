@@ -50,6 +50,7 @@ def database():
             legacy = [seed_world(su, running=False, members=1) for _ in range(2)]
             before = su.execute("SELECT count(*) FROM public.tenant_rate_policies").fetchone()[0]
         apply_range(uri, 38, 38)
+        apply_range(uri, 38, 38)  # applying it twice changes nothing
         # Later migrations too: the worker queries read today's columns (0058 CC/BCC).
         apply_range(uri, 39, 9999)
         yield uri, legacy, before
@@ -112,16 +113,9 @@ class TestMigration0038:
     def test_nothing_had_a_limit_before(self, database):
         assert database[2] == 0
 
-    def test_backfills_a_default_limit_for_every_existing_mailbox(self, database, su):
+    def test_backfills_one_default_limit_for_every_existing_mailbox(self, database, su):
         for w in database[1]:
-            assert limit_row(su, w) == [(50, 60, DAILY_WINDOW_SECONDS, "ROLLING")]
-
-    def test_re_applying_is_idempotent(self, uri, su):
-        count = su.execute("SELECT count(*) FROM public.tenant_rate_policies").fetchone()[0]
-
-        apply_range(uri, 38, 38)
-
-        assert su.execute("SELECT count(*) FROM public.tenant_rate_policies").fetchone()[0] == count
+            assert limit_row(su, w) == [(50, 60, DAILY_WINDOW_SECONDS, "CALENDAR_DAY")]
 
     def test_default_matches_the_settings_used_for_new_mailboxes(self):
         # 0038 hard-codes 50 / 60; a new mailbox uses the settings. They must agree.
@@ -143,7 +137,7 @@ class TestChangingALimit:
 
         assert (before.daily_cap, before.min_spacing_seconds, before.configured) == (50, 60, True)
         assert (after.daily_cap, after.min_spacing_seconds) == (120, 90)
-        assert limit_row(su, w) == [(120, 90, DAILY_WINDOW_SECONDS, "ROLLING")]
+        assert limit_row(su, w) == [(120, 90, DAILY_WINDOW_SECONDS, "CALENDAR_DAY")]
 
     def test_a_manager_can_create_the_limit_when_none_exists(self, su, session_factory):
         w = seed_world(su, running=False, members=1)
@@ -156,7 +150,7 @@ class TestChangingALimit:
 
         assert unset.configured is False and unset.daily_cap is None
         assert made.daily_cap == 30
-        assert limit_row(su, w) == [(30, 45, DAILY_WINDOW_SECONDS, "ROLLING")]
+        assert limit_row(su, w) == [(30, 45, DAILY_WINDOW_SECONDS, "CALENDAR_DAY")]
 
     def test_a_member_may_read_but_not_change_a_limit(self, su, session_factory):
         w = seed_world(su, running=False, members=1)
@@ -171,7 +165,7 @@ class TestChangingALimit:
                     ctx(w), w.mailbox_id, MailboxLimitsIn(daily_cap=500, min_spacing_seconds=0)
                 )
 
-        assert limit_row(su, w) == [(50, 60, DAILY_WINDOW_SECONDS, "ROLLING")]
+        assert limit_row(su, w) == [(50, 60, DAILY_WINDOW_SECONDS, "CALENDAR_DAY")]
 
     def test_a_manager_cannot_write_workspace_or_campaign_policies(self, su, session_factory):
         """Only mailbox limits opened up to managers; other policies stay ADMIN-only."""
@@ -225,7 +219,7 @@ def insert_default(su, w: World) -> None:
     su.execute(
         "INSERT INTO public.tenant_rate_policies "
         "(workspace_id, mailbox_id, kind, unit, window_seconds, limit_value, window_kind, min_spacing_seconds) "
-        "VALUES (%s, %s, 'MAILBOX', 'MESSAGE', 86400, 50, 'ROLLING', 60)",
+        "VALUES (%s, %s, 'MAILBOX', 'MESSAGE', 86400, 50, 'CALENDAR_DAY', 60)",
         [w.ws, w.mailbox_id],
     )
 
@@ -240,14 +234,14 @@ class TestProvisioningOnConnect:
         with acting(session_factory, w, w.manager, role="app_connection") as s:
             insert_default_mailbox_limit(s, workspace_id=w.ws, mailbox_id=mailbox_id)
 
-        assert limit_row(su, w, mailbox_id) == [(50, 60, DAILY_WINDOW_SECONDS, "ROLLING")]
+        assert limit_row(su, w, mailbox_id) == [(50, 60, DAILY_WINDOW_SECONDS, "CALENDAR_DAY")]
 
     def test_it_never_overwrites_a_limit_someone_already_set(self, su, session_factory):
         w = seed_world(su, running=False, members=1)
         su.execute(
             "INSERT INTO public.tenant_rate_policies "
             "(workspace_id, mailbox_id, kind, unit, window_seconds, limit_value, window_kind, min_spacing_seconds) "
-            "VALUES (%s, %s, 'MAILBOX', %s, 86400, 7, 'ROLLING', 300)",
+            "VALUES (%s, %s, 'MAILBOX', %s, 86400, 7, 'CALENDAR_DAY', 300)",
             [w.ws, w.mailbox_id, MAILBOX_LIMIT_UNIT],
         )
 
@@ -255,7 +249,7 @@ class TestProvisioningOnConnect:
             with acting(session_factory, w, w.manager, role="app_connection") as s:
                 insert_default_mailbox_limit(s, workspace_id=w.ws, mailbox_id=w.mailbox_id)
 
-        assert limit_row(su, w) == [(7, 300, DAILY_WINDOW_SECONDS, "ROLLING")]
+        assert limit_row(su, w) == [(7, 300, DAILY_WINDOW_SECONDS, "CALENDAR_DAY")]
 
     def test_a_member_cannot_provision_a_limit(self, su, session_factory):
         w = seed_world(su, running=False, members=1)
@@ -383,7 +377,8 @@ class TestWhatPlanningReads:
 
         assert found == {
             w.mailbox_id: [
-                {"window_seconds": 86_400, "limit_value": 50, "min_spacing_seconds": 60}
+                {"window_kind": "CALENDAR_DAY", "window_seconds": 86_400,
+                 "limit_value": 50, "min_spacing_seconds": 60}
             ]
         }
 
@@ -488,7 +483,7 @@ class TestLimitsEndpoints:
         }
         assert saved.status_code == 200, saved.text
         assert (again.json()["daily_cap"], again.json()["min_spacing_seconds"]) == (80, 45)
-        assert limit_row(su, w) == [(80, 45, DAILY_WINDOW_SECONDS, "ROLLING")]
+        assert limit_row(su, w) == [(80, 45, DAILY_WINDOW_SECONDS, "CALENDAR_DAY")]
 
     def test_a_mailbox_with_no_limit_reads_as_not_configured(self, su, client_as):
         w = seed_world(su, running=False, members=1)
@@ -507,7 +502,7 @@ class TestLimitsEndpoints:
         refused = client.put(self.url(w), json={"daily_cap": 500, "min_spacing_seconds": 0})
 
         assert refused.status_code == 403
-        assert limit_row(su, w) == [(50, 60, DAILY_WINDOW_SECONDS, "ROLLING")]
+        assert limit_row(su, w) == [(50, 60, DAILY_WINDOW_SECONDS, "CALENDAR_DAY")]
 
     @pytest.mark.parametrize(
         "payload",
@@ -526,7 +521,7 @@ class TestLimitsEndpoints:
         client = client_as(w, w.manager, "MANAGER")
 
         assert client.put(self.url(w), json=payload).status_code == 422
-        assert limit_row(su, w) == [(50, 60, DAILY_WINDOW_SECONDS, "ROLLING")]
+        assert limit_row(su, w) == [(50, 60, DAILY_WINDOW_SECONDS, "CALENDAR_DAY")]
 
     def test_an_unknown_mailbox_is_a_404(self, su, client_as):
         w = seed_world(su, running=False, members=1)
@@ -549,4 +544,4 @@ class TestLimitsEndpoints:
         )
 
         assert (read.status_code, put.status_code) == (404, 404)
-        assert limit_row(su, theirs) == [(50, 60, DAILY_WINDOW_SECONDS, "ROLLING")]
+        assert limit_row(su, theirs) == [(50, 60, DAILY_WINDOW_SECONDS, "CALENDAR_DAY")]

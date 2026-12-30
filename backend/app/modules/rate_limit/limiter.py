@@ -24,6 +24,7 @@ from app.modules.rate_limit.schemas import (
     RateScopeKind,
     ScopeReservationResult,
 )
+from app.modules.rate_limit.slots import burst_limit, local_day
 
 logger = logging.getLogger(__name__)
 
@@ -46,12 +47,19 @@ SHORT_WINDOW_THRESHOLD_SECONDS = 60
 DEFAULT_RESERVATION_TTL_SECONDS = 120
 
 
-def _mode_for_window(window_seconds: int) -> str:
-    return (
-        "TOKEN_BUCKET"
-        if window_seconds <= SHORT_WINDOW_THRESHOLD_SECONDS
-        else "ROLLING_WINDOW"
-    )
+def _mode(policy: RatePolicySpec, now_ms: int) -> dict[str, str | int]:
+    if policy.window_kind == "CALENDAR_DAY":
+        now = datetime.fromtimestamp(now_ms / 1000, tz=UTC)
+        start, end = local_day(now, policy.timezone)
+        return {
+            "mode": "CALENDAR_DAY",
+            "day_start_ms": int(start.timestamp() * 1000),
+            "day_end_ms": int(end.timestamp() * 1000),
+            "burst_limit": burst_limit(policy.limit_value),
+        }
+    if policy.window_seconds <= SHORT_WINDOW_THRESHOLD_SECONDS:
+        return {"mode": "TOKEN_BUCKET"}
+    return {"mode": "ROLLING_WINDOW"}
 
 
 class RedisRateLimiter:
@@ -136,8 +144,8 @@ class RedisRateLimiter:
                 "limit_value": policy.limit_value,
                 "cooldown_seconds": policy.cooldown_seconds,
                 "min_spacing_seconds": policy.min_spacing_seconds,
-                "mode": _mode_for_window(policy.window_seconds),
                 "quantity": request.quantity_for(policy.kind),
+                **_mode(policy, now_ms),
             }
             for policy in request.policies
         ]
@@ -164,6 +172,15 @@ class RedisRateLimiter:
             if reason in ("GENERATION_MISMATCH", "NOT_READY"):
                 raise RateLimitGenerationStale(f"Rate limiter not usable: {reason}")
             failing_kind_raw = result.get("failing_kind")
+            if result.get("over_24h"):
+                # Today's limit has room, but with yesterday's late emails this one
+                # would be more than 20% over it within 24 hours.
+                logger.warning(
+                    "MAILBOX_24H_GUARD kind=%s scope=%s message=%s",
+                    failing_kind_raw,
+                    result.get("failing_scope_key"),
+                    request.message_id,
+                )
             denial = RateDenial(
                 reason=reason,
                 failing_kind=(
@@ -236,7 +253,8 @@ class RedisRateLimiter:
         return datetime.fromtimestamp(now_ms / 1000, tz=UTC)
 
     def rolling_usage(self, policy: RatePolicySpec) -> list[datetime]:
-        """When each unit now in a rolling window was granted, one entry per unit."""
+        """When each unit still stored for a limit was granted, one entry per unit
+        (the last 24 hours or, for a calendar-day limit, all of today if longer)."""
         key = key_builder.bucket_key(
             policy.kind, policy.scope_key, policy.unit, policy.window_seconds
         )

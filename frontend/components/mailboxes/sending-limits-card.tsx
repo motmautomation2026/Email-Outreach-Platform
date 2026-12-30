@@ -10,6 +10,7 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { ApiError } from "@/lib/api-client";
 import { getMailboxLimits, setMailboxLimits } from "@/lib/mailbox-limits-api";
+import { useDailyLimitReset } from "@/lib/use-daily-limit-reset";
 import type { MailboxLimits } from "@/types/domain";
 
 function whole(value: string): number | null {
@@ -36,6 +37,7 @@ export function SendingLimitsCard({
   const queryClient = useQueryClient();
   const limitsQuery = mailboxLimitsQuery(workspaceId, mailboxId);
   const { queryKey } = limitsQuery;
+  const perDay = useDailyLimitReset(workspaceId);
   const [dailyCap, setDailyCap] = useState("");
   const [spacing, setSpacing] = useState("");
   const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
@@ -95,10 +97,9 @@ export function SendingLimitsCard({
           Sending limits
         </h2>
         <p className="mt-1 text-sm text-slate-500">
-          Outly never sends more than this many emails from this mailbox in any 24 hours, and
-          waits at least this long between them. Campaigns are spread out to stay within it. New
-          mailboxes start low on purpose: raise the limit slowly as the mailbox builds a
-          reputation.
+          Outly never sends more than this many emails from this mailbox {perDay}, and waits at
+          least this long between them. Campaigns are spread out to stay within it. New mailboxes
+          start low on purpose: raise the limit slowly as the mailbox builds a reputation.
         </p>
       </div>
 

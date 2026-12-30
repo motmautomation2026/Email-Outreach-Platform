@@ -329,7 +329,7 @@ class TestInboxAndPacing:
         assert all("audit@client.test" not in (m.cc_emails or []) for m in detail.messages)
 
     def test_pacing_divides_the_mailbox_cap_by_recipients(self, session_factory, su):
-        policies = [{"window_seconds": 86400, "limit_value": 50, "min_spacing_seconds": 0}]
+        policies = [{"window_kind": "CALENDAR_DAY", "window_seconds": 86400, "limit_value": 50, "min_spacing_seconds": 0}]
         default = MailboxPacing(50, 0)
         assert pacing_from_policies(policies, default).daily_cap == 50
         assert pacing_from_policies(policies, default, recipients=3).daily_cap == 16

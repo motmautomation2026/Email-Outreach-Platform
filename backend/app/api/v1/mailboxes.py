@@ -84,7 +84,7 @@ def get_mailbox_limits(
     context: WorkspaceContext = Depends(require_permission("product.read")),
     db: Session = Depends(get_db),
 ) -> MailboxLimitsOut:
-    """The mailbox's sending limit: emails per rolling 24 hours and the minimum gap."""
+    """The mailbox's sending limit: emails per day and the minimum gap."""
     return MailboxLimitsService(db).get(context, mailbox_id)
 
 

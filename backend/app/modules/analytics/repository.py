@@ -137,10 +137,10 @@ class AnalyticsRepository:
             self._rows(
                 """
                 SELECT mb.id, mb.original_address, mb.connection_state, mb.created_at,
-                       (SELECT p.limit_value FROM public.tenant_rate_policies p
+                       (SELECT min(p.limit_value) FROM public.tenant_rate_policies p
                         WHERE p.workspace_id = mb.workspace_id AND p.mailbox_id = mb.id
                           AND p.kind = 'MAILBOX' AND p.unit = :unit
-                          AND p.window_seconds = :day AND p.window_kind = 'ROLLING'
+                          AND p.window_seconds = :day
                        ) AS daily_limit
                 FROM public.mailboxes mb
                 WHERE mb.workspace_id = :ws

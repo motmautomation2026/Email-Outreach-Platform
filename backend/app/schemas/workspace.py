@@ -20,6 +20,9 @@ class WorkspaceOut(BaseModel):
     name: str
     status: str
     defaults: dict[str, object]
+    # The one in use: defaults.timezone, or the default when that is unset or invalid.
+    # Daily sending limits reset at its midnight.
+    timezone: str
     version: int
     role_code: str
 

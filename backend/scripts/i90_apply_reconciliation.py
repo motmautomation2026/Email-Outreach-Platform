@@ -23,7 +23,7 @@ is skipped and reported. Every write is guarded by status and the version read.
              message.reconciled_accepted (as ReconciliationService).
   SMTP SENT  the same, without Gmail ids; sent time = the authorization time.
   RETRY      attempt -> NOT_INVOKED (not in Sent); message -> SCHEDULED as a fresh
-             send, placed by the campaign SpreadPlanner (per-mailbox daily cap and
+             send, placed by the campaign ReplanPlanner (per-mailbox daily cap and
              spacing, campaign daily limit, sending window; the remainder carries to
              later days); audit message.reconciled_not_sent. The send gates re-check
              eligibility (unsubscribed, replied, campaign RUNNING, mailbox
@@ -353,8 +353,8 @@ class _Applier:
 
     def _place(self, item: Item, msg: Any) -> tuple[datetime, int]:
         from app.db.context import set_transaction_context
-        from app.modules.campaigns.pacing import SpreadPlanner, pacing_from_policies
-        from app.modules.campaigns.scheduling import WindowCalendar
+        from app.modules.campaigns.pacing import ReplanPlanner
+        from app.modules.campaigns.scheduling import WindowCalendar, project_into_window
 
         ws, campaign_id = item.workspace_id, UUID(str(msg["campaign_id"]))
         set_transaction_context(self.session, workspace_id=ws)
@@ -388,28 +388,39 @@ class _Applier:
             policies = self.campaigns.list_mailbox_limit_policies(
                 workspace_id=ws, mailbox_ids=mailbox_ids
             )
-            planner = SpreadPlanner(
-                WindowCalendar(
-                    self.now,
-                    timezone=ctx["timezone"],
-                    weekday_set=int(ctx["weekday_set"]),
-                    window_start_local=ctx["window_start_local"],
-                    window_end_local=ctx["window_end_local"],
-                ),
+            window = {
+                "timezone": ctx["timezone"],
+                "weekday_set": int(ctx["weekday_set"]),
+                "window_start_local": ctx["window_start_local"],
+                "window_end_local": ctx["window_end_local"],
+            }
+            planner = ReplanPlanner(
+                WindowCalendar(self.now, **window),
+                project=lambda at: project_into_window(at, **window),
                 mailbox_count=len(mailbox_ids),
                 campaign_daily_limit=ctx["daily_limit"],
-                pacing_by_mailbox={
-                    m: pacing_from_policies(policies.get(m, []), self.default_pacing)
-                    for m in mailbox_ids
-                },
+                policies=policies,
                 default=self.default_pacing,
-                hourly_by_mailbox=self.campaigns.list_mailbox_unsent_hourly(
-                    workspace_id=ws, campaign_id=campaign_id, from_at=self.now
+                recipients=self.campaigns.max_recipients_per_email(
+                    workspace_id=ws, campaign_id=campaign_id
+                ),
+                emails=self.campaigns.list_mailbox_emails(
+                    workspace_id=ws,
+                    campaign_id=campaign_id,
+                    mailbox_ids=mailbox_ids,
+                    generation=int(ctx["schedule_generation"]),
+                    keeps_times=False,
+                    now=self.now,
                 ),
                 campaign_id=campaign_id,
+                timezone=self.campaigns.workspace_timezone(workspace_id=ws),
             )
             self.planners[campaign_id] = planner
-        due: datetime = planner.place(UUID(str(msg["mailbox_id"])))
+        due: datetime = planner.place(
+            UUID(str(msg["mailbox_id"])),
+            earliest=self.now,
+            message_id=item.message_id,
+        )
         return max(due, self.now), int(ctx["schedule_generation"])
 
     def _schedule(
