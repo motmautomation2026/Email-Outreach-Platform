@@ -16,6 +16,7 @@ from app.modules.campaigns.pacing import (
     MailboxPacing,
     ReplanPlanner,
     daily_equivalent,
+    follow_up_due,
     pacing_from_policies,
     per_mailbox_daily,
     planned_due_at,
@@ -27,6 +28,7 @@ MON_TO_FRI = 0b0011111
 EVERY_DAY = 0b1111111
 NINE_TO_FIVE = {"window_start_local": time(9, 0), "window_end_local": time(17, 0)}
 DEFAULT = MailboxPacing(daily_cap=50, min_spacing_seconds=60)
+CAMPAIGN = uuid.UUID(int=121)
 
 
 def calendar(start: datetime, *, tz: str = "UTC", weekdays: int = MON_TO_FRI) -> WindowCalendar:
@@ -180,14 +182,13 @@ def times_for(n_mailboxes: int, leads: int, *, cap: int = 50, spacing: int = 60,
         campaign_daily_limit=daily_limit,
         pacing_by_mailbox={m: MailboxPacing(cap, spacing) for m in mailboxes},
         default=DEFAULT,
+        campaign_id=CAMPAIGN,
     )
     planned: dict[uuid.UUID, list[datetime]] = defaultdict(list)
     for ordinal in range(1, leads + 1):
         mailbox = assign_mailbox_for_recipient(mailboxes, ordinal)
         planned[mailbox].append(
-            planner.due_at(
-                mailbox_id=mailbox, capture_ordinal=ordinal, message_id=uuid.uuid4()
-            )
+            planner.due_at(mailbox_id=mailbox, capture_ordinal=ordinal)
         )
     return planned
 
@@ -210,9 +211,8 @@ class TestPlanning:
         for times in planned.values():
             per_day = Counter(t.date() for t in times)
             assert max(per_day.values()) <= 50
-            # Even over a rolling 24 hours the plan stays at the cap (jitter can
-            # make it one over at a boundary, which the send-time limiter absorbs).
-            assert max_in_rolling(times, timedelta(hours=24)) <= 51
+            # Also over a rolling 24 hours, although every day has another pattern.
+            assert max_in_rolling(times, timedelta(hours=24)) <= 50
 
     def test_the_first_message_is_not_sent_before_the_campaign_starts(self):
         planned = times_for(2, 200, start=MONDAY_MID_WINDOW)
@@ -254,13 +254,12 @@ class TestPlanning:
             campaign_daily_limit=None,
             pacing_by_mailbox={low: MailboxPacing(10, 60), high: MailboxPacing(40, 60)},
             default=DEFAULT,
+            campaign_id=CAMPAIGN,
         )
         per_day = {low: Counter(), high: Counter()}
         for ordinal in range(1, 401):
             mailbox = low if ordinal % 2 else high
-            when = planner.due_at(
-                mailbox_id=mailbox, capture_ordinal=ordinal, message_id=uuid.uuid4()
-            )
+            when = planner.due_at(mailbox_id=mailbox, capture_ordinal=ordinal)
             per_day[mailbox][when.date()] += 1
 
         assert max(per_day[low].values()) <= 10
@@ -268,7 +267,7 @@ class TestPlanning:
 
     def test_it_is_deterministic(self):
         """A retried render chunk (or a second worker) must plan the same times."""
-        mailbox, message = uuid.uuid4(), uuid.uuid4()
+        mailbox = uuid.uuid4()
 
         def plan():
             return DuePlanner(
@@ -277,7 +276,8 @@ class TestPlanning:
                 campaign_daily_limit=None,
                 pacing_by_mailbox={mailbox: MailboxPacing(50, 60)},
                 default=DEFAULT,
-            ).due_at(mailbox_id=mailbox, capture_ordinal=77, message_id=message)
+                campaign_id=CAMPAIGN,
+            ).due_at(mailbox_id=mailbox, capture_ordinal=77)
 
         assert plan() == plan()
 
@@ -288,18 +288,16 @@ class TestPlanning:
         start, end = cal.window(0)
 
         times = [
-            planned_due_at(cal, position=p, per_day=500, min_spacing_seconds=60,
-                           jitter_key=str(p))
+            planned_due_at(cal, position=p, per_day=500, min_spacing_seconds=60, seed="s")
             for p in range(500)
         ]
 
         assert all(start <= t < end for t in times)
 
-    def test_spacing_is_kept_even_with_jitter(self):
+    def test_spacing_is_kept_when_the_window_is_nearly_full(self):
         cal = calendar(MONDAY_MORNING)
         times = [
-            planned_due_at(cal, position=p, per_day=100, min_spacing_seconds=240,
-                           jitter_key=uuid.uuid4())
+            planned_due_at(cal, position=p, per_day=100, min_spacing_seconds=240, seed="s")
             for p in range(100)
         ]
 
@@ -310,7 +308,7 @@ class TestPlanning:
         cal = calendar(MONDAY_MORNING, weekdays=0b0000001)
 
         when = planned_due_at(
-            cal, position=10**9, per_day=1, min_spacing_seconds=60, jitter_key="x"
+            cal, position=10**9, per_day=1, min_spacing_seconds=60, seed="x"
         )
 
         assert when > MONDAY_MORNING
@@ -328,7 +326,7 @@ def _replanner(limit: int | None, emails=(), cap: int = 500, **window):
         "window_end_local": time(17, 0),
         **window,
     }
-    mailbox = uuid.uuid4()
+    mailbox = uuid.UUID(int=7)
     planner = ReplanPlanner(
         WindowCalendar(now, **settings),
         project=lambda at: project_into_window(at, **settings),
@@ -342,10 +340,11 @@ def _replanner(limit: int | None, emails=(), cap: int = 500, **window):
         default=MailboxPacing(50, 60),
         recipients=1,
         emails={mailbox: emails},
+        campaign_id=CAMPAIGN,
     )
 
     def place(key, earliest=now):
-        return planner.place(mailbox, earliest=earliest, units=1, jitter_key=key)
+        return planner.place(mailbox, earliest=earliest, units=1, message_id=key)
 
     return place, now
 
@@ -363,5 +362,152 @@ def test_replan_spreads_only_what_is_left_of_todays_limit() -> None:
     place, _ = _replanner(10, sent)
     today = [place(str(i)) for i in range(2)]
     assert [t.date() for t in today] == [now.date()] * 2
-    assert today[1] - today[0] > timedelta(hours=3)  # two over eight hours
+    assert today[1] - today[0] > timedelta(minutes=30)  # two over eight hours
     assert place("next").date() == now.date() + timedelta(days=1)
+
+
+# --- human-like gaps (I-121) ---------------------------------------------------
+
+LIMIT = 50
+
+
+def _gaps(times: list[datetime]) -> list[float]:
+    return [(b - a).total_seconds() for a, b in zip(times, times[1:], strict=False)]
+
+
+def _days(times: list[datetime]) -> list[list[datetime]]:
+    days: dict = defaultdict(list)
+    for t in sorted(times):
+        days[t.date()].append(t)
+    return list(days.values())
+
+
+def _plan_days(mailbox: int, days: int, *, per_day: int = LIMIT, cap: int = 200,
+               spacing: int = 60, campaign: uuid.UUID = CAMPAIGN) -> list[list[datetime]]:
+    key = uuid.UUID(int=mailbox)
+    planner = DuePlanner(
+        calendar(MONDAY_MORNING),
+        mailbox_count=1,
+        campaign_daily_limit=per_day,
+        pacing_by_mailbox={key: MailboxPacing(cap, spacing)},
+        default=DEFAULT,
+        campaign_id=campaign,
+    )
+    return _days([planner.due_at(mailbox_id=key, capture_ordinal=i + 1) for i in range(per_day * days)])
+
+
+class TestHumanGaps:
+    def test_gaps_vary_widely_with_breaks_and_never_repeat(self):
+        ratios: list[float] = []
+        for mailbox in range(10):
+            for times in _plan_days(mailbox, 10):
+                gaps = _gaps(times)
+                assert all(abs(a - b) > 0.001 for a, b in zip(gaps, gaps[1:], strict=False))
+                average = 8 * 3600 / LIMIT
+                ratios += [g / average for g in gaps]
+        share = lambda low, high: sum(low <= r < high for r in ratios) / len(ratios)  # noqa: E731
+        assert share(0, 0.5) > 0.1  # some very short
+        assert share(0.3, 1.5) > 0.7  # most near the average
+        assert 0.06 < share(1.8, 5) < 0.18  # about one in eight is a break
+        assert max(ratios) > 3
+
+    def test_the_day_starts_and_ends_at_a_random_moment(self):
+        days = [day for mailbox in range(10) for day in _plan_days(mailbox, 10)]
+        opens = [d[0] - d[0].replace(hour=9, minute=0, second=0, microsecond=0) for d in days]
+        closes = [d[-1].replace(hour=17, minute=0, second=0, microsecond=0) - d[-1] for d in days]
+
+        assert all(timedelta(minutes=5) <= o <= timedelta(minutes=45) for o in opens)
+        assert max(opens) - min(opens) > timedelta(minutes=30)
+        assert min(closes) >= timedelta(minutes=5)
+        assert max(closes) - min(closes) > timedelta(minutes=30)
+
+    @pytest.mark.parametrize(("per_day", "spacing"), [(1, 60), (2, 60), (50, 60), (200, 60), (380, 60), (470, 60), (100, 240)])
+    def test_the_daily_limit_is_met_within_the_window_and_the_spacing(self, per_day, spacing):
+        for times in _plan_days(1, 10, per_day=per_day, cap=500, spacing=spacing):
+            assert len(times) == per_day
+            assert times[0].time() > time(9, 0) and times[-1].time() < time(17, 0)
+            assert min(_gaps(times), default=spacing) >= spacing
+
+    def test_a_short_window_keeps_the_limit(self):
+        cal = WindowCalendar(MONDAY_MORNING, timezone="UTC", weekday_set=MON_TO_FRI,
+                             window_start_local=time(9), window_end_local=time(10))
+        times = [planned_due_at(cal, position=p, per_day=40, min_spacing_seconds=60, seed="s") for p in range(40)]
+        assert times[0] > cal.window(0)[0] and times[-1] < cal.window(0)[1]
+        assert min(_gaps(times)) >= 60
+
+    def test_mailboxes_campaigns_and_days_all_differ(self):
+        first, second = _plan_days(1, 2)
+        other_mailbox = _plan_days(2, 1)[0]
+        other_campaign = _plan_days(1, 1, campaign=uuid.UUID(int=5))[0]
+        clock = lambda day: [t.time() for t in day]  # noqa: E731
+        for other in (second, other_mailbox, other_campaign):
+            assert not set(clock(first)) & set(clock(other))
+            assert max(abs(a - b) for a, b in zip(_gaps(first), _gaps(other), strict=True)) > 300
+
+    def test_starting_mid_window_does_not_wait_for_a_day_start(self):
+        cal = calendar(MONDAY_MID_WINDOW)
+        first = planned_due_at(cal, position=0, per_day=50, min_spacing_seconds=60, seed="s")
+        assert timedelta(0) < first - MONDAY_MID_WINDOW <= timedelta(minutes=1)
+
+
+class TestHumanReplan:
+    def test_the_same_replan_gives_the_same_times(self):
+        plans = []
+        for _ in range(2):
+            place, now = _replanner(20)
+            plans.append([place(str(i), now + timedelta(minutes=i)) for i in range(60)])
+        assert plans[0] == plans[1]
+        assert [len(d) for d in _days(plans[0])] == [20, 20, 20]
+
+    def test_a_full_day_keeps_the_pattern_of_the_first_plan(self):
+        """Tomorrow is not reshuffled only because the campaign was resumed."""
+        place, now = _replanner(20)
+        tomorrow = _days([place(str(i)) for i in range(40)])[1]
+        planner = DuePlanner(
+            WindowCalendar(now, timezone="UTC", weekday_set=EVERY_DAY, **NINE_TO_FIVE),
+            mailbox_count=1, campaign_daily_limit=20, default=DEFAULT, campaign_id=CAMPAIGN,
+            pacing_by_mailbox={uuid.UUID(int=7): MailboxPacing(500, 60)},
+        )
+        assert tomorrow == [planner.due_at(mailbox_id=uuid.UUID(int=7), capture_ordinal=i + 21) for i in range(20)]
+
+    def test_follow_ups_whose_wait_ends_together_get_random_gaps_and_all_fit(self):
+        place, now = _replanner(40)
+        earliest = now + timedelta(hours=5)
+        times = sorted(place(str(i), earliest) for i in range(40))
+        gaps = _gaps(times)
+        assert times[0] >= earliest and {t.date() for t in times} == {now.date()}
+        assert min(gaps) >= 60
+        assert len({round(g) for g in gaps}) > 20
+
+    def test_another_campaigns_emails_on_the_mailbox_are_kept_apart(self):
+        now = datetime(2026, 12, 30, 9, tzinfo=UTC)
+        theirs = [now + timedelta(minutes=10 * i) for i in range(48)]
+        place, _ = _replanner(50, [(t, 1, False) for t in theirs])
+        mine = [place(str(i)) for i in range(50)]
+        assert {t.date() for t in mine} == {now.date()}
+        assert min(_gaps(sorted(mine + theirs))) >= 60
+
+    def test_the_full_mailbox_cap_is_still_used_every_day(self):
+        place, _ = _replanner(50, cap=50)
+        times = sorted(place(str(i)) for i in range(350))
+        assert [len(d) for d in _days(times)] == [50] * 7
+        assert max_in_rolling(times, timedelta(hours=24)) <= 50
+
+
+class TestFollowUpTime:
+    def test_a_wait_that_ends_in_the_window_adds_a_small_random_delay(self):
+        due = [follow_up_due(calendar(MONDAY_MID_WINDOW), str(i)) - MONDAY_MID_WINDOW for i in range(50)]
+        assert min(due) >= timedelta(0) and max(due) <= timedelta(minutes=30)
+        assert len(set(due)) == 50
+
+    def test_a_wait_that_ends_while_closed_is_not_sent_at_the_opening(self):
+        cal = calendar(MONDAY_MORNING)
+        due = [follow_up_due(cal, str(i)) for i in range(50)]
+        assert min(due) >= cal.window(0)[0] + timedelta(minutes=5) and max(due) < cal.window(0)[1]
+        assert max(due) - min(due) > timedelta(hours=5)
+
+    def test_it_never_leaves_the_window_and_is_stable(self):
+        cal = calendar(datetime(2026, 3, 2, 16, 59, 30, tzinfo=UTC))
+        due = follow_up_due(cal, "k")
+        assert cal.window(0)[0] <= due < cal.window(0)[1]
+        assert due == follow_up_due(cal, "k")

@@ -13,6 +13,7 @@ from app.modules.campaigns.message_rendering import render_step_content, reply_s
 from app.modules.campaigns.pacing import (
     MailboxPacing,
     SpreadPlanner,
+    follow_up_due,
     pacing_from_policies,
 )
 from app.modules.campaigns.scheduling import WindowCalendar, project_into_window
@@ -214,6 +215,12 @@ class ProgressionService:
             )
         )
         steps_by_id = {str(s["id"]): s for s in steps}
+        window: dict[str, Any] = {
+            "timezone": ctx["timezone"],
+            "weekday_set": int(ctx["weekday_set"]),
+            "window_start_local": ctx["window_start_local"],
+            "window_end_local": ctx["window_end_local"],
+        }
         rows = self.repo.fetch_progressable_enrollments(
             workspace_id=workspace_id,
             campaign_id=campaign_id,
@@ -277,14 +284,7 @@ class ProgressionService:
                 continue
 
             try:
-                due_at = compute_due_at(
-                    accepted_at,
-                    plan.wait_minutes,
-                    timezone=ctx["timezone"],
-                    weekday_set=ctx["weekday_set"],
-                    window_start_local=ctx["window_start_local"],
-                    window_end_local=ctx["window_end_local"],
-                )
+                due_at = compute_due_at(accepted_at, plan.wait_minutes, **window)
             except AppError:
                 logger.warning(
                     "No sending window for follow-up",
@@ -298,13 +298,19 @@ class ProgressionService:
                     planner = self._spread_planner(workspace_id, campaign_id, ctx, now)
                 # Never earlier than accepted_at + wait: spreading only moves later.
                 due_at = max(
-                    planner.place(
-                        UUID(str(row["assigned_mailbox_id"])),
-                        f"{enrollment_id}:{plan.step['id']}",
-                    ),
+                    planner.place(UUID(str(row["assigned_mailbox_id"]))),
                     due_at,
                 )
                 summary.spread += 1
+            elif self.default_pacing is not None:
+                # From accepted_at + wait, before it is moved into a window: that is
+                # what tells whether the wait ended while the window was closed.
+                due_at = follow_up_due(
+                    WindowCalendar(
+                        accepted_at + timedelta(minutes=plan.wait_minutes), **window
+                    ),
+                    f"{enrollment_id}:{plan.step['id']}",
+                )
 
             hyper = ctx.get("campaign_type") == CAMPAIGN_TYPE_HYPER
             # ADR-0021: the parent is the email the lead was just sent (the row's
@@ -461,4 +467,5 @@ class ProgressionService:
             hourly_by_mailbox=self.repo.list_mailbox_unsent_hourly(
                 workspace_id=workspace_id, campaign_id=campaign_id, from_at=now
             ),
+            campaign_id=campaign_id,
         )

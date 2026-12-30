@@ -222,20 +222,33 @@ class TestOverdueFollowUpsAreSpread:
 
 
 class TestWhatIsLeftAlone:
-    def test_a_follow_up_that_is_not_yet_due_keeps_its_exact_time(self) -> None:
+    def test_a_follow_up_that_is_not_yet_due_leaves_soon_after_its_wait(self) -> None:
         world = SpreadWorld(_three_email_sequence())
-        [eid] = enroll_accepted(world, 1, at=NOW - timedelta(hours=1))
+        enroll_accepted(world, 1, at=NOW - timedelta(minutes=30))
         run(world)
         [due] = world.due_times(MB1)
-        assert due == NOW - timedelta(hours=1) + timedelta(minutes=2880)
+        wait_ends = NOW - timedelta(minutes=30) + timedelta(minutes=2880)
+        assert wait_ends <= due <= wait_ends + timedelta(minutes=30)
+        assert world.locks == 0
 
-    def test_a_follow_up_that_is_only_a_little_late_keeps_its_time(self) -> None:
+    def test_waits_that_end_at_the_weekend_do_not_all_leave_at_mondays_opening(self) -> None:
+        world = SpreadWorld(_three_email_sequence())
+        world.ctx["weekday_set"] = 0b0011111
+        enroll_accepted(world, 20, at=datetime(2026, 3, 12, 10, 0, tzinfo=UTC))  # Thu + 2 days = Sat
+        run(world)
+        due = world.due_times(MB1)
+        opening = datetime(2026, 3, 16, 9, 0, tzinfo=UTC)
+        assert due[0] >= opening + timedelta(minutes=5)
+        assert due[-1] < opening + timedelta(hours=8)
+        assert len(set(due)) == 20
+
+    def test_a_follow_up_that_is_only_a_little_late_is_not_rescheduled(self) -> None:
         """Normal sweep lag must not turn into rescheduling."""
         world = SpreadWorld(_three_email_sequence(wait1=60))
         enroll_accepted(world, 1, at=NOW - timedelta(minutes=61))  # due 1 minute ago
         run(world, overdue_grace=timedelta(minutes=2))
         [due] = world.due_times(MB1)
-        assert due == NOW - timedelta(minutes=1)
+        assert timedelta(0) <= due - (NOW - timedelta(minutes=1)) <= timedelta(minutes=30)
 
     def test_without_pacing_behaviour_is_exactly_as_before(self) -> None:
         world = SpreadWorld(_three_email_sequence())
@@ -268,22 +281,22 @@ class TestPlannerPrimitives:
 
     def test_the_same_key_always_gets_the_same_time(self) -> None:
         a = MailboxOccupancy(self.calendar).place(
-            per_day=5, min_spacing_seconds=60, jitter_key="e1:s2"
+            per_day=5, min_spacing_seconds=60, seed="s"
         )
         b = MailboxOccupancy(self.calendar).place(
-            per_day=5, min_spacing_seconds=60, jitter_key="e1:s2"
+            per_day=5, min_spacing_seconds=60, seed="s"
         )
         assert a == b
 
     def test_a_full_window_pushes_the_next_message_to_the_next_one(self) -> None:
         occupancy = MailboxOccupancy(self.calendar, [(NOW.replace(hour=11), 3)])
-        placed = occupancy.place(per_day=3, min_spacing_seconds=60, jitter_key="k")
+        placed = occupancy.place(per_day=3, min_spacing_seconds=60, seed="s")
         assert placed.day == 10  # today (window 0) already holds its 3
 
     def test_times_before_the_window_opens_count_towards_the_next_window(self) -> None:
         early = [(NOW.replace(hour=20), 2)]  # evening of the 9th: between windows
         placed = MailboxOccupancy(self.calendar, early).place(
-            per_day=2, min_spacing_seconds=60, jitter_key="k"
+            per_day=2, min_spacing_seconds=60, seed="s"
         )
         assert (
             placed.day == 9
@@ -297,9 +310,10 @@ class TestPlannerPrimitives:
             pacing_by_mailbox={},
             default=MailboxPacing(1, 60),
             hourly_by_mailbox={},
+            campaign_id=CAMPAIGN,
         )
-        first = planner.place(MB1, "a")
-        second = planner.place(MB1, "b")
+        first = planner.place(MB1)
+        second = planner.place(MB1)
         assert first.day == 9 and second.day == 10  # default cap of 1 per day
 
     @pytest.mark.parametrize("count", [1, 7])
@@ -311,7 +325,8 @@ class TestPlannerPrimitives:
             pacing_by_mailbox={},
             default=PACING,
             hourly_by_mailbox={},
+            campaign_id=CAMPAIGN,
         )
-        times: list[Any] = [planner.place(MB1, f"k{i}") for i in range(count)]
+        times: list[Any] = [planner.place(MB1) for _ in range(count)]
         assert times == sorted(times)
         assert all(t >= NOW for t in times)

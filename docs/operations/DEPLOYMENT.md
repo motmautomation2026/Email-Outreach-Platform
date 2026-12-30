@@ -276,6 +276,11 @@ run <campaign_id>            # prints the plan before and after, changes nothing
 run <campaign_id> --apply
 ```
 
+**Human-like sending gaps (I-121).** No migration. Rebuild the worker. Emails that are already planned keep
+their even times until the campaign is paused and resumed, or planned again with the script above. Set
+each mailbox's daily limit about 20% above the campaign's, or consecutive days repeat the same times
+([RATE_LIMITING](../architecture/RATE_LIMITING.md#mailbox-limits-and-pacing-go-live)).
+
 **Database whose `app_guard_*` functions are owned by `postgres` (production, 2026-10-09).** 0042
 and 0044 assert that the two frozen-sequence guards are owned by `app_integrity_guard` and roll
 back with `0042 postcondition failed: ... is not SECURITY DEFINER owned by app_integrity_guard`

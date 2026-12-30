@@ -150,6 +150,7 @@ class WindowCalendar:
         self._next_date: date = lower_bound_utc.astimezone(self._tz).date()
         self._last_date = self._next_date + timedelta(days=_CALENDAR_HORIZON_DAYS)
         self._windows: list[tuple[datetime, datetime]] = []
+        self._openings: list[datetime] = []
 
     def _find_next(self) -> bool:
         while self._next_date <= self._last_date:
@@ -170,6 +171,7 @@ class WindowCalendar:
             if end_utc <= start_utc or end_utc <= self._lower:
                 continue
             self._windows.append((max(start_utc, self._lower), end_utc))
+            self._openings.append(start_utc)
             return True
         return False
 
@@ -198,3 +200,8 @@ class WindowCalendar:
                 status_code=500,
             )
         return self._windows[min(index, len(self._windows) - 1)]
+
+    def opening(self, index: int) -> datetime:
+        """When the `index`th window opens, also if the campaign starts after that."""
+        self.window(index)
+        return self._openings[min(index, len(self._openings) - 1)]

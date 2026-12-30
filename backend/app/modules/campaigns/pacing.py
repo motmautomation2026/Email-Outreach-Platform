@@ -7,8 +7,13 @@ the send-time limiter refused almost all of them. Here each message gets its own
 time, planned once when the campaign is rendered:
 
     place of the message in its mailbox's own queue
-        -> which sending window (day) and which slot inside it
+        -> which sending window (day) and which place inside it
         -> a time inside that window, at least the mailbox's spacing apart
+
+The times of a day look like a person's (I-121): random gaps, breaks, and a random
+start and end (`_day_pattern`). They are random but fixed: the seed is the campaign,
+the mailbox and the day, so another mailbox or day looks different and planning the
+same day again gives the same times.
 
 The place comes from the audience member's stable `capture_ordinal`, using the
 same round-robin that picks the mailbox, so a retried or concurrent render chunk
@@ -19,11 +24,13 @@ Everything here is pure: no database, no clock.
 
 from __future__ import annotations
 
-import hashlib
+import random
 from bisect import bisect_left, insort
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import lru_cache
+from itertools import accumulate
 from uuid import UUID
 
 from app.modules.campaigns.scheduling import WindowCalendar
@@ -31,10 +38,12 @@ from app.modules.rate_limit.policy_service import MIN_CAP_WINDOW_SECONDS
 from app.modules.rate_limit.slots import SLOT_MARGIN, RollingCap, next_free_slot
 
 _SECONDS_PER_DAY = 86_400
-# Jitter keeps many campaigns from landing on the same second. It never exceeds
-# this share of a slot or this many seconds, so it cannot break the spacing.
-_JITTER_SLOT_SHARE = 0.2
-_JITTER_MAX_SECONDS = 15.0
+# The first email of a day leaves this long after the window opens, and at least as
+# much stays free before it closes. Less when the window is too short for its emails.
+_DAY_EDGE_SECONDS = (300.0, 2700.0)
+_BREAK_CHANCE = 1 / 8
+# A follow-up whose wait ends inside the window leaves up to this much later.
+_FOLLOW_UP_DELAY_SECONDS = 1800.0
 
 
 @dataclass(frozen=True)
@@ -104,18 +113,63 @@ def queue_position(capture_ordinal: int, mailbox_count: int) -> int:
     return max(0, capture_ordinal - 1) // max(1, mailbox_count)
 
 
-def _jitter_seconds(key: str, slot_seconds: float, min_spacing_seconds: int) -> float:
-    """A fixed offset in [0, cap) from the key, where `cap` leaves every pair of
-    neighbouring slots at least `min_spacing_seconds` apart."""
-    cap = min(
-        slot_seconds * _JITTER_SLOT_SHARE,
-        _JITTER_MAX_SECONDS,
-        slot_seconds - min_spacing_seconds,
+def _gap_factor(rng: random.Random) -> float:
+    """One gap as a share of the average gap; the mean over many is 1."""
+    if rng.random() < _BREAK_CHANCE:
+        return rng.uniform(2.0, 4.0)
+    # 0.3-2.0, most of them a little under the average (the breaks make up for it).
+    return 0.3 + 1.7 * rng.betavariate(2, 6)
+
+
+@lru_cache(maxsize=1024)
+def _day_pattern(
+    seed: str, length: float, elapsed: float, count: int, min_spacing: int
+) -> tuple[float, ...]:
+    """`count` send times of one mailbox day, in seconds from now or from the window's
+    opening, whichever is later. `length` is what is left of the window and `elapsed`
+    how long it has been open.
+
+    Gaps that do not fit are compressed, never below `min_spacing`. If even that does
+    not fit, the last emails pile up at the end and the send-time limiter spaces them.
+    """
+    rng = random.Random(seed)
+    margin = SLOT_MARGIN.total_seconds()
+    # The slots' margin, or less when the window is that full: some room stays random.
+    floor = min_spacing + max(0.0, min(margin, (length / count - min_spacing) / 2))
+    spare = max(0.0, length - count * floor)
+    latest = min(_DAY_EDGE_SECONDS[1], 0.3 * spare)
+    earliest = min(_DAY_EDGE_SECONDS[0], latest / 3)
+    lead, tail = rng.uniform(earliest, latest), rng.uniform(earliest, latest)
+    if elapsed > 0:
+        lead = min(0.3 * spare, max(lead - elapsed, rng.uniform(5, 60)))
+
+    room = length - lead - tail
+    average = room / count
+    gaps = [
+        max(floor, average * _gap_factor(rng)) + rng.uniform(0, 20)
+        for _ in range(count - 1)
+    ]
+    least = floor * len(gaps)
+    if sum(gaps) > room:
+        keep = max(0.0, room - least) / (sum(gaps) - least)
+        gaps = [floor + (gap - floor) * keep for gap in gaps]
+    return tuple(
+        min(at, max(0.0, length - 1)) for at in accumulate(gaps, initial=lead)
     )
-    if cap <= 0:
-        return 0.0
-    fraction = int(hashlib.sha256(key.encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
-    return fraction * cap
+
+
+def _window_pattern(
+    calendar: WindowCalendar, index: int, *, count: int, min_spacing: int, seed: str
+) -> tuple[float, ...]:
+    start, end = calendar.window(index)
+    opening = calendar.opening(index)
+    return _day_pattern(
+        f"{seed}:{opening.isoformat()}",
+        (end - start).total_seconds(),
+        (start - opening).total_seconds(),
+        count,
+        min_spacing,
+    )
 
 
 def planned_due_at(
@@ -124,23 +178,30 @@ def planned_due_at(
     position: int,
     per_day: int,
     min_spacing_seconds: int,
-    jitter_key: UUID | str,
+    seed: str,
 ) -> datetime:
-    """The time for the message at `position` in its mailbox's queue.
-
-    `per_day` messages go in each window, evenly spread over it and never closer
-    than `min_spacing_seconds`. A window too short for that many messages at that
-    spacing is filled as far as it goes; the rest pile up at its end and the
-    send-time limiter spaces them.
-    """
+    """The time for the message at `position` in its mailbox's queue, `per_day`
+    messages in each window (see `_day_pattern`)."""
     per_day = max(1, per_day)
-    start, end = calendar.window(position // per_day)
+    index, place = divmod(position, per_day)
+    pattern = _window_pattern(
+        calendar, index, count=per_day, min_spacing=min_spacing_seconds, seed=seed
+    )
+    return calendar.window(index)[0] + timedelta(seconds=pattern[place])
+
+
+def follow_up_due(calendar: WindowCalendar, key: str) -> datetime:
+    """A random time for a follow-up whose wait ends at the start of `calendar`: soon
+    after it, or anywhere in the next window when it ends while the window is closed
+    (else all of a weekend's follow-ups would leave at Monday's opening)."""
+    start, end = calendar.window(0)
     length = (end - start).total_seconds()
-    slot_in_day = position % per_day
-    slot_seconds = max(float(min_spacing_seconds), length / per_day)
-    offset = min(slot_in_day * slot_seconds, max(0.0, length - 1.0))
-    offset += _jitter_seconds(str(jitter_key), slot_seconds, min_spacing_seconds)
-    return min(start + timedelta(seconds=offset), end - timedelta(seconds=1))
+    rng = random.Random(key)
+    if start == calendar.opening(0):
+        offset = rng.uniform(min(_DAY_EDGE_SECONDS[0], 0.1 * length), length)
+    else:
+        offset = rng.uniform(0, min(_FOLLOW_UP_DELAY_SECONDS, length))
+    return start + timedelta(seconds=min(offset, max(0.0, length - 1)))
 
 
 class DuePlanner:
@@ -158,26 +219,53 @@ class DuePlanner:
         campaign_daily_limit: int | None,
         pacing_by_mailbox: Mapping[UUID, MailboxPacing],
         default: MailboxPacing,
+        campaign_id: UUID,
     ) -> None:
         self._calendar = calendar
         self._mailbox_count = max(1, mailbox_count)
         self._daily_limit = campaign_daily_limit
         self._pacing = pacing_by_mailbox
         self._default = default
+        self._campaign_id = campaign_id
+        self._times: dict[UUID, list[datetime]] = {}
 
-    def due_at(
-        self, *, mailbox_id: UUID, capture_ordinal: int, message_id: UUID
-    ) -> datetime:
+    def due_at(self, *, mailbox_id: UUID, capture_ordinal: int) -> datetime:
+        position = queue_position(capture_ordinal, self._mailbox_count)
+        times = self._times.setdefault(mailbox_id, [])
+        while len(times) <= position:
+            times += self._next_day(mailbox_id, times)
+        return times[position]
+
+    def _next_day(self, mailbox_id: UUID, times: list[datetime]) -> list[datetime]:
+        """The next window's times after `times`. The mailbox cap is a rolling 24
+        hours: an email that would leave earlier in the day than the one it follows
+        in the cap waits for it, or the limiter would refuse it."""
         pacing = self._pacing.get(mailbox_id, self._default)
-        return planned_due_at(
-            self._calendar,
-            position=queue_position(capture_ordinal, self._mailbox_count),
-            per_day=per_mailbox_daily(
-                pacing.daily_cap, self._daily_limit, self._mailbox_count
-            ),
-            min_spacing_seconds=pacing.min_spacing_seconds,
-            jitter_key=message_id,
+        per_day = per_mailbox_daily(
+            pacing.daily_cap, self._daily_limit, self._mailbox_count
         )
+        index = len(times) // per_day
+        start, end = self._calendar.window(index)
+        pattern = _window_pattern(
+            self._calendar,
+            index,
+            count=per_day,
+            min_spacing=pacing.min_spacing_seconds,
+            seed=f"{self._campaign_id}:{mailbox_id}",
+        )
+        day = [start + timedelta(seconds=offset) for offset in pattern]
+        capped: list[datetime] = []
+        for at in day:
+            # At or before the previous day: per_day is never above the cap.
+            place = len(times) + len(capped) - pacing.daily_cap
+            if place >= 0:
+                at = max(at, times[place] + timedelta(days=1) + SLOT_MARGIN)
+            if capped:
+                spacing = timedelta(seconds=pacing.min_spacing_seconds)
+                at = max(at, capped[-1] + spacing)
+            capped.append(at)
+        # Waiting would leave the window: keep the day, the limiter sorts it out.
+        return capped if capped[-1] < end else day
 
 
 # How far to look for a free window before piling up in the last one. The calendar
@@ -207,7 +295,7 @@ class MailboxOccupancy:
             self._counts[index] = self._counts.get(index, 0) + int(count)
 
     def place(
-        self, *, per_day: int, min_spacing_seconds: int, jitter_key: UUID | str
+        self, *, per_day: int, min_spacing_seconds: int, seed: str
     ) -> datetime:
         per_day = max(1, per_day)
         window = 0
@@ -219,7 +307,7 @@ class MailboxOccupancy:
             position=window * per_day + taken,
             per_day=per_day,
             min_spacing_seconds=min_spacing_seconds,
-            jitter_key=jitter_key,
+            seed=seed,
         )
         self._counts[window] = taken + 1
         return due
@@ -231,8 +319,7 @@ class SpreadPlanner:
     mailbox, within the mailbox's daily cap and spacing and the campaign's daily
     limit. One planner serves one batch; the database is the memory between batches
     (each placed message becomes occupancy for the next), so a replay or a second
-    worker needs no shared counter. The jitter key must be stable per message so a
-    replay computes the same time."""
+    worker needs no shared counter."""
 
     def __init__(
         self,
@@ -243,6 +330,7 @@ class SpreadPlanner:
         pacing_by_mailbox: Mapping[UUID, MailboxPacing],
         default: MailboxPacing,
         hourly_by_mailbox: Mapping[UUID, Iterable[tuple[datetime, int]]],
+        campaign_id: UUID,
     ) -> None:
         self._calendar = calendar
         self._mailbox_count = max(1, mailbox_count)
@@ -250,9 +338,10 @@ class SpreadPlanner:
         self._pacing = pacing_by_mailbox
         self._default = default
         self._hourly = hourly_by_mailbox
+        self._campaign_id = campaign_id
         self._occupancy: dict[UUID, MailboxOccupancy] = {}
 
-    def place(self, mailbox_id: UUID, jitter_key: UUID | str) -> datetime:
+    def place(self, mailbox_id: UUID) -> datetime:
         occupancy = self._occupancy.get(mailbox_id)
         if occupancy is None:
             occupancy = MailboxOccupancy(
@@ -265,7 +354,7 @@ class SpreadPlanner:
                 pacing.daily_cap, self._daily_limit, self._mailbox_count
             ),
             min_spacing_seconds=pacing.min_spacing_seconds,
-            jitter_key=jitter_key,
+            seed=f"{self._campaign_id}:{mailbox_id}",
         )
 
 
@@ -277,8 +366,8 @@ class ReplanPlanner:
     """Plans a resumed campaign's waiting emails again with its current settings
     (I-120). Each `place` takes the first free time from `earliest` that fits:
 
-    * the campaign's daily share of the mailbox, spread evenly over what is left of
-      each sending window, counting what it already sent that day;
+    * the campaign's daily share of the mailbox, in a human-like pattern over what is
+      left of each sending window, counting what it already sent that day;
     * the mailbox's own limits and spacing, counting every email it sent in the last
       day or still has planned, of any campaign.
 
@@ -296,6 +385,7 @@ class ReplanPlanner:
         default: MailboxPacing,
         recipients: int,
         emails: Mapping[UUID, Iterable[MailboxEmail]],
+        campaign_id: UUID,
     ) -> None:
         self._calendar = calendar
         self._project = project
@@ -304,6 +394,7 @@ class ReplanPlanner:
         self._policies = policies
         self._default = default
         self._recipients = recipients
+        self._campaign_id = campaign_id
         self._emails = {mailbox: sorted(rows) for mailbox, rows in emails.items()}
         self._own = {
             mailbox: [at for at, _, own in rows if own]
@@ -316,7 +407,7 @@ class ReplanPlanner:
         *,
         earliest: datetime,
         units: int,
-        jitter_key: UUID | str,
+        message_id: UUID | str,
     ) -> datetime:
         policies = self._policies.get(mailbox_id, ())
         pacing = pacing_from_policies(policies, self._default, self._recipients)
@@ -344,20 +435,34 @@ class ReplanPlanner:
             planned = bisect_left(own, day_end) - bisect_left(own, start)
             if before + planned >= share:
                 continue
-            slot = max(
-                pacing.min_spacing_seconds + SLOT_MARGIN.total_seconds(),
-                (end - start).total_seconds() / (share - before),
+            pattern = _window_pattern(
+                self._calendar,
+                index,
+                count=share - before,
+                min_spacing=pacing.min_spacing_seconds,
+                seed=f"{self._campaign_id}:{mailbox_id}",
             )
-            offset = planned * slot + _jitter_seconds(
-                str(jitter_key), slot, pacing.min_spacing_seconds
-            )
-            at = max(start + timedelta(seconds=offset), earliest)
+            slot = start + timedelta(seconds=pattern[planned])
+            at = max(slot, earliest)
+            nearby = emails[bisect_left(emails, (at - reach, 0, False)) :]
+            taken = [(time, n) for time, n, _ in nearby]
+            free = next_free_slot(at, taken=taken, caps=(), spacing=spacing)
+            left = share - before - planned
+            if free != slot and (end - free) > 2 * left * (spacing + SLOT_MARGIN):
+                # Its place is taken, or before its wait ends. With room to spare, take
+                # a random free time soon after, not the first (the bare minimum gap).
+                rng = random.Random(f"{message_id}:{start.date()}")
+                for reach_share in range(1, 21):
+                    at = free + (end - free) * rng.uniform(0, reach_share / 20)
+                    if next_free_slot(at, taken=taken, caps=(), spacing=spacing) == at:
+                        free = at
+                        break
+            at = free
             if at >= end:
                 continue
-            nearby = emails[bisect_left(emails, (at - reach, 0, False)) :]
             at = next_free_slot(
                 at,
-                taken=[(time, n) for time, n, _ in nearby],
+                taken=taken,
                 caps=caps,
                 spacing=spacing,
                 units=units,

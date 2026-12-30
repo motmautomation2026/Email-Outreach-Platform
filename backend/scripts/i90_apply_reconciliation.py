@@ -406,9 +406,10 @@ class _Applier:
                 hourly_by_mailbox=self.campaigns.list_mailbox_unsent_hourly(
                     workspace_id=ws, campaign_id=campaign_id, from_at=self.now
                 ),
+                campaign_id=campaign_id,
             )
             self.planners[campaign_id] = planner
-        due: datetime = planner.place(UUID(str(msg["mailbox_id"])), item.message_id)
+        due: datetime = planner.place(UUID(str(msg["mailbox_id"])))
         return max(due, self.now), int(ctx["schedule_generation"])
 
     def _schedule(

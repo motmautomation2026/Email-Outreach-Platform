@@ -140,6 +140,7 @@ def _build_due_planner(
             for mailbox_id in mailbox_ids
         },
         default=default,
+        campaign_id=campaign_id,
     )
 
 
@@ -774,7 +775,6 @@ def render_messages_chunk(
                 due_at = planner.due_at(
                     mailbox_id=UUID(str(row["mailbox_id"])),
                     capture_ordinal=int(row["capture_ordinal"]),
-                    message_id=UUID(str(row["id"])),
                 )
                 if personalization is not None:
                     # Hyper-personalized (ADR-0011): the message stays PLANNED

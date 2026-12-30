@@ -70,7 +70,7 @@ New leads are added as a separate **supplement** audience captured with the exis
 
 *Amendment.* The reconcile pass used to keep the time of an email that was still in the future, so a daily limit or window edited while paused reached only overdue emails: a campaign launched at 40 a day kept sending 40 a day after it was changed to 100. For a **standard** campaign the pass now plans every SCHEDULED/RETRY_SCHEDULED email that was never offered to a provider again, from the moment of the resume, in the order they had (`ReplanPlanner`, `campaigns/pacing.py`):
 
-- the campaign's `daily_limit` (its share per mailbox) counts what it already sent that day in its own timezone, and is spread evenly over what is left of each window;
+- the campaign's `daily_limit` (its share per mailbox) counts what it already sent that day in its own timezone, and is spread over what is left of each window in a human-like pattern (I-121, [RATE_LIMITING](../architecture/RATE_LIMITING.md#mailbox-limits-and-pacing-go-live));
 - the mailbox's rolling limits and spacing count every email the mailbox sent in the last day or has planned, of every live campaign (`rate_limit/slots.py`, the same rule as a refused send);
 - a follow-up is never before `anchor + wait`, a first email never before the campaign's start, a retry never before `next_retry_at`.
 

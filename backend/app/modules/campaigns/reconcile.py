@@ -262,6 +262,7 @@ class ReconcileService:
                                 keeps_times=hyper,
                                 now=now,
                             ),
+                            campaign_id=campaign_id,
                         )
                     due = planner.place(
                         mailbox_id,
@@ -269,7 +270,7 @@ class ReconcileService:
                         units=1
                         + len(row.get("cc_addresses") or ())
                         + len(row.get("bcc_addresses") or ()),
-                        jitter_key=message_id,
+                        message_id=message_id,
                     )
                     summary.spread += 1
                 due = max(due, base)

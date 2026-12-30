@@ -175,7 +175,7 @@ def test_production_case_new_limit_and_window_apply_to_everything_waiting(sessio
     today = now.date()
     assert per_day(after, IST) == {today: 90, today + timedelta(days=1): 22}  # 100 a day, 10 already sent
     assert after[0] < now + timedelta(minutes=1)
-    assert after[90].astimezone(IST).time() < time(9, 1)
+    assert time(9, 5) <= after[90].astimezone(IST).time() <= time(9, 45)  # a random day start (I-121)
     assert all(time(9, 0) <= t.astimezone(IST).time() < time(23, 23) for t in after)
     assert all(b - a >= SPACING for a, b in zip(after, after[1:], strict=False))
     assert content(su, w) == texts  # only the times moved
