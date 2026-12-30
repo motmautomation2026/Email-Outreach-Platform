@@ -10,6 +10,7 @@ import {
   BarChart3,
   Copy,
   Eye,
+  Pencil,
   Send,
   Sparkles,
   Trash2,
@@ -22,6 +23,10 @@ import {
   waitingText,
 } from "@/components/campaigns/campaign-bounces";
 import { CampaignTypeBadge } from "@/components/campaigns/campaign-type-badge";
+import {
+  canRenameCampaign,
+  RenameCampaignDialog,
+} from "@/components/campaigns/rename-campaign-dialog";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { DropdownMenu } from "@/components/ui/dropdown-menu";
@@ -194,6 +199,7 @@ export function CampaignCard({
   const router = useRouter();
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const [renaming, setRenaming] = useState(false);
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [confirmRestore, setConfirmRestore] = useState(false);
   const [confirmRemoval, setConfirmRemoval] = useState(false);
@@ -262,6 +268,9 @@ export function CampaignCard({
       href: `/app/campaigns/${campaign.id}/analytics`,
       icon: <BarChart3 />,
     },
+    ...(canRenameCampaign(campaign, mayDraft, mayExecute)
+      ? [{ label: "Rename", icon: <Pencil />, onSelect: () => setRenaming(true) }]
+      : []),
     ...(mayDraft
       ? [
           {
@@ -403,6 +412,14 @@ export function CampaignCard({
         </Button>
         <DropdownMenu label={`Actions for ${campaign.name}`} items={menuItems} />
       </div>
+
+      {renaming ? (
+        <RenameCampaignDialog
+          workspaceId={workspaceId}
+          campaign={campaign}
+          onClose={() => setRenaming(false)}
+        />
+      ) : null}
 
       <ConfirmDialog
         open={confirmArchive}

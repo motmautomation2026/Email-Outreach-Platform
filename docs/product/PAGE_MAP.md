@@ -614,6 +614,7 @@ Open Campaign
 Pause where permitted
 Resume where permitted
 Archive where permitted
+Rename (any status, also in the campaign page header menu; display name only)
 ```
 
 Bulk actions should be introduced only when product behavior is clearly defined.
@@ -1413,6 +1414,8 @@ Process
 ```
 
 The user should not need to keep this page open for asynchronous processing to continue.
+
+Accepted `.csv` text: UTF-8 (with or without BOM), Windows-1252 (Excel "CSV (Comma delimited)") and UTF-16 with a BOM (Excel "Unicode Text", tab separated). Binary files are refused.
 
 ---
 

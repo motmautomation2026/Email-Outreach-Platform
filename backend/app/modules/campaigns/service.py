@@ -24,6 +24,7 @@ from app.modules.campaigns.schemas import (
     CampaignDuplicateIn,
     CampaignListItem,
     CampaignPage,
+    CampaignRenameIn,
     CampaignUpdateIn,
 )
 from app.modules.leads.pagination import encode_cursor, normalize_limit
@@ -284,6 +285,21 @@ class CampaignService:
         if row is None:
             raise AppError("not_found", "Campaign not found", status_code=404)
         return self._to_detail_out(row).model_copy(update={"cc_warnings": warnings})
+
+    def rename_campaign(
+        self, context: WorkspaceContext, campaign_id: UUID, payload: CampaignRenameIn
+    ) -> CampaignDetailOut:
+        row = self.repo.rename_campaign(
+            workspace_id=context.workspace_id,
+            campaign_id=campaign_id,
+            expected_version=payload.expected_version,
+            name=payload.name,
+            actor_id=context.user_id,
+            may_rename_activated=has_permission(context.role_code, "campaigns.execute"),
+        )
+        if row is None:
+            raise AppError("not_found", "Campaign not found", status_code=404)
+        return self._to_detail_out(row)
 
     def archive_campaign(
         self, context: WorkspaceContext, campaign_id: UUID, expected_version: int

@@ -53,6 +53,7 @@ from app.modules.campaigns.schemas import (
     CampaignMailboxOut,
     CampaignPage,
     CampaignPlanningOut,
+    CampaignRenameIn,
     CampaignReviewOut,
     CampaignSettingsCreateIn,
     CampaignSettingsOut,
@@ -159,6 +160,17 @@ def update_campaign(
     db: Session = Depends(get_db),
 ) -> CampaignDetailOut:
     return CampaignService(db).update_campaign(context, campaign_id, payload)
+
+
+@router.post("/campaigns/{campaign_id}/rename", response_model=CampaignDetailOut)
+def rename_campaign(
+    campaign_id: UUID,
+    payload: CampaignRenameIn,
+    context: WorkspaceContext = Depends(require_permission("campaigns.draft")),
+    db: Session = Depends(get_db),
+) -> CampaignDetailOut:
+    """The display name, in any status; PATCH stays DRAFT/PAUSED only."""
+    return CampaignService(db).rename_campaign(context, campaign_id, payload)
 
 
 @router.post("/campaigns/{campaign_id}/archive", response_model=CampaignDetailOut)

@@ -85,6 +85,22 @@ describe("CampaignCard", () => {
     expect(getCampaignAnalytics).not.toHaveBeenCalled();
   });
 
+  it.each(["DRAFT", "SCHEDULED", "RUNNING", "PAUSED", "COMPLETED", "ARCHIVED"] as const)(
+    "offers Rename for a %s campaign",
+    async (status) => {
+      renderCard(campaign({ status }));
+      await userEvent.click(screen.getByRole("button", { name: /actions for/i }));
+      await userEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+      expect(screen.getByRole("dialog", { name: "Rename campaign" })).toBeInTheDocument();
+    },
+  );
+
+  it("hides Rename from someone who can't edit the campaign", async () => {
+    renderCard(campaign({ is_activated: true }));
+    await userEvent.click(screen.getByRole("button", { name: /actions for/i }));
+    expect(screen.queryByRole("menuitem", { name: "Rename" })).not.toBeInTheDocument();
+  });
+
   it("shows the list's numbers without a request per card", () => {
     renderCard(campaign({ stats }));
 

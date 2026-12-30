@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({
@@ -106,6 +107,18 @@ describe("Campaign shell", () => {
       "href",
       "/app/mailboxes/mb-1",
     );
+  });
+
+  it("renames from the header menu, for roles that may edit", async () => {
+    renderLayout("STANDARD");
+    await userEvent.click(await screen.findByRole("button", { name: "Campaign actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+    expect(screen.getByRole("dialog", { name: "Rename campaign" })).toBeInTheDocument();
+    cleanup();
+
+    renderLayout("STANDARD", { is_activated: true }); // MEMBER: activated campaigns are managers'
+    await tabLabels();
+    expect(screen.queryByRole("button", { name: "Campaign actions" })).not.toBeInTheDocument();
   });
 
   it("mounts the tab while the campaign still loads, so its requests start at once", async () => {

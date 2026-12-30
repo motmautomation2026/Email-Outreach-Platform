@@ -406,6 +406,68 @@ class CampaignRepository:
         ).all()
         return {r[0] for r in rows}
 
+    def rename_campaign(
+        self,
+        *,
+        workspace_id: UUID,
+        campaign_id: UUID,
+        expected_version: int,
+        name: str,
+        actor_id: UUID,
+        may_rename_activated: bool = False,
+    ) -> RowMapping | None:
+        """The display name only, in every status (I-119); no other column changes."""
+        if not may_rename_activated:
+            # Same reason as archive: RLS would hide the row from FOR UPDATE.
+            peek = self.get_campaign(workspace_id=workspace_id, campaign_id=campaign_id)
+            if peek is not None and peek["activation_id"] is not None:
+                raise AppError(
+                    "forbidden",
+                    "You do not have permission to rename an activated campaign",
+                    status_code=403,
+                )
+        existing = self.get_campaign(
+            workspace_id=workspace_id, campaign_id=campaign_id, for_update=True
+        )
+        if existing is None:
+            return None
+        if existing["name"] == name:
+            return existing  # idempotent: a repeat finds the campaign already renamed
+        if existing["version"] != expected_version:
+            raise AppError(
+                "conflict",
+                "This campaign was changed by someone else — refresh and try again",
+                status_code=409,
+            )
+        # The row is locked and its version checked above.
+        row = (
+            self.session.execute(
+                text(
+                    """
+                    UPDATE campaigns SET name = :name
+                    WHERE workspace_id = :workspace_id AND id = :campaign_id
+                    RETURNING *
+                    """
+                ),
+                {
+                    "workspace_id": str(workspace_id),
+                    "campaign_id": str(campaign_id),
+                    "name": name,
+                },
+            )
+            .mappings()
+            .one()
+        )
+        self._record_audit_event(
+            workspace_id=workspace_id,
+            actor_id=actor_id,
+            action="campaign.rename",
+            target_id=campaign_id,
+            before_state={"name": existing["name"]},
+            after_state={"name": name},
+        )
+        return row
+
     def archive_campaign(
         self,
         *,

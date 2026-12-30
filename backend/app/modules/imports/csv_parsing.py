@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 import csv
 import io
 from collections.abc import Iterator
@@ -20,18 +21,44 @@ class ParsedCsvPreview:
 
 
 def decode_csv_bytes(data: bytes) -> str:
-    """Decode uploaded bytes as UTF-8, transparently stripping a BOM if present.
+    """Decode the encodings Excel writes: UTF-8 (with or without BOM), UTF-16 with a
+    BOM ("Unicode Text"), else Windows-1252 ("CSV (Comma delimited)").
 
-    Anything else is rejected outright rather than guessed at -- CLAUDE.md
-    Phase 3 task, "CSV Parsing Safety": reject unsupported/broken encodings
-    safely instead of silently producing corrupted leads.
+    Binary data is refused: it holds NUL characters, or bytes that no Windows-1252
+    text contains.
     """
+    # shortcut: any other 8-bit code page (Cyrillic, Mac Roman) is read as Windows-1252
+    # and shows wrong letters in the preview; add an encoding choice if that comes up.
     try:
-        return data.decode("utf-8-sig")
+        if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+            text = data.decode("utf-16")
+        else:
+            try:
+                text = data.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                text = data.removeprefix(codecs.BOM_UTF8).decode("cp1252")
     except UnicodeDecodeError as exc:
-        raise AppError(
-            "invalid_csv", "File must be UTF-8 encoded text", status_code=422
-        ) from exc
+        raise _not_text() from exc
+    if "\x00" in text:
+        raise _not_text()
+    return text
+
+
+def _not_text() -> AppError:
+    return AppError(
+        "invalid_csv",
+        "This is not a text file we can read. In Excel or Google Sheets, save or "
+        "download the sheet as CSV and upload that file.",
+        status_code=422,
+    )
+
+
+def _csv_reader(text: str) -> csv.reader:
+    """Comma separated, or tab separated as Excel's "Unicode Text" is."""
+    header = text.partition("\n")[0]
+    delimiter = "\t" if header.count("\t") > header.count(",") else ","
+    # newline="": the csv module handles every line ending, old Mac "\r" included.
+    return csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
 
 
 def _clean_row(row: list[str]) -> bool:
@@ -72,7 +99,7 @@ def parse_csv_preview(text: str, *, settings: Settings) -> ParsedCsvPreview:
     count, column count, or a field length exceeds the configured bound, so a
     huge or malicious file is rejected cheaply rather than fully ingested.
     """
-    reader = csv.reader(io.StringIO(text))
+    reader = _csv_reader(text)
     headers = _read_headers(reader, settings)
 
     sample_rows: list[dict[str, str]] = []
@@ -124,7 +151,7 @@ def iter_csv_rows(
     skips every row already recorded in import_row_results, so it never
     reprocesses (and never duplicates) a row that already has a result.
     """
-    reader = csv.reader(io.StringIO(text))
+    reader = _csv_reader(text)
     try:
         headers = [h.strip() for h in next(reader)]
     except StopIteration:

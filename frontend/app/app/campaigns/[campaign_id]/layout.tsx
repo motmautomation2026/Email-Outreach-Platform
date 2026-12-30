@@ -1,9 +1,10 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { useParams, usePathname } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ArrowLeft, Send, Sparkles } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Pencil, Send, Sparkles } from "lucide-react";
 
 import {
   bounceRateClass,
@@ -13,13 +14,19 @@ import {
 import { CampaignRunControls } from "@/components/campaigns/campaign-run-controls";
 import { NextSendLine } from "@/components/campaigns/next-send-line";
 import { PlanningRetryBanner } from "@/components/campaigns/planning-retry-banner";
+import {
+  canRenameCampaign,
+  RenameCampaignDialog,
+} from "@/components/campaigns/rename-campaign-dialog";
 import { SheetSyncButton } from "@/components/campaigns/sheet-sync-button";
 import { CampaignTypeBadge } from "@/components/campaigns/campaign-type-badge";
 import { Alert } from "@/components/ui/alert";
+import { DropdownMenu } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { CampaignStatusBadge } from "@/components/ui/status-badge";
 import { getCampaign, getPreflight } from "@/lib/campaigns-api";
 import { errorMessage } from "@/lib/errors";
+import { canDraftCampaign, canExecuteCampaign } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 import { useWorkspace } from "@/lib/workspace-context";
 
@@ -38,7 +45,8 @@ export default function CampaignLayout({ children }: { children: React.ReactNode
   const pathname = usePathname();
   const params = useParams<{ campaign_id: string }>();
   const campaignId = params.campaign_id;
-  const { activeWorkspaceId } = useWorkspace();
+  const { activeWorkspaceId, activeWorkspace } = useWorkspace();
+  const [renaming, setRenaming] = useState(false);
 
   const campaignQuery = useQuery({
     queryKey: ["workspace", activeWorkspaceId, "campaigns", campaignId],
@@ -88,6 +96,7 @@ export default function CampaignLayout({ children }: { children: React.ReactNode
   const errorCount = preflightQuery.data?.errors.length ?? 0;
 
   const isHyper = campaign?.campaign_type === "HYPER_PERSONALIZED";
+  const role = activeWorkspace?.role_code;
 
   return (
     <div className="space-y-6">
@@ -157,6 +166,14 @@ export default function CampaignLayout({ children }: { children: React.ReactNode
               <div className="flex flex-wrap items-center gap-2">
                 <SheetSyncButton campaign={campaign} />
                 <CampaignRunControls campaign={campaign} />
+                {canRenameCampaign(campaign, canDraftCampaign(role), canExecuteCampaign(role)) && (
+                  <DropdownMenu
+                    label="Campaign actions"
+                    items={[
+                      { label: "Rename", icon: <Pencil />, onSelect: () => setRenaming(true) },
+                    ]}
+                  />
+                )}
               </div>
             </div>
 
@@ -211,6 +228,14 @@ export default function CampaignLayout({ children }: { children: React.ReactNode
           <Skeleton className="h-10 w-full" />
         </div>
       )}
+
+      {renaming && campaign && activeWorkspaceId ? (
+        <RenameCampaignDialog
+          workspaceId={activeWorkspaceId}
+          campaign={campaign}
+          onClose={() => setRenaming(false)}
+        />
+      ) : null}
 
       {/* Mounted while the campaign still loads, so the tab's own requests start with
           it instead of after it. Tabs treat an unknown campaign as read-only. */}

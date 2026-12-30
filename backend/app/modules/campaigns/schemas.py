@@ -4,7 +4,14 @@ from datetime import datetime, time
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from app.modules.campaigns.next_send import CampaignNextSend
 from app.modules.safety.bounce_stats import CampaignBounceStats
@@ -51,6 +58,13 @@ class CampaignUpdateIn(BaseModel):
     email_cc: CcList | None = None
     email_bcc: CcList | None = None
     stop_on_participant_reply: bool | None = None
+
+
+class CampaignRenameIn(BaseModel):
+    expected_version: int = Field(ge=1)
+    name: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+    ]
 
 
 class CampaignArchiveIn(BaseModel):

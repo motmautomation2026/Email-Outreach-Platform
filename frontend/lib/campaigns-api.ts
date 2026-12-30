@@ -131,6 +131,21 @@ export async function updateCampaign(
   ).data;
 }
 
+// The display name only, in any status (updateCampaign is DRAFT/PAUSED only).
+export async function renameCampaign(
+  workspaceId: string,
+  campaignId: string,
+  payload: { expected_version: number; name: string },
+) {
+  const path = workspacePath(workspaceId, `/campaigns/${campaignId}/rename`);
+  return (
+    await apiRequest<CampaignDetail>(path, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    })
+  ).data;
+}
+
 export async function archiveCampaign(
   workspaceId: string,
   campaignId: string,
