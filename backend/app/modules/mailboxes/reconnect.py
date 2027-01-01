@@ -26,6 +26,45 @@ def _as(session: Session, role: str, workspace_id: UUID) -> None:
     )
 
 
+def carry_credential_forward(
+    session: Session, *, workspace_id: UUID, mailbox_id: UUID, generation: int
+) -> bool:
+    """Copy an SMTP mailbox's newest earlier credential, still encrypted, to
+    `generation` (I-124), so its settings survive a rejected login. A revoked or
+    destroyed one is never copied. True if a row was added.
+
+    SMTP only: an OAuth reconnect never needs the old row, and a concurrent token
+    refresh may be about to insert this same generation."""
+    return bool(
+        session.execute(
+            text(
+                """
+                INSERT INTO public.mailbox_connections (
+                    workspace_id, mailbox_id, generation, credential_ciphertext,
+                    encryption_key_id, nonce, auth_mechanism, granted_scopes,
+                    protected_config, expires_at
+                )
+                SELECT c.workspace_id, c.mailbox_id, :gen, c.credential_ciphertext,
+                       c.encryption_key_id, c.nonce, c.auth_mechanism,
+                       c.granted_scopes, c.protected_config, c.expires_at
+                FROM public.mailbox_connections c
+                JOIN public.mailboxes m
+                  ON m.workspace_id = c.workspace_id AND m.id = c.mailbox_id
+                WHERE c.workspace_id = :ws AND c.mailbox_id = :mbid
+                  AND m.provider = 'SMTP'
+                  AND c.destroyed_at IS NULL AND c.revoked_at IS NULL
+                  AND c.generation = (
+                      SELECT max(p.generation) FROM public.mailbox_connections p
+                      WHERE p.workspace_id = :ws AND p.mailbox_id = :mbid
+                        AND p.generation < :gen)
+                ON CONFLICT DO NOTHING
+                """
+            ),
+            {"ws": str(workspace_id), "mbid": str(mailbox_id), "gen": generation},
+        ).rowcount
+    )
+
+
 def mark_reconnect_required(
     session: Session,
     *,
@@ -58,6 +97,12 @@ def mark_reconnect_required(
     ).rowcount
     if not changed:
         return False
+    carry_credential_forward(
+        session,
+        workspace_id=workspace_id,
+        mailbox_id=mailbox_id,
+        generation=generation + 1,
+    )
 
     # The event is the notification source; its semantic key makes a second
     # path failing on the same generation a no-op. app_worker_general may write

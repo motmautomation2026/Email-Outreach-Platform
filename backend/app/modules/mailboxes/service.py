@@ -140,13 +140,15 @@ class MailboxService:
 
         smtp_config = None
         reply_status = ReplySyncStatus.UNSUPPORTED
-        if r["connected_generation"]:
+        # An SMTP mailbox waiting for a reconnect still shows its settings (I-124).
+        if r["connected_generation"] or r["provider"] == "SMTP":
             conn = self.repo.get_mailbox_connection(
-                workspace_id, mailbox_id, r["connected_generation"]
+                workspace_id, mailbox_id, r["current_connection_generation"]
             )
             if conn:
                 cfg = conn.get("protected_config") or {}
-                reply_status = self._reply_sync_status(r, conn)
+                if r["connected_generation"]:
+                    reply_status = self._reply_sync_status(r, conn)
                 if r["provider"] == "SMTP" and cfg:
                     smtp_config = SmtpConfigView(
                         host=cfg["host"],
@@ -1028,20 +1030,25 @@ class MailboxService:
 
         current_gen = mailbox["current_connection_generation"]
         conn = self.repo.get_mailbox_connection(workspace_id, mailbox_id, current_gen)
-        if not conn or not conn["credential_ciphertext"]:
-            raise AppError(
-                "conflict", "Mailbox credentials not found or revoked", status_code=409
+        # The stored credential only fills in what was left blank (I-124).
+        existing_config: dict[str, Any] = {}
+        existing_creds: dict[str, Any] = {}
+        if conn and conn["credential_ciphertext"]:
+            existing_config = dict(conn.get("protected_config") or {})
+            existing_creds = decrypt_credentials(
+                conn["credential_ciphertext"],
+                conn["nonce"],
+                workspace_id,
+                mailbox_id,
+                "SMTP",
+                conn["encryption_key_id"],
             )
-
-        existing_config: dict[str, Any] = dict(conn.get("protected_config") or {})
-        existing_creds = decrypt_credentials(
-            conn["credential_ciphertext"],
-            conn["nonce"],
-            workspace_id,
-            mailbox_id,
-            "SMTP",
-            conn["encryption_key_id"],
-        )
+        elif payload.password is None:
+            raise AppError(
+                "validation_error",
+                "Enter the password again. The saved one is no longer available.",
+                status_code=422,
+            )
 
         new_host = (
             payload.host if payload.host is not None else existing_config.get("host")
@@ -1066,6 +1073,13 @@ class MailboxService:
             if payload.password is not None
             else existing_creds.get("password")
         )
+        if not (new_host and new_port and new_security_mode and new_username):
+            raise AppError(
+                "validation_error",
+                "Enter the host, port, security mode and username again. "
+                "The saved ones are no longer available.",
+                status_code=422,
+            )
 
         provider = ProviderRegistry.get("SMTP")
         candidate_credential = {

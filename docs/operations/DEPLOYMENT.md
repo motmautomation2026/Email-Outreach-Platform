@@ -280,6 +280,17 @@ run --all-running --apply    # one by one; failures are listed at the end (exit 
 
 `--all-running` covers all workspaces and skips personalized campaigns.
 
+**Mailbox reconnect keeps its settings (I-124).** No migration. Rebuild the backend and the workers. SMTP
+mailboxes whose login was rejected before this version have no credential row for their current
+generation; list them and restore the rows (dry run first; repeating `--apply` is safe), then open each
+restored mailbox and save its configuration. The script needs the new image:
+
+```bash
+run() { docker compose run --rm --no-deps -v "$PWD/backend/scripts/i124_mailbox_credential_repair.py:/tmp/i124.py:ro" worker-general python /tmp/i124.py "$@"; }
+run            # lists every mailbox without a row and what rejected its login, changes nothing
+run --apply
+```
+
 **Human-like sending gaps (I-121).** No migration. Rebuild the worker. Emails that are already planned keep
 their even times until the campaign is paused and resumed, or planned again with the script above
 ([RATE_LIMITING](../architecture/RATE_LIMITING.md#mailbox-limits-and-pacing-go-live)).
